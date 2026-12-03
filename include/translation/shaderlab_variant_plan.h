@@ -67,6 +67,10 @@ typedef struct {
     bool uses_specific_hardware_tiers;
     size_t variant_count;
     ShaderLabPlannedVariant* variants; /* exact flattened source order */
+    /* Optional generic-tier row-to-state map. Every serialized row remains in
+     * variants; duplicate states share a body only with identical blob and
+     * parameter references, requirements and keyword-scope metadata. */
+    size_t *source_row_states; /* variant_count entries, or NULL */
     size_t state_count;
     ShaderLabVariantState* ordered_states; /* one runtime tier domain */
     /*

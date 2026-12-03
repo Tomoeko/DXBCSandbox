@@ -1578,7 +1578,13 @@ static int planned_subprogram_for_state_and_tier(
   for (size_t i = 0; i < stage->variant_count; ++i) {
     const ShaderLabPlannedVariant *variant = &stage->variants[i];
     if (variant->hardware_tier_group != tier) continue;
-    if (ordinal++ == original_state) return variant->subprogram_index;
+    if (stage->source_row_states) {
+        if (stage->source_row_states[i] == original_state) {
+            return variant->subprogram_index;
+        }
+    } else if (ordinal++ == original_state) {
+        return variant->subprogram_index;
+    }
   }
   return -1;
 }
@@ -1766,6 +1772,18 @@ bool emit_stage_hlsl_with_variant_plan_mode(
       mem_free(alias_counts, stage->state_count * sizeof(*alias_counts));
       return false;
     }
+  }
+  if (stage->source_row_states) {
+      for (size_t row = 0; row < stage->variant_count; ++row) {
+          const ShaderLabPlannedVariant *variant = &stage->variants[row];
+          append_indent(&stage_output, 3);
+          sb_appendf(&stage_output,
+              "// DXBCSandbox-SourceRow stage=%d subprogram=%d state=%zu tier=%d\n",
+              stage_index,
+              variant->subprogram_index,
+              stage->source_row_states[row],
+              variant->hardware_tier_group);
+      }
   }
   size_t emitted_body_count = 0;
   const int first_tier = stage->uses_specific_hardware_tiers ? 0 : 3;

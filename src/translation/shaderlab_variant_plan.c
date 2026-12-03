@@ -106,6 +106,10 @@ void shaderlab_variant_plan_free(ShaderLabVariantPlan* plan) {
             mem_free(stage->variants,
                      stage->variant_count * sizeof(*stage->variants));
         }
+        if (stage->source_row_states) {
+            mem_free(
+                stage->source_row_states, stage->variant_count * sizeof(*stage->source_row_states));
+        }
         if (stage->ordered_states) {
             for (size_t i = 0; i < stage->state_count; ++i) {
                 free_state(&stage->ordered_states[i]);
@@ -474,6 +478,138 @@ static bool identity_to_state(
     return true;
 }
 
+static bool raw_keyword_indices_equal(
+    const int *left, int left_count, const int *right, int right_count) {
+    return left_count >= 0 && left_count == right_count &&
+           (left_count == 0 ||
+               (left && right && memcmp(left, right, (size_t)left_count * sizeof(*left)) == 0));
+}
+
+static bool keyword_names_equal(
+    char *const *left, int left_count, char *const *right, int right_count) {
+    if (left_count < 0 || left_count != right_count || (left_count != 0 && (!left || !right))) {
+        return false;
+    }
+    for (int i = 0; i < left_count; ++i) {
+        if (!left[i] || !right[i] || strcmp(left[i], right[i]) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool same_player_row_payload(
+    const SerializedPass *pass, int stage_index, int left_index, int right_index) {
+    if (!pass->subprogram_param_blob_indices[stage_index]) {
+        return false;
+    }
+    const SerializedSubProgram *left = &pass->subprograms[stage_index][left_index];
+    const SerializedSubProgram *right = &pass->subprograms[stage_index][right_index];
+    const SerializedSubProgramIdentity *left_identity =
+        &pass->subprogram_identities[stage_index][left_index];
+    const SerializedSubProgramIdentity *right_identity =
+        &pass->subprogram_identities[stage_index][right_index];
+    const int left_parameters = pass->subprogram_param_blob_indices[stage_index][left_index];
+    const int right_parameters = pass->subprogram_param_blob_indices[stage_index][right_index];
+    return left->blob_index >= 0 && left->blob_index == right->blob_index && left_parameters >= 0 &&
+           left_parameters == right_parameters && left->program_type == right->program_type &&
+           left->shader_requirements == right->shader_requirements &&
+           left->has_hardware_tier == right->has_hardware_tier &&
+           left->hardware_tier == right->hardware_tier &&
+           keyword_names_equal(left->local_keywords,
+               left->local_keyword_count,
+               right->local_keywords,
+               right->local_keyword_count) &&
+           keyword_names_equal(left->global_keywords,
+               left->global_keyword_count,
+               right->global_keywords,
+               right->global_keyword_count) &&
+           left_identity->keyword_scopes_are_explicit ==
+               right_identity->keyword_scopes_are_explicit &&
+           raw_keyword_indices_equal(left_identity->global_keyword_indices,
+               left_identity->global_keyword_index_count,
+               right_identity->global_keyword_indices,
+               right_identity->global_keyword_index_count) &&
+           raw_keyword_indices_equal(left_identity->local_keyword_indices,
+               left_identity->local_keyword_index_count,
+               right_identity->local_keyword_indices,
+               right_identity->local_keyword_index_count);
+}
+
+/* Unity player data can repeat an identical generic-tier selector row. Retain
+ * all rows and their order, and prove aliasing from the complete payload
+ * references before constructing the first-winner selector domain. */
+static bool stage_collect_generic_player_states(const SerializedPass *pass,
+    int stage_index,
+    ShaderLabPassStageVariantPlan *stage,
+    ShaderLabVariantPlanDiagnostic *diagnostic) {
+    if (!checked_allocate((void **)&stage->source_row_states,
+            stage->variant_count,
+            sizeof(*stage->source_row_states))) {
+        set_diagnostic(
+            diagnostic, SHADERLAB_VARIANT_PLAN_ALLOCATION_FAILED, stage_index, -1, -1, -1);
+        return false;
+    }
+    size_t unique_count = 0;
+    for (size_t i = 0; i < stage->variant_count; ++i) {
+        const ShaderLabPlannedVariant *variant = &stage->variants[i];
+        size_t previous = 0;
+        for (; previous < i; ++previous) {
+            const ShaderLabPlannedVariant *candidate = &stage->variants[previous];
+            const ShaderLabVariantState candidate_state = {
+                candidate->keyword_indices, candidate->keyword_count};
+            const ShaderLabVariantState state = {variant->keyword_indices, variant->keyword_count};
+            if (state_equal(&candidate_state, &state)) {
+                break;
+            }
+        }
+        if (previous != i) {
+            if (!same_player_row_payload(pass,
+                    stage_index,
+                    stage->variants[previous].subprogram_index,
+                    variant->subprogram_index)) {
+                set_diagnostic(diagnostic,
+                    SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED,
+                    stage_index,
+                    variant->subprogram_index,
+                    stage->variants[previous].subprogram_index,
+                    -1);
+                return false;
+            }
+            stage->source_row_states[i] = stage->source_row_states[previous];
+        } else {
+            stage->source_row_states[i] = unique_count++;
+        }
+    }
+    stage->state_count = unique_count;
+    if (!checked_allocate(
+            (void **)&stage->ordered_states, unique_count, sizeof(*stage->ordered_states))) {
+        set_diagnostic(
+            diagnostic, SHADERLAB_VARIANT_PLAN_ALLOCATION_FAILED, stage_index, -1, -1, -1);
+        return false;
+    }
+    size_t next_state = 0;
+    for (size_t i = 0; i < stage->variant_count; ++i) {
+        if (stage->source_row_states[i] != next_state) {
+            continue;
+        }
+        const ShaderLabPlannedVariant *variant = &stage->variants[i];
+        if (!copy_state(&stage->ordered_states[next_state],
+                variant->keyword_indices,
+                variant->keyword_count)) {
+            set_diagnostic(diagnostic,
+                SHADERLAB_VARIANT_PLAN_ALLOCATION_FAILED,
+                stage_index,
+                variant->subprogram_index,
+                -1,
+                -1);
+            return false;
+        }
+        ++next_state;
+    }
+    return next_state == unique_count;
+}
+
 static bool stage_collect_variants(
     const SerializedShader* shader,
     const SerializedPass* pass,
@@ -543,6 +679,9 @@ static bool stage_collect_variants(
         return false;
     }
     stage->uses_specific_hardware_tiers = has_specific;
+    if (pass->has_stage_keyword_state_masks && has_generic) {
+        return stage_collect_generic_player_states(pass, stage_index, stage, diagnostic);
+    }
     stage->state_count = has_generic ? tier_counts[3] : tier_counts[0];
     if (!checked_allocate((void**)&stage->ordered_states, stage->state_count,
                           sizeof(*stage->ordered_states))) {

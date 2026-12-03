@@ -13,7 +13,9 @@ reconstruction is experimental; unsupported forms are reported explicitly.
 The library also projects the exact embedded `2022.3.6f1` player Shader value
 shape, retaining keyword masks separately for each stage. Candidates from this
 shape use physical player constant-buffer declarations rather than the pinned
-2021 include layout. This does not enable 2022 file discovery, compiler
+2021 include layout. Identical generic player selector rows retain an explicit
+source-row map; differing payload references or metadata reject aliasing.
+This does not enable 2022 file discovery, compiler
 certification, or source-quality certification through the Unity 2021 paths.
 
 ## Build

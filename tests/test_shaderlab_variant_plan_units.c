@@ -971,7 +971,79 @@ static int test_stage_scoped_keyword_masks(void) {
     return 0;
 }
 
+static int test_player_duplicate_rows_require_identical_payloads(void) {
+    char *names[] = {"CUSTOM"};
+    uint8_t flags[] = {0};
+    uint16_t mask[] = {0};
+    const uint16_t enabled[] = {0};
+    int parameters[] = {0, 1, 0, 1};
+    Fixture fixture;
+    fixture_init(&fixture, names, flags, 1, INT_MIN, 4);
+    fixture_set_legacy_state(&fixture, 0, NULL, 0);
+    fixture_set_legacy_state(&fixture, 1, enabled, 1);
+    fixture_set_legacy_state(&fixture, 2, NULL, 0);
+    fixture_set_legacy_state(&fixture, 3, enabled, 1);
+    fixture.subprograms[1].blob_index = 1;
+    fixture.subprograms[3].blob_index = 1;
+    fixture.pass.subprogram_param_blob_indices[0] = parameters;
+    fixture.pass.has_stage_keyword_state_masks = true;
+    fixture.pass.stage_keyword_state_masks[0] = mask;
+    fixture.pass.stage_keyword_state_mask_count[0] = 1;
+    ShaderLabVariantPlan plan;
+    ShaderLabVariantPlanDiagnostic diagnostic;
+    shaderlab_variant_plan_init(&plan);
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_OK);
+    CHECK(plan.stages[0].variant_count == 4);
+    CHECK(plan.stages[0].state_count == 2);
+    for (size_t row = 0; row < 4; ++row) {
+        CHECK(plan.stages[0].variants[row].subprogram_index == (int)row);
+        CHECK(plan.stages[0].source_row_states[row] == row % 2);
+    }
+    CHECK(shaderlab_stage_planned_subprogram_index(&plan, 0, 0, 3) == 0);
+    CHECK(shaderlab_stage_planned_subprogram_index(&plan, 0, 1, 3) == 1);
+    shaderlab_variant_plan_free(&plan);
+    /* Equal keyword states alone cannot authorize sharing a compiled body. */
+    fixture.subprograms[2].blob_index = 9;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED);
+    CHECK(plan.shader == NULL && diagnostic.subprogram_index == 2);
+    fixture.subprograms[2].blob_index = 0;
+    fixture.subprograms[2].shader_requirements = 1;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED);
+    CHECK(plan.shader == NULL);
+    fixture.subprograms[2].shader_requirements = 0;
+    parameters[2] = 9;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED);
+    CHECK(plan.shader == NULL);
+    parameters[2] = 0;
+    fixture.subprograms[2].program_type = 16;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED);
+    CHECK(plan.shader == NULL);
+    fixture.subprograms[2].program_type = 15;
+    fixture.pass.subprogram_param_blob_indices[0] = NULL;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_ALIAS_PROOF_FAILED);
+    CHECK(plan.shader == NULL);
+    fixture.pass.subprogram_param_blob_indices[0] = parameters;
+    /* The established 2021 duplicate-state rejection remains in force. */
+    fixture.pass.has_stage_keyword_state_masks = false;
+    fixture.pass.stage_keyword_state_masks[0] = NULL;
+    fixture.pass.stage_keyword_state_mask_count[0] = 0;
+    fixture_set_mask(&fixture, mask, 1);
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_TIER_DOMAIN_MISMATCH);
+    CHECK(plan.shader == NULL);
+    fixture_free(&fixture);
+    CHECK(g_allocations_count == 0u && g_allocated_bytes == 0u);
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_player_duplicate_rows_require_identical_payloads() == 0);
     CHECK(test_stage_scoped_keyword_masks() == 0);
     CHECK(test_sparse_shape_and_legacy_combined_authority() == 0);
     CHECK(test_shadowcollector_pinned_domain_without_pass_type() == 0);
