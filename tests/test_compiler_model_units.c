@@ -450,6 +450,38 @@ static int verify_screen_position_inverses_are_mutation_safe(void) {
     return 0;
 }
 
+static int verify_dynamic_screen_position_inverse(void) {
+    for (int mutation = 0; mutation < 8; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[16];
+        init_screen_program(&program, instructions, SCREEN_COMBINED, false, false);
+        DXBCOperand relative;
+        init_register_operand(&relative, OPERAND_TYPE_TEMP, 0);
+        set_replicate(&relative, 0);
+        instructions[0].operands[1].rel_op1 = &relative;
+        instructions[0].operands[1].index_representations[1] = 3;
+        if (mutation == 1)
+            relative.has_neg = true;
+        if (mutation == 2)
+            relative.register_index_dim = 2;
+        if (mutation == 3)
+            relative.type = OPERAND_TYPE_INPUT;
+        if (mutation == 4) {
+            relative.swizzle_mode = 1;
+            relative.swizzle[1] = 1;
+        }
+        if (mutation == 5)
+            relative.min_precision = 1;
+        if (mutation == 6)
+            instructions[0].operands[1].rel_op0 = &relative;
+        if (mutation == 7)
+            instructions[0].operands[1].index_representations[1] = 0;
+        int screen = -1;
+        CHECK(hlsl_compiler_screen_position_matches(&program, 0, &screen) == (mutation == 0));
+    }
+    return 0;
+}
+
 static void init_interleaved_projection_pack_program(
     USILProgram *program, USILInstruction instructions[8]) {
     memset(instructions, 0, sizeof(*instructions) * 8u);
@@ -1058,6 +1090,7 @@ static int verify_static_domain_difference_order(void) {
 int main(void) {
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
+    CHECK(verify_dynamic_screen_position_inverse() == 0);
     CHECK(verify_interleaved_projection_pack_is_mutation_safe() == 0);
     CHECK(verify_split_matrix_transform_inverse_is_mutation_safe() == 0);
     CHECK(verify_cross_product_order_inverse_is_mutation_safe() == 0);

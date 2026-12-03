@@ -1820,6 +1820,33 @@ static bool compiler_screen_sequence_matches(const USILProgram *program,
     return false;
 }
 
+/* The screen-position inverse consumes a cbuffer row before writing clip.
+ * A scalar temporary may select that row dynamically, including from the
+ * same register overwritten by the MAD. Formatting reads the original row
+ * expression first; the existing proof owns all later clip-value uses. */
+static bool compiler_screen_matrix_row(const DXBCOperand *operand) {
+    if (!operand) {
+        return false;
+    }
+    if (!operand->rel_op1) {
+        return compiler_plain_operand(operand);
+    }
+    const DXBCOperand *relative = operand->rel_op1;
+    if (operand->type != OPERAND_TYPE_CONSTANT_BUFFER || operand->index_representations[1] != 3 ||
+        !compiler_plain_operand(relative) || relative->type != OPERAND_TYPE_TEMP ||
+        relative->register_index_dim != 1 || relative->register_index < 0 ||
+        !relative->index_has_immediate[0] || relative->index_value_exceeds_int[0] ||
+        relative->index_representations[0] != 0 ||
+        relative->index_values[0] != (uint32_t)relative->register_index ||
+        relative->extended_token_count != 0 || relative->extended_tokens ||
+        !is_replicate_swizzle(relative) || relative->swizzle[0] > 3) {
+        return false;
+    }
+    DXBCOperand row = *operand;
+    row.rel_op1 = NULL;
+    return compiler_plain_operand(&row);
+}
+
 static bool compiler_screen_position_matches(
     const USILProgram *program, int clip_instruction,
     int *out_screen_instruction, int *out_screen_instruction_count,
@@ -1839,40 +1866,29 @@ static bool compiler_screen_position_matches(
     const int clip_reg = clip->operands[0].register_index;
     const int position_output = copy->operands[0].register_index;
     if (clip_reg < 0 || position_output < 0 ||
-        !compiler_destination(&clip->operands[0], OPERAND_TYPE_TEMP,
-                              clip_reg, 16 | 32 | 64 | 128) ||
-        !compiler_plain_operand(&clip->operands[1]) ||
+        !compiler_destination(
+            &clip->operands[0], OPERAND_TYPE_TEMP, clip_reg, 16 | 32 | 64 | 128) ||
+        !compiler_screen_matrix_row(&clip->operands[1]) ||
         clip->operands[1].type != OPERAND_TYPE_CONSTANT_BUFFER ||
-        clip->operands[1].register_index_dim != 2 ||
-        !clip->operands[1].index_has_immediate[0] ||
-        !clip->operands[1].index_has_immediate[1] ||
-        clip->operands[1].index_value_exceeds_int[0] ||
-        clip->operands[1].index_value_exceeds_int[1] ||
-        clip->operands[1].swizzle_mode != 1 ||
-        clip->operands[1].swizzle[0] != 0 ||
-        clip->operands[1].swizzle[1] != 1 ||
-        clip->operands[1].swizzle[2] != 2 ||
-        clip->operands[1].swizzle[3] != 3 ||
+        clip->operands[1].register_index_dim != 2 || !clip->operands[1].index_has_immediate[0] ||
+        !clip->operands[1].index_has_immediate[1] || clip->operands[1].index_value_exceeds_int[0] ||
+        clip->operands[1].index_value_exceeds_int[1] || clip->operands[1].swizzle_mode != 1 ||
+        clip->operands[1].swizzle[0] != 0 || clip->operands[1].swizzle[1] != 1 ||
+        clip->operands[1].swizzle[2] != 2 || clip->operands[1].swizzle[3] != 3 ||
         !compiler_plain_operand(&clip->operands[2]) ||
-        clip->operands[2].type != OPERAND_TYPE_TEMP ||
-        !is_replicate_swizzle(&clip->operands[2]) ||
+        clip->operands[2].type != OPERAND_TYPE_TEMP || !is_replicate_swizzle(&clip->operands[2]) ||
         !compiler_plain_operand(&clip->operands[3]) ||
-        clip->operands[3].type != OPERAND_TYPE_TEMP ||
-        clip->operands[3].swizzle_mode != 1 ||
+        clip->operands[3].type != OPERAND_TYPE_TEMP || clip->operands[3].swizzle_mode != 1 ||
         clip->operands[3].swizzle[0] != identity[0] ||
         clip->operands[3].swizzle[1] != identity[1] ||
-        clip->operands[3].swizzle[2] != identity[2] ||
-        clip->operands[3].swizzle[3] != 3 ||
-        !compiler_destination(&copy->operands[0], OPERAND_TYPE_OUTPUT,
-                              position_output, 16 | 32 | 64 | 128) ||
+        clip->operands[3].swizzle[2] != identity[2] || clip->operands[3].swizzle[3] != 3 ||
+        !compiler_destination(
+            &copy->operands[0], OPERAND_TYPE_OUTPUT, position_output, 16 | 32 | 64 | 128) ||
         !compiler_plain_operand(&copy->operands[1]) ||
         copy->operands[1].type != OPERAND_TYPE_TEMP ||
-        copy->operands[1].register_index != clip_reg ||
-        copy->operands[1].swizzle_mode != 1 ||
-        copy->operands[1].swizzle[0] != 0 ||
-        copy->operands[1].swizzle[1] != 1 ||
-        copy->operands[1].swizzle[2] != 2 ||
-        copy->operands[1].swizzle[3] != 3)
+        copy->operands[1].register_index != clip_reg || copy->operands[1].swizzle_mode != 1 ||
+        copy->operands[1].swizzle[0] != 0 || copy->operands[1].swizzle[1] != 1 ||
+        copy->operands[1].swizzle[2] != 2 || copy->operands[1].swizzle[3] != 3)
         return false;
 
     int match = -1;
