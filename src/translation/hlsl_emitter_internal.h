@@ -1167,6 +1167,7 @@ bool hlsl_compiler_tangent_frame_matches(const USILProgram* program,
 bool hlsl_compiler_screen_position_matches(const USILProgram* program,
                                            int clip_instruction,
                                            int* out_screen_instruction);
+bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_split_matrix_transform_matches(
     const USILProgram* program, int clip_instruction,
     int* out_world_instruction);

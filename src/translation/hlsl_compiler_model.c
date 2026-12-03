@@ -774,6 +774,15 @@ static bool compiler_identifier_conflicts_with_generated_locals(
             }
         }
     }
+    if (ctx->compiler_model.stereo_screen_positions) {
+        for (int index = 0; index < ctx->program->instruction_count; ++index) {
+            const HLSLCompilerStereoScreenPosition *position =
+                &ctx->compiler_model.stereo_screen_positions[index];
+            if (position->valid && strcmp(candidate, position->local_name) == 0) {
+                return true;
+            }
+        }
+    }
     for (int loop = 0; loop < ctx->program->instruction_count; ++loop) {
         const char *reserved = ctx->loop_info[loop].typed_bound_alias;
         if (reserved[0] && strcmp(candidate, reserved) == 0) return true;
@@ -1959,6 +1968,105 @@ bool hlsl_compiler_screen_position_matches(const USILProgram *program,
     return matches;
 }
 
+/* Static scalar rows also supply the raw integer bits copied into the
+ * relative array index. Do not infer a particular Unity uniform name. */
+static bool compiler_static_screen_scalar(const DXBCOperand *operand) {
+    return compiler_projection_scalar(operand) && operand->register_index >= 0 &&
+           operand->rel_offset0 >= 0 && operand->index_representations[0] == 0 &&
+           operand->index_representations[1] == 0 &&
+           operand->index_values[0] == (uint32_t)operand->register_index &&
+           operand->index_values[1] == (uint32_t)operand->rel_offset0 &&
+           !operand->extended_token_count && !operand->extended_tokens;
+}
+
+static bool compiler_screen_array_row(
+    const DXBCOperand *operand, int index_reg, const int components[4]) {
+    if (!operand || !operand->rel_op1 || !compiler_screen_matrix_row(operand) ||
+        operand->register_index < 0 || operand->register_index_dim != 2 ||
+        operand->rel_offset0 < 0 || !operand->index_has_immediate[0] ||
+        !operand->index_has_immediate[1] || operand->index_value_exceeds_int[0] ||
+        operand->index_value_exceeds_int[1] || operand->index_representations[0] != 0 ||
+        operand->index_values[0] != (uint32_t)operand->register_index ||
+        operand->index_values[1] != (uint32_t)operand->rel_offset0 ||
+        operand->extended_token_count || operand->extended_tokens ||
+        !compiler_scalar_source(operand->rel_op1, OPERAND_TYPE_TEMP, index_reg, 0)) {
+        return false;
+    }
+    DXBCOperand row = *operand;
+    row.rel_op1 = NULL;
+    return compiler_vector4_source(
+        &row, OPERAND_TYPE_CONSTANT_BUFFER, operand->register_index, components);
+}
+
+/* D3DCompiler's single-pass stereo projection tail combines the projected
+ * clip XY pair with an indexed scale/offset row. Own every operation and
+ * require the removed physical clip/work values to be dead. The producer
+ * remains physical; unrelated earlier consumers are not rewritten. */
+bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int start) {
+    static const int clip_xxwy[4] = {0, 0, 3, 1};
+    static const int work_xwxx[4] = {0, 3, 0, 0};
+    static const int clip_xyxx[4] = {0, 1, 0, 0};
+    static const int scale_zzwz[4] = {2, 2, 3, 2};
+    static const int work_yzyy[4] = {1, 2, 1, 1};
+    static const int clip_zzzw[4] = {2, 2, 2, 3};
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_VERTEX ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || start < 0 || program->instruction_count < 7 ||
+        start > program->instruction_count - 7) {
+        return false;
+    }
+    const USILInstruction *instruction = program->instructions + start;
+    const USILOpcode opcodes[7] = {
+        USIL_OP_MUL, USIL_OP_MUL, USIL_OP_ADD, USIL_OP_MOV, USIL_OP_MUL, USIL_OP_MAD, USIL_OP_MOV};
+    const int operand_counts[7] = {3, 3, 3, 2, 3, 4, 2};
+    for (int item = 0; item < 7; ++item) {
+        if (!compiler_instruction_shape(&instruction[item], opcodes[item], operand_counts[item])) {
+            return false;
+        }
+    }
+    const int clip = instruction[0].operands[0].register_index;
+    const int work = instruction[1].operands[0].register_index;
+    const int output = instruction[5].operands[0].register_index;
+    const DXBCOperand *half = &instruction[1].operands[2];
+    if (clip < 0 || work < 0 || work == clip || output < 0 ||
+        !compiler_destination(&instruction[0].operands[0], OPERAND_TYPE_TEMP, clip, 32) ||
+        !compiler_scalar_source(&instruction[0].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
+        !compiler_static_screen_scalar(&instruction[0].operands[2]) ||
+        !compiler_destination(
+            &instruction[1].operands[0], OPERAND_TYPE_TEMP, work, 16 | 64 | 128) ||
+        !compiler_vector4_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, clip, clip_xxwy) ||
+        !compiler_plain_operand(half) || half->type != OPERAND_TYPE_IMMEDIATE32 ||
+        half->imm_value_count != 4 || half->immediate_word_count != 4 ||
+        half->immediate_words[0] != 0x3f000000u || half->immediate_words[1] != 0u ||
+        half->immediate_words[2] != 0x3f000000u || half->immediate_words[3] != 0x3f000000u ||
+        memcmp(half->imm_values, half->immediate_words, 4 * sizeof(uint32_t)) != 0 ||
+        !compiler_destination(&instruction[2].operands[0], OPERAND_TYPE_TEMP, clip, 16 | 32) ||
+        !compiler_scalar_source(&instruction[2].operands[1], OPERAND_TYPE_TEMP, work, 2) ||
+        !compiler_vector4_source(&instruction[2].operands[2], OPERAND_TYPE_TEMP, work, work_xwxx) ||
+        !compiler_destination(&instruction[3].operands[0], OPERAND_TYPE_TEMP, work, 16) ||
+        !compiler_static_screen_scalar(&instruction[3].operands[1])) {
+        return false;
+    }
+    const DXBCOperand *offset = &instruction[4].operands[2];
+    const DXBCOperand *scale = &instruction[5].operands[2];
+    if (!compiler_destination(&instruction[4].operands[0], OPERAND_TYPE_TEMP, work, 32 | 64) ||
+        !compiler_scalar_source(&instruction[4].operands[1], OPERAND_TYPE_TEMP, clip, 3) ||
+        !compiler_screen_array_row(offset, work, scale_zzwz) ||
+        !compiler_destination(&instruction[5].operands[0], OPERAND_TYPE_OUTPUT, output, 16 | 32) ||
+        !compiler_vector4_source(&instruction[5].operands[1], OPERAND_TYPE_TEMP, clip, clip_xyxx) ||
+        !compiler_screen_array_row(scale, work, clip_xyxx) ||
+        offset->register_index != scale->register_index ||
+        offset->rel_offset0 != scale->rel_offset0 ||
+        !compiler_vector4_source(&instruction[5].operands[3], OPERAND_TYPE_TEMP, work, work_yzyy) ||
+        !compiler_destination(&instruction[6].operands[0], OPERAND_TYPE_OUTPUT, output, 64 | 128) ||
+        !compiler_vector4_source(&instruction[6].operands[1], OPERAND_TYPE_TEMP, clip, clip_zzzw) ||
+        !compiler_temp_value_is_dead_in_linear_tail(program, start + 7, clip, 0x0fu) ||
+        !compiler_temp_value_is_dead_in_linear_tail(program, start + 7, work, 0x0fu)) {
+        return false;
+    }
+    return true;
+}
+
 /* D3DCompiler lowers a two-component homogeneous projection into this exact
  * physical graph when the projection-scaled source lane is also consumed by
  * independent arithmetic:
@@ -2234,6 +2342,33 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
+static void register_stereo_screen_position_replacements(HLSLEmitterContext *ctx) {
+    const int count = ctx->program->instruction_count;
+    for (int start = 0; start <= count - 7; ++start) {
+        if (!hlsl_compiler_stereo_screen_position_matches(ctx->program, start)) {
+            continue;
+        }
+        HLSLCompilerStereoScreenPosition position = {0};
+        const int written = snprintf(
+            position.local_name, sizeof(position.local_name), "dxbc_stereo_projection_%d", start);
+        if (written < 0 || (size_t)written >= sizeof(position.local_name) ||
+            hlsl_local_identifier_conflicts(ctx, position.local_name)) {
+            continue;
+        }
+        int claimed[7];
+        for (int item = 0; item < 7; ++item) {
+            claimed[item] = start + item;
+        }
+        if (!replacement_instructions_available(ctx, claimed, 7) ||
+            !claim_replacement(ctx, start, claimed, 7, true)) {
+            continue;
+        }
+        position.valid = true;
+        ctx->compiler_model.stereo_screen_positions[start] = position;
+        start += 6;
+    }
+}
+
 static void register_interleaved_projection_pack_replacements(
     HLSLEmitterContext *ctx) {
     const int count = ctx->program->instruction_count;
@@ -2260,6 +2395,7 @@ static void register_instruction_replacements(HLSLEmitterContext *ctx) {
     register_split_matrix_transform_replacements(ctx);
     register_tangent_frame_replacements(ctx);
     register_screen_position_replacements(ctx);
+    register_stereo_screen_position_replacements(ctx);
     register_interleaved_projection_pack_replacements(ctx);
     for (int index = 0; index < count; index++) {
         if (ctx->compiler_model.claim_owner[index] >= 0) continue;
@@ -2851,6 +2987,8 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.screen_positions =
         (HLSLCompilerScreenPosition *)calloc(
             (size_t)count, sizeof(HLSLCompilerScreenPosition));
+    ctx->compiler_model.stereo_screen_positions =
+        calloc((size_t)count, sizeof(*ctx->compiler_model.stereo_screen_positions));
     ctx->compiler_model.interleaved_projection_packs =
         (HLSLCompilerInterleavedProjectionPack *)calloc(
             (size_t)count,
@@ -2860,13 +2998,11 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
             (size_t)count, sizeof(HLSLCompilerSplitMatrixTransform));
     ctx->compiler_model.claim_owner =
         (int *)malloc((size_t)count * sizeof(int));
-    if (!ctx->compiler_model.swap_binary_operands ||
-        !ctx->compiler_model.preserve_vector_output ||
-        !ctx->compiler_model.tangent_frames ||
-        !ctx->compiler_model.screen_positions ||
+    if (!ctx->compiler_model.swap_binary_operands || !ctx->compiler_model.preserve_vector_output ||
+        !ctx->compiler_model.tangent_frames || !ctx->compiler_model.screen_positions ||
+        !ctx->compiler_model.stereo_screen_positions ||
         !ctx->compiler_model.interleaved_projection_packs ||
-        !ctx->compiler_model.split_matrix_transforms ||
-        !ctx->compiler_model.claim_owner) {
+        !ctx->compiler_model.split_matrix_transforms || !ctx->compiler_model.claim_owner) {
         free_d3dcompiler_model(ctx);
         return false;
     }
@@ -3157,12 +3293,65 @@ bool emit_compiler_tangent_frame_lowering(HLSLEmitterContext *ctx,
     return true;
 }
 
+static void emit_stereo_screen_position(
+    HLSLEmitterContext *ctx, int start, const HLSLCompilerStereoScreenPosition *position) {
+    const USILInstruction *instruction = ctx->program->instructions + start;
+    DXBCOperand clip_operand = instruction[6].operands[1];
+    DXBCOperand scale_operand = instruction[5].operands[2];
+    DXBCOperand output_operand = instruction[5].operands[0];
+    for (int lane = 0; lane < 4; ++lane) {
+        clip_operand.swizzle[lane] = lane;
+        scale_operand.swizzle[lane] = lane;
+    }
+    /* The removed MOV copies raw index bits. Reuse the ordinary operand
+     * formatter so integer and float cbuffer shells retain that distinction. */
+    DXBCOperand eye_operand = instruction[3].operands[1];
+    scale_operand.rel_op1 = &eye_operand;
+    output_operand.destination_mask = HLSL_XYZW_MASK;
+    char clip[128];
+    char projection[256];
+    char scale[512];
+    char output[128];
+    format_operand_hlsl(
+        ctx, &clip_operand, false, false, HLSL_XYZW_MASK, false, clip, sizeof(clip));
+    format_operand_hlsl(
+        ctx, &instruction[0].operands[2], false, false, 16, false, projection, sizeof(projection));
+    format_operand_hlsl(
+        ctx, &scale_operand, false, false, HLSL_XYZW_MASK, false, scale, sizeof(scale));
+    format_dest_operand_hlsl(
+        ctx, &output_operand, false, false, HLSL_XYZW_MASK, false, output, sizeof(output));
+    if (ctx->sb->failed) {
+        return;
+    }
+    const char *name = position->local_name;
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb, "float4 %s = %s * 0.5f;\n", name, clip);
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(
+        ctx->sb, "%s.xy = float2(%s.x, %s.y * %s) + %s.w;\n", name, name, name, projection, name);
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb, "%s.zw = (%s).zw;\n", name, clip);
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(
+        ctx->sb, "%s.xy = %s.xy * (%s).xy + (%s).zw * %s.w;\n", name, name, scale, scale, name);
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb, "%s = %s;\n", output, name);
+}
+
 bool emit_compiler_screen_position_lowering(HLSLEmitterContext *ctx,
                                             int instruction_index) {
     if (!ctx ||
         instruction_index < 0 ||
         instruction_index >= ctx->program->instruction_count)
         return false;
+    if (ctx->compiler_model.stereo_screen_positions) {
+        const HLSLCompilerStereoScreenPosition *position =
+            &ctx->compiler_model.stereo_screen_positions[instruction_index];
+        if (position->valid) {
+            emit_stereo_screen_position(ctx, instruction_index, position);
+            return true;
+        }
+    }
     if (ctx->compiler_model.interleaved_projection_packs) {
         const HLSLCompilerInterleavedProjectionPack *pack =
             &ctx->compiler_model.interleaved_projection_packs[
@@ -3339,6 +3528,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     free(ctx->compiler_model.preserve_vector_output);
     free(ctx->compiler_model.tangent_frames);
     free(ctx->compiler_model.screen_positions);
+    free(ctx->compiler_model.stereo_screen_positions);
     free(ctx->compiler_model.interleaved_projection_packs);
     free(ctx->compiler_model.split_matrix_transforms);
     free(ctx->compiler_model.claim_owner);
@@ -3346,6 +3536,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.preserve_vector_output = NULL;
     ctx->compiler_model.tangent_frames = NULL;
     ctx->compiler_model.screen_positions = NULL;
+    ctx->compiler_model.stereo_screen_positions = NULL;
     ctx->compiler_model.interleaved_projection_packs = NULL;
     ctx->compiler_model.split_matrix_transforms = NULL;
     ctx->compiler_model.claim_owner = NULL;

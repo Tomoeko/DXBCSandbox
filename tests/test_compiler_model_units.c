@@ -488,6 +488,203 @@ static int verify_dynamic_screen_position_inverse(void) {
     return 0;
 }
 
+static void init_stereo_screen_program(
+    USILProgram *program, USILInstruction instructions[9], DXBCOperand *relative) {
+    memset(instructions, 0, 9 * sizeof(*instructions));
+    const USILOpcode opcodes[7] = {
+        USIL_OP_MUL, USIL_OP_MUL, USIL_OP_ADD, USIL_OP_MOV, USIL_OP_MUL, USIL_OP_MAD, USIL_OP_MOV};
+    const int operand_counts[7] = {3, 3, 3, 2, 3, 4, 2};
+    for (int item = 0; item < 7; ++item) {
+        init_instruction(&instructions[item], opcodes[item], operand_counts[item]);
+    }
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[0].operands[0].destination_mask = MASK_Y;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_replicate(&instructions[0].operands[1], 1);
+    init_cbuffer_operand(&instructions[0].operands[2], 0, 4);
+    set_replicate(&instructions[0].operands[2], 0);
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[1].operands[0].destination_mask = MASK_X | MASK_Z | MASK_W;
+    init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[1].operands[1], 0, 0, 3, 1);
+    init_half_vector(&instructions[1].operands[2], true);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[2].operands[0].destination_mask = MASK_XY;
+    init_register_operand(&instructions[2].operands[1], OPERAND_TYPE_TEMP, 1);
+    set_replicate(&instructions[2].operands[1], 2);
+    init_register_operand(&instructions[2].operands[2], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[2].operands[2], 0, 3, 0, 0);
+    init_register_operand(&instructions[3].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[3].operands[0].destination_mask = MASK_X;
+    init_cbuffer_operand(&instructions[3].operands[1], 3, 0);
+    set_replicate(&instructions[3].operands[1], 0);
+    init_register_operand(relative, OPERAND_TYPE_TEMP, 1);
+    set_replicate(relative, 0);
+    init_register_operand(&instructions[4].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[4].operands[0].destination_mask = MASK_Y | MASK_Z;
+    init_register_operand(&instructions[4].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_replicate(&instructions[4].operands[1], 3);
+    init_cbuffer_operand(&instructions[4].operands[2], 2, 66);
+    instructions[4].operands[2].rel_op1 = relative;
+    instructions[4].operands[2].index_representations[1] = 3;
+    set_swizzle(&instructions[4].operands[2], 2, 2, 3, 2);
+    init_register_operand(&instructions[5].operands[0], OPERAND_TYPE_OUTPUT, 10);
+    instructions[5].operands[0].destination_mask = MASK_XY;
+    init_register_operand(&instructions[5].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[5].operands[1], 0, 1, 0, 0);
+    init_cbuffer_operand(&instructions[5].operands[2], 2, 66);
+    instructions[5].operands[2].rel_op1 = relative;
+    instructions[5].operands[2].index_representations[1] = 3;
+    set_swizzle(&instructions[5].operands[2], 0, 1, 0, 0);
+    init_register_operand(&instructions[5].operands[3], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[5].operands[3], 1, 2, 1, 1);
+    init_register_operand(&instructions[6].operands[0], OPERAND_TYPE_OUTPUT, 10);
+    instructions[6].operands[0].destination_mask = MASK_Z | MASK_W;
+    init_register_operand(&instructions[6].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[6].operands[1], 2, 2, 2, 3);
+    init_instruction(&instructions[7], USIL_OP_RET, 0);
+    init_program(program, instructions, 8, 3);
+    program->shader_model_major = 5;
+}
+
+static int verify_stereo_screen_position_inverse(void) {
+    for (int mutation = 0; mutation < 27; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        DXBCOperand relative;
+        init_stereo_screen_program(&program, instructions, &relative);
+        if (mutation == 1) {
+            instructions[1].operands[2].immediate_words[0] ^= 1u;
+        }
+        if (mutation == 2) {
+            instructions[2].operands[2].swizzle[1] = 2;
+        }
+        if (mutation == 3) {
+            instructions[3].operands[0].destination_mask = MASK_Y;
+        }
+        if (mutation == 4) {
+            instructions[4].operands[1].swizzle[0] = 2;
+        }
+        if (mutation == 5) {
+            instructions[5].operands[2].rel_offset0++;
+            instructions[5].operands[2].index_values[1]++;
+        }
+        if (mutation == 6) {
+            instructions[5].operands[2].register_index++;
+            instructions[5].operands[2].index_values[0]++;
+        }
+        if (mutation == 7) {
+            relative.swizzle[0] = 1;
+        }
+        if (mutation == 8) {
+            relative.has_neg = true;
+        }
+        if (mutation == 9) {
+            instructions[5].operands[3].swizzle[1] = 3;
+        }
+        if (mutation == 10) {
+            instructions[6].operands[0].destination_mask = MASK_XY;
+        }
+        if (mutation == 11) {
+            instructions[6].operands[0].register_index++;
+            instructions[6].operands[0].index_values[0]++;
+        }
+        if (mutation == 12 || mutation == 13) {
+            init_instruction(&instructions[7], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[7].operands[0], OPERAND_TYPE_TEMP, 2);
+            instructions[7].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[7].operands[1], OPERAND_TYPE_TEMP, mutation - 12);
+            set_replicate(&instructions[7].operands[1], 0);
+            init_instruction(&instructions[8], USIL_OP_RET, 0);
+            program.instruction_count = 9;
+        }
+        if (mutation == 14) {
+            instructions[7].opcode = USIL_OP_IF;
+        }
+        if (mutation == 15) {
+            instructions[3].operands[1].min_precision = 1;
+        }
+        if (mutation == 16) {
+            instructions[0].operands[2].index_values[1]++;
+        }
+        if (mutation == 17) {
+            instructions[4].operands[2].index_representations[1] = 0;
+        }
+        if (mutation == 18) {
+            instructions[5].operands[2].rel_op1 = NULL;
+        }
+        if (mutation == 19) {
+            instructions[0].operands[2].rel_op1 = &relative;
+        }
+        if (mutation == 20) {
+            instructions[1].operands[0] = instructions[0].operands[0];
+            instructions[1].operands[0].destination_mask = MASK_X | MASK_Z | MASK_W;
+        }
+        if (mutation == 21) {
+            instructions[3].operands[1].type = OPERAND_TYPE_INPUT;
+        }
+        if (mutation == 22) {
+            instructions[1].operands[2].imm_values[3] ^= 1u;
+        }
+        if (mutation == 23) {
+            program.instruction_count = 6;
+        }
+        if (mutation == 24) {
+            program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        }
+        if (mutation == 25) {
+            program.shader_model_major = 3;
+        }
+        if (mutation == 26) {
+            program.shader_model_minor = 1;
+        }
+        CHECK(hlsl_compiler_stereo_screen_position_matches(&program, 0) == (mutation == 0));
+    }
+    for (int item = 0; item < 7; ++item) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        DXBCOperand relative;
+        init_stereo_screen_program(&program, instructions, &relative);
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_stereo_screen_position_matches(&program, 0));
+        instructions[item].saturate = false;
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_stereo_screen_position_matches(&program, 0));
+    }
+    /* A conflicting consumer or local name must leave every physical
+     * instruction available, including the original clip producer. */
+    for (int collision = 0; collision < 3; ++collision) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        DXBCOperand relative;
+        init_stereo_screen_program(&program, instructions, &relative);
+        HLSLEmitterContext context = {0};
+        bool skipped[9] = {false};
+        LoopOptimizationInfo loops[9] = {0};
+        int semantic_claims[9];
+        for (int item = 0; item < 9; ++item) {
+            semantic_claims[item] = -1;
+        }
+        if (collision == 1) {
+            semantic_claims[6] = 0;
+        }
+        context.program = &program;
+        context.skip_instruction = skipped;
+        context.loop_info = loops;
+        context.cbuffer_layouts_built = true;
+        context.semantic_program.claim_owner = semantic_claims;
+        context.readable_screen_pos_helper = collision == 2 ? "dxbc_stereo_projection_0" : NULL;
+        CHECK(analyze_d3dcompiler_model(&context));
+        CHECK(context.compiler_model.stereo_screen_positions[0].valid == (collision == 0));
+        for (int item = 0; item < 7; ++item) {
+            CHECK(skipped[item] == (collision == 0 && item != 0));
+        }
+        free_d3dcompiler_model(&context);
+    }
+    CHECK(!hlsl_compiler_stereo_screen_position_matches(NULL, 0));
+    return 0;
+}
+
 static void init_interleaved_projection_pack_program(
     USILProgram *program, USILInstruction instructions[8]) {
     memset(instructions, 0, sizeof(*instructions) * 8u);
@@ -1324,6 +1521,7 @@ int main(void) {
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
     CHECK(verify_dynamic_screen_position_inverse() == 0);
+    CHECK(verify_stereo_screen_position_inverse() == 0);
     CHECK(verify_interleaved_projection_pack_is_mutation_safe() == 0);
     CHECK(verify_split_matrix_transform_inverse_is_mutation_safe() == 0);
     CHECK(verify_cross_product_order_inverse_is_mutation_safe() == 0);

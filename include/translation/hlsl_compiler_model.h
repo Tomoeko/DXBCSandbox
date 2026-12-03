@@ -24,6 +24,13 @@ typedef struct HLSLCompilerScreenPosition {
     int screen_instruction_count;
 } HLSLCompilerScreenPosition;
 
+/* Owns only the contiguous seven-instruction projection/array-transform
+ * tail. The clip producer stays in the physical emitter. */
+typedef struct HLSLCompilerStereoScreenPosition {
+    bool valid;
+    char local_name[64];
+} HLSLCompilerStereoScreenPosition;
+
 /* Exact inverse of D3DCompiler's partial two-component projection pack.  The
  * physical stream scales one source lane in place, packs three half-scaled
  * lanes into another temporary, permits independent straight-line work, and
@@ -55,6 +62,7 @@ typedef struct HLSLCompilerModelProgram {
     unsigned char *preserve_vector_output;
     HLSLCompilerTangentFrame *tangent_frames;
     HLSLCompilerScreenPosition *screen_positions;
+    HLSLCompilerStereoScreenPosition *stereo_screen_positions;
     HLSLCompilerInterleavedProjectionPack *interleaved_projection_packs;
     HLSLCompilerSplitMatrixTransform *split_matrix_transforms;
     int *claim_owner;
