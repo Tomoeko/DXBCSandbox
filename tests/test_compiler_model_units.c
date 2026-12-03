@@ -3253,16 +3253,19 @@ static int verify_shared_cbuffer_product_order(void) {
     return 0;
 }
 
-static void init_dot_sum_triplet_program(
-    USILProgram *program, USILInstruction instructions[9], bool first_in_result) {
+static void init_dot_sum_triplet_program(USILProgram *program,
+    USILInstruction instructions[9],
+    bool first_in_result,
+    bool independent_third) {
     static const int dots[3] = {0, 2, 3};
     static const int adds[3] = {1, 5, 4};
     memset(instructions, 0, 9 * sizeof(*instructions));
     for (int item = 0; item < 3; ++item) {
         USILInstruction *dot = instructions + dots[item];
         USILInstruction *add = instructions + adds[item];
-        const int temporary = item == 2 ? 1 : (first_in_result ? 2 : 0);
-        const int lane = item == 2 || (item == 0 && first_in_result) ? 0 : 3;
+        const int temporary = item == 2 ? (independent_third ? 3 : 1) : (first_in_result ? 2 : 0);
+        const int lane =
+            (item == 2 && !independent_third) || (item == 0 && first_in_result) ? 0 : 3;
         init_instruction(dot, USIL_OP_DP4, 3);
         init_register_operand(&dot->operands[0], OPERAND_TYPE_TEMP, temporary);
         dot->operands[0].destination_mask = 16 << lane;
@@ -3279,17 +3282,17 @@ static void init_dot_sum_triplet_program(
         set_replicate(&add->operands[2], 3);
     }
     init_instruction(&instructions[6], USIL_OP_RET, 0);
-    init_program(program, instructions, 7, 3);
+    init_program(program, instructions, 7, independent_third ? 4 : 3);
     program->instruction_alloc = 9;
     program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
     program->shader_model_major = 5;
 }
 
-static int verify_dot_sum_triplet_inverse(bool first_in_result) {
+static int verify_dot_sum_triplet_inverse(bool first_in_result, bool independent_third) {
     for (int mutation = 0; mutation < 17; ++mutation) {
         USILProgram program;
         USILInstruction instructions[9];
-        init_dot_sum_triplet_program(&program, instructions, first_in_result);
+        init_dot_sum_triplet_program(&program, instructions, first_in_result, independent_third);
         if (mutation == 1) {
             instructions[2].operands[1].rel_offset0++;
             instructions[2].operands[1].index_values[1]++;
@@ -3339,17 +3342,31 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
             instructions[6].operands[0].destination_mask = MASK_X;
             init_register_operand(&instructions[6].operands[1],
                 OPERAND_TYPE_TEMP,
-                mutation == 15 ? (first_in_result ? 2 : 0) : 1);
-            set_replicate(&instructions[6].operands[1], mutation == 15 ? 3 : 0);
+                mutation == 15 ? (first_in_result ? 2 : 0) : (independent_third ? 3 : 1));
+            set_replicate(
+                &instructions[6].operands[1], mutation == 15 || independent_third ? 3 : 0);
             init_instruction(&instructions[7], USIL_OP_RET, 0);
             program.instruction_count = 8;
         }
         CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == (mutation == 0));
     }
+    if (independent_third) {
+        for (int collision = 0; collision < 2; ++collision) {
+            USILProgram program;
+            USILInstruction instructions[9];
+            init_dot_sum_triplet_program(&program, instructions, first_in_result, true);
+            const int alias = collision == 0 ? instructions[0].operands[0].register_index : 2;
+            instructions[3].operands[0].register_index = alias;
+            instructions[3].operands[0].index_values[0] = (uint32_t)alias;
+            instructions[4].operands[1].register_index = alias;
+            instructions[4].operands[1].index_values[0] = (uint32_t)alias;
+            CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+        }
+    }
     for (int item = 0; item < 6; ++item) {
         USILProgram program;
         USILInstruction instructions[9];
-        init_dot_sum_triplet_program(&program, instructions, first_in_result);
+        init_dot_sum_triplet_program(&program, instructions, first_in_result, independent_third);
         instructions[item].saturate = true;
         CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
         instructions[item].saturate = false;
@@ -3405,13 +3422,14 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
         for (int collision = 0; collision < 3; ++collision) {
             USILProgram program;
             USILInstruction instructions[9];
-            init_dot_sum_triplet_program(&program, instructions, first_in_result);
+            init_dot_sum_triplet_program(
+                &program, instructions, first_in_result, independent_third);
             HLSLEmitterContext context = {0};
             bool skipped[9] = {false};
             LoopOptimizationInfo loops[9] = {0};
             int semantic_claims[9];
-            HLSLTempLaneFlags zero[3] = {{false}};
-            HLSLTempLaneFlags floats[3] = {{false}};
+            HLSLTempLaneFlags zero[4] = {{false}};
+            HLSLTempLaneFlags floats[4] = {{false}};
             if (collision == 2) {
                 floats[2][0] = true;
             }
@@ -3426,7 +3444,7 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
             context.loop_info = loops;
             context.cbuffer_layouts_built = true;
             context.semantic_program.claim_owner = semantic_claims;
-            context.temp_state_count = 3;
+            context.temp_state_count = program.temp_count;
             context.has_int_temp = zero;
             context.has_ftoi_temp = floats;
             context.has_deferred_float = zero;
@@ -3446,20 +3464,20 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
     {
         USILProgram program;
         USILInstruction instructions[9];
-        init_dot_sum_triplet_program(&program, instructions, first_in_result);
+        init_dot_sum_triplet_program(&program, instructions, first_in_result, independent_third);
         HLSLEmitterContext context = {0};
         bool skipped[9] = {false};
         context.program = &program;
         context.skip_instruction = skipped;
         context.cbuffer_layouts_built = true;
-        context.temp_state_count = 3;
+        context.temp_state_count = program.temp_count;
         CHECK(analyze_d3dcompiler_model(&context));
         CHECK(!context.compiler_model.dot_sum_triplets[0]);
         free_d3dcompiler_model(&context);
     }
     USILProgram program;
     USILInstruction instructions[9];
-    init_dot_sum_triplet_program(&program, instructions, first_in_result);
+    init_dot_sum_triplet_program(&program, instructions, first_in_result, independent_third);
     program.shader_model_major = 4;
     CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0));
     CHECK(!hlsl_compiler_dot_sum_triplet_matches(NULL, 0));
@@ -3468,22 +3486,23 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
     program.instruction_alloc = 5;
     CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
     program.instruction_alloc = 9;
-    program.temp_count = 2;
+    program.temp_count = independent_third ? 3 : 2;
     CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
-    program.temp_count = 3;
-    /* Only the overwritten scratch W and input X require a dead tail. */
-    for (int reg = 0; reg < 3; ++reg) {
+    program.temp_count = independent_third ? 4 : 3;
+    /* Only the two removed scratch lanes require a dead tail. The new form
+     * keeps every input lane available after the grouped expression. */
+    for (int reg = 0; reg < program.temp_count; ++reg) {
         init_instruction(&instructions[6], USIL_OP_MOV, 2);
         init_register_operand(&instructions[6].operands[0], OPERAND_TYPE_OUTPUT, 0);
         instructions[6].operands[0].destination_mask = MASK_X;
         init_register_operand(&instructions[6].operands[1], OPERAND_TYPE_TEMP, reg);
-        set_replicate(&instructions[6].operands[1], reg == 1 ? 1 : 0);
+        set_replicate(&instructions[6].operands[1], reg == 1 && !independent_third ? 1 : 0);
         init_instruction(&instructions[7], USIL_OP_RET, 0);
         program.instruction_count = 8;
         CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0));
     }
-    init_dot_sum_triplet_program(&program, instructions, first_in_result);
-    static const int registers[3] = {3, 6, 4};
+    init_dot_sum_triplet_program(&program, instructions, first_in_result, independent_third);
+    static const int registers[4] = {3, 6, 4, 5};
     for (int item = 0; item < 6; ++item) {
         for (int operand = 0; operand < 3; ++operand) {
             DXBCOperand *value = &instructions[item].operands[operand];
@@ -4338,8 +4357,10 @@ int main(void) {
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_blend_difference_inverse() == 0);
     CHECK(verify_half_color_boundary() == 0);
-    CHECK(verify_dot_sum_triplet_inverse(false) == 0);
-    CHECK(verify_dot_sum_triplet_inverse(true) == 0);
+    CHECK(verify_dot_sum_triplet_inverse(false, false) == 0);
+    CHECK(verify_dot_sum_triplet_inverse(false, true) == 0);
+    CHECK(verify_dot_sum_triplet_inverse(true, false) == 0);
+    CHECK(verify_dot_sum_triplet_inverse(true, true) == 0);
     CHECK(verify_derivative_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);

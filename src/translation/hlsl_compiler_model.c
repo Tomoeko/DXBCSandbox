@@ -2845,10 +2845,11 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
-/* Three scalar sums share one four-lane input. The final DOT overwrites
- * input.x only after all three reads, and its scalar result is consumed before
- * the next instruction. The first sum can use a separate W scratch or be
- * accumulated directly in result.x, with result.w holding the second DOT.
+/* Three scalar sums share one four-lane input. The final DOT can overwrite
+ * input.x after all three reads or use an independent W scratch. Its scalar
+ * result is consumed before the next instruction. The first sum can use a
+ * separate W scratch or be accumulated directly in result.x, with result.w
+ * holding the second DOT.
  * Reconstruct the logical float3 directly, preserving each DOT/ADD operand
  * order and every value that remains live afterward. */
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start) {
@@ -2872,6 +2873,8 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     const int scratch = instructions[0].operands[0].register_index;
     const int input = instructions[0].operands[2].register_index;
     const int result = instructions[1].operands[0].register_index;
+    const int third_scratch = instructions[3].operands[0].register_index;
+    const bool third_in_input = third_scratch == input;
     const bool first_in_result = scratch == result;
     const DXBCOperand *first_dot = &instructions[0].operands[1];
     const DXBCOperand *first_add = &instructions[1].operands[2];
@@ -2880,8 +2883,9 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     const int add_row = first_add->rel_offset0;
     if (scratch < 0 || input < 0 || result < 0 || scratch >= program->temp_count ||
         input >= program->temp_count || result >= program->temp_count || scratch == input ||
-        input == result || buffer < 0 || dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 ||
-        add_row > INT_MAX - 2) {
+        input == result || third_scratch < 0 || third_scratch >= program->temp_count ||
+        (!third_in_input && (third_scratch == scratch || third_scratch == result)) || buffer < 0 ||
+        dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 || add_row > INT_MAX - 2) {
         return false;
     }
     for (int item = 0; item < 6; ++item) {
@@ -2901,8 +2905,8 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         const USILInstruction *add = instructions + add_indices[item];
         const DXBCOperand *row = &dot->operands[1];
         const DXBCOperand *offset = &add->operands[2];
-        const int temporary = item == 2 ? input : scratch;
-        const int lane = item == 2 || (item == 0 && first_in_result) ? 0 : 3;
+        const int temporary = item == 2 ? third_scratch : scratch;
+        const int lane = (item == 2 && third_in_input) || (item == 0 && first_in_result) ? 0 : 3;
         if (!compiler_destination(&dot->operands[0], OPERAND_TYPE_TEMP, temporary, 16 << lane) ||
             !compiler_static_cbuffer_row4(row, buffer, dot_row + item, identity) ||
             row->index_representations[0] != 0 || row->index_representations[1] != 0 ||
@@ -2918,7 +2922,8 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         }
     }
     return compiler_temp_value_is_dead_in_linear_tail(program, start + 6, scratch, 0x08u) &&
-           compiler_temp_value_is_dead_in_linear_tail(program, start + 6, input, 0x01u);
+           compiler_temp_value_is_dead_in_linear_tail(
+               program, start + 6, third_scratch, third_in_input ? 0x01u : 0x08u);
 }
 
 static void register_dot_sum_triplet_replacements(HLSLEmitterContext *ctx) {
