@@ -728,8 +728,9 @@ static bool dynamic_matrix_index_source(const DXBCOperand *operand) {
     return true;
 }
 
-/* Matrix arrays flatten to 16-byte rows. Recover only the nearest scalar
- * ISHL, or BFI(width, log2(rows), source, 0), in the same straight-line region.
+/* Matrix arrays flatten to 16-byte rows. Recover their scalar ISHL, or
+ * BFI(width, log2(rows), source, 0), from the relative operand's SSA definition.
+ * Without SSA, retain the nearest-definition proof in one straight-line region.
  * BFI contributes the low width bits of source. Capture at the definition
  * when re-reading source later would see an overwritten value. Keep the
  * original scale: its other consumers must retain their original row bits. */
@@ -749,13 +750,43 @@ static bool dynamic_matrix_array_index(const HLSLEmitterContext *ctx,
         return false;
     }
     const uint32_t shift = matrix_rows == 4 ? 2u : 1u;
-    for (int index = use_instruction - 1; index >= 0; --index) {
+    int first_definition = use_instruction - 1;
+    const bool has_ssa = ctx->ssa.relative_operand_ssa_vars != NULL;
+    if (has_ssa) {
+        first_definition = HLSL_DEFINITION_UNKNOWN;
+        const USILInstruction *use = &ctx->program->instructions[use_instruction];
+        for (int operand = 0; operand < use->operand_count; ++operand) {
+            int reg = -1;
+            int component = -1;
+            if (use->operands[operand].type == OPERAND_TYPE_CONSTANT_BUFFER &&
+                dynamic_matrix_temp_scalar(use->operands[operand].rel_op1, &reg, &component) &&
+                reg == relative_register && component == relative_component) {
+                first_definition =
+                    hlsl_relative_operand_definition(ctx, use_instruction, operand, 1);
+                break;
+            }
+        }
+        if (first_definition < 0 || first_definition >= use_instruction) {
+            return false;
+        }
+        for (int index = first_definition + 1; index < use_instruction; ++index) {
+            const USILInstruction *between = &ctx->program->instructions[index];
+            if (dynamic_matrix_flow_boundary(between) && between->opcode != USIL_OP_IF &&
+                between->opcode != USIL_OP_ELSE && between->opcode != USIL_OP_ENDIF) {
+                return false;
+            }
+        }
+    }
+    for (int index = first_definition; index >= 0; --index) {
         const USILInstruction *instruction = &ctx->program->instructions[index];
         if (dynamic_matrix_flow_boundary(instruction)) {
             return false;
         }
         if (!dynamic_matrix_writes_temp_lane(
                 ctx->program, instruction, relative_register, relative_component)) {
+            if (has_ssa) {
+                return false;
+            }
             continue;
         }
         const DXBCOperand *destination = &instruction->operands[0];

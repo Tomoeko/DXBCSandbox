@@ -1785,6 +1785,73 @@ static int verify_dynamic_matrix_constant_index_source(void) {
     return 0;
 }
 
+static int verify_dynamic_matrix_scale_across_branches(void) {
+    for (int shape = 0; shape < 5; ++shape) {
+        USILProgram program;
+        USILInstruction instructions[7] = {0};
+        USILConstantBuffer cbuffer;
+        DXBCOperand relative;
+        DXBCSignatureElement output_signature;
+        init_row_struct_candidate(
+            &program, instructions, &cbuffer, &relative, &output_signature, 8, 2, 1);
+        instructions[0].operands[1].swizzle[0] = 1;
+        snprintf(instructions[0].original_asm,
+            sizeof(instructions[0].original_asm),
+            "ishl r0.x, r0.y, l(2)");
+        const USILInstruction scale = instructions[0];
+        const USILInstruction read = instructions[1];
+        program.temp_count = 3;
+        program.shader_model_major = 5;
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.instruction_count = 5;
+        program.instruction_alloc = 7;
+        if (shape == 1) {
+            // A definition on only one incoming path does not own the later read.
+            init_test_if_nonzero(&instructions[0], 1);
+            instructions[1] = scale;
+            init_test_flow_marker(&instructions[2], USIL_OP_ENDIF, "endif");
+            instructions[3] = read;
+        } else {
+            instructions[0] = scale;
+            init_test_if_nonzero(&instructions[1], 1);
+            if (shape == 2 || shape == 4) {
+                // A join with a changed index is ambiguous; an unrelated write is harmless.
+                init_test_scalar_move(&instructions[2], shape == 2 ? 0 : 2, 1);
+                init_test_flow_marker(&instructions[3], USIL_OP_ENDIF, "endif");
+                instructions[4] = read;
+                program.instruction_count = 6;
+            } else {
+                instructions[2] = read;
+                if (shape == 3) {
+                    // A kill in the other arm must not invalidate this dominated read.
+                    init_test_flow_marker(&instructions[3], USIL_OP_ELSE, "else");
+                    init_test_scalar_move(&instructions[4], 0, 1);
+                    init_test_flow_marker(&instructions[5], USIL_OP_ENDIF, "endif");
+                    program.instruction_count = 7;
+                } else {
+                    init_test_flow_marker(&instructions[3], USIL_OP_ENDIF, "endif");
+                }
+            }
+        }
+        init_test_flow_marker(&instructions[program.instruction_count - 1], USIL_OP_RET, "ret");
+        SerializedProgramParameters stage;
+        SerializedConstantBuffer stage_buffer;
+        SerializedResourceParam stage_resource;
+        SerializedVariable matrix;
+        init_matrix(&matrix, "matrixValues", 0, 4, 2);
+        init_params(&stage, &stage_buffer, &stage_resource, &matrix, 1, "$Globals");
+        StringBuilder output;
+        sb_init(&output);
+        CHECK(hlsl_emit(&program, &output, &stage, NULL, NULL));
+        const bool dominated = shape != 1 && shape != 2;
+        CHECK((strstr(output.buf, "transpose(matrixValues[asint(asint(r0.y))])[1]") != NULL) ==
+              dominated);
+        CHECK((strstr(output.buf, "get_cb0(asint(asint(r0.x)) + 1)") != NULL) == !dominated);
+        sb_free(&output);
+    }
+    return 0;
+}
+
 static int verify_pruned_tail_keeps_full_declaration(void) {
   USILProgram program;
   USILInstruction instruction;
@@ -2125,6 +2192,7 @@ int main(void) {
   CHECK(verify_dynamic_matrix_index_capture() == 0);
   CHECK(verify_dynamic_matrix_bfi_index() == 0);
   CHECK(verify_dynamic_matrix_constant_index_source() == 0);
+  CHECK(verify_dynamic_matrix_scale_across_branches() == 0);
   CHECK(verify_pruned_tail_keeps_full_declaration() == 0);
   CHECK(verify_serialized_shell_tail_does_not_expand_active_rows() == 0);
   CHECK(verify_vector_array_tail_and_bool_layout() == 0);
