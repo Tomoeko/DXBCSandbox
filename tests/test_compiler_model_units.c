@@ -1148,7 +1148,178 @@ static int verify_float_truthiness_comparison(void) {
     return 0;
 }
 
+static int verify_derivative_product_order(void) {
+    for (int mutation = 0; mutation < 13; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[4];
+        init_program(&program, instructions, 4, 3);
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 5;
+        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
+        for (int index = 0; index < 4; ++index) {
+            init_instruction(&instructions[index],
+                index == 0   ? USIL_OP_MUL
+                : index == 1 ? USIL_OP_DERIV_RTX_COARSE
+                : index == 2 ? USIL_OP_DERIV_RTY_COARSE
+                             : USIL_OP_ADD,
+                index == 1 || index == 2 ? 2 : 3);
+            init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, 0);
+            instructions[index].operands[0].destination_mask = index == 1 ? MASK_Z : MASK_Y;
+        }
+        init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 1);
+        set_replicate(&instructions[0].operands[1], 3);
+        init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[0].operands[2], 0);
+        for (int index = 1; index < 4; ++index) {
+            init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_TEMP, 0);
+            set_replicate(&instructions[index].operands[1], 1);
+        }
+        init_register_operand(&instructions[3].operands[2], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[3].operands[2], 2);
+        instructions[3].operands[1].has_abs = true;
+        instructions[3].operands[2].has_abs = true;
+        if (mutation == 1) {
+            instructions[0].saturate = true;
+        }
+        if (mutation == 2) {
+            instructions[0].precise_mask = MASK_Y;
+        }
+        if (mutation == 3) {
+            instructions[0].operands[2].has_neg = true;
+        }
+        if (mutation == 4) {
+            instructions[1].operands[0].destination_mask = MASK_Y;
+        }
+        if (mutation == 5) {
+            set_replicate(&instructions[2].operands[1], 2);
+        }
+        if (mutation == 6) {
+            instructions[3].operands[1].has_abs = false;
+        }
+        if (mutation == 7) {
+            instructions[3].operands[2].has_neg = true;
+        }
+        if (mutation == 8) {
+            instructions[2].opcode = USIL_OP_DERIV_RTY_FINE;
+        }
+        if (mutation == 9) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 10) {
+            instructions[0].operands[1].min_precision = 1;
+        }
+        if (mutation == 11) {
+            program.instruction_count = 3;
+        }
+        if (mutation == 12) {
+            instructions[3].operands[0].destination_mask = MASK_XY;
+        }
+        CHECK(hlsl_compiler_product_reverses_source(&program, 0) == (mutation == 0));
+        if (mutation == 0) {
+            CHECK(model_swaps_binary(&program, 0, true) == 0);
+        }
+    }
+    return 0;
+}
+
+static int verify_vector_cubic_order(void) {
+    for (int mutation = 0; mutation < 13; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[5];
+        init_program(&program, instructions, 5, 6);
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 5;
+        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
+        for (int index = 0; index < 5; ++index) {
+            init_instruction(&instructions[index],
+                index == 1   ? USIL_OP_MAD
+                : index == 3 ? USIL_OP_MOV
+                             : USIL_OP_MUL,
+                index == 1   ? 4
+                : index == 3 ? 2
+                             : 3);
+            for (int operand = 0; operand < instructions[index].operand_count; ++operand) {
+                init_register_operand(&instructions[index].operands[operand], OPERAND_TYPE_TEMP, 2);
+            }
+            instructions[index].operands[0].destination_mask = MASK_XY;
+        }
+        instructions[0].saturate = true;
+        instructions[0].operands[1].type = OPERAND_TYPE_INPUT;
+        instructions[0].operands[2].type = OPERAND_TYPE_INPUT;
+        instructions[1].operands[0].destination_mask = MASK_Z | MASK_W;
+        set_swizzle(&instructions[1].operands[1], 0, 0, 0, 1);
+        for (int operand = 2; operand < 4; ++operand) {
+            DXBCOperand *literal = &instructions[1].operands[operand];
+            memset(literal, 0, sizeof(*literal));
+            literal->type = OPERAND_TYPE_IMMEDIATE32;
+            literal->imm_value_count = 4;
+            literal->immediate_word_count = 4;
+            for (int lane = 0; lane < 4; ++lane) {
+                literal->imm_values[lane] = operand == 2 ? 0xc0000000u : 0x40400000u;
+                literal->immediate_words[lane] = literal->imm_values[lane];
+            }
+        }
+        instructions[3].operands[0].register_index = 4;
+        instructions[3].operands[0].index_values[0] = 4;
+        instructions[3].operands[0].destination_mask = MASK_X;
+        set_replicate(&instructions[3].operands[1], 0);
+        instructions[4].operands[0].register_index = 3;
+        instructions[4].operands[0].index_values[0] = 3;
+        instructions[4].operands[0].destination_mask = MASK_X | MASK_Z;
+        set_swizzle(&instructions[4].operands[1], 0, 0, 1, 0);
+        set_swizzle(&instructions[4].operands[2], 2, 2, 3, 2);
+        if (mutation == 1) {
+            instructions[4].saturate = true;
+        }
+        if (mutation == 2) {
+            instructions[4].precise_mask = MASK_X;
+        }
+        if (mutation == 3) {
+            instructions[4].operands[1].has_abs = true;
+        }
+        if (mutation == 4) {
+            instructions[2].opcode = USIL_OP_ADD;
+        }
+        if (mutation == 5) {
+            instructions[1].operands[2].imm_values[3] = 0;
+        }
+        if (mutation == 6) {
+            instructions[1].operands[3].immediate_words[2] = 0;
+        }
+        if (mutation == 7) {
+            set_swizzle(&instructions[2].operands[2], 1, 0, 2, 3);
+        }
+        if (mutation == 8) {
+            set_swizzle(&instructions[1].operands[1], 0, 0, 1, 0);
+        }
+        if (mutation == 9) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 10) {
+            instructions[3].operands[0].register_index = 2;
+            instructions[3].operands[0].index_values[0] = 2;
+        }
+        if (mutation == 11) {
+            instructions[3].opcode = USIL_OP_RET;
+            instructions[3].operand_count = 0;
+        }
+        if (mutation == 12) {
+            instructions[3].opcode = USIL_OP_SINCOS;
+            instructions[3].operand_count = 3;
+            instructions[3].operands[1].destination_mask = MASK_X;
+            init_register_operand(&instructions[3].operands[2], OPERAND_TYPE_INPUT, 0);
+        }
+        CHECK(hlsl_compiler_product_reverses_source(&program, 4) == (mutation == 0));
+        if (mutation == 0) {
+            CHECK(model_swaps_binary(&program, 4, true) == 0);
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_derivative_product_order() == 0);
+    CHECK(verify_vector_cubic_order() == 0);
     CHECK(verify_float_truthiness_comparison() == 0);
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);

@@ -2515,6 +2515,168 @@ static bool base_binary_order(const USILInstruction *inst,
     return is_non_canonical_add(&inst->operands[1], &inst->operands[2]);
 }
 
+/* A scalar product feeding both coarse derivatives needs the reversed source
+ * spelling before FXC assigns the shared product's value identity. Later MAD
+ * uses of that product otherwise inherit the opposite serialized order. */
+static bool compiler_derivative_product_reverses_source(const USILProgram *program, int index) {
+    if (!program || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        program->shader_model_major != 5 || program->shader_model_minor != 0 || index < 0 ||
+        index > program->instruction_count - 4) {
+        return false;
+    }
+    const USILInstruction *product = &program->instructions[index];
+    const USILInstruction *dx = product + 1;
+    const USILInstruction *dy = product + 2;
+    const USILInstruction *sum = product + 3;
+    if (!compiler_instruction_shape(product, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(dx, USIL_OP_DERIV_RTX_COARSE, 2) ||
+        !compiler_instruction_shape(dy, USIL_OP_DERIV_RTY_COARSE, 2) ||
+        !compiler_instruction_shape(sum, USIL_OP_ADD, 3) ||
+        !compiler_plain_operand(&product->operands[0]) ||
+        product->operands[0].type != OPERAND_TYPE_TEMP ||
+        get_mask_component_count(product->operands[0].destination_mask) != 1 ||
+        !compiler_plain_operand(&product->operands[1]) ||
+        !compiler_plain_operand(&product->operands[2]) ||
+        product->operands[1].type != OPERAND_TYPE_TEMP ||
+        product->operands[2].type != OPERAND_TYPE_TEMP ||
+        !is_replicate_swizzle(&product->operands[1]) ||
+        !is_replicate_swizzle(&product->operands[2])) {
+        return false;
+    }
+    int product_lane = 0;
+    while (!(product->operands[0].destination_mask & (16 << product_lane))) {
+        ++product_lane;
+    }
+    const int product_reg = product->operands[0].register_index;
+    for (int axis = 0; axis < 2; ++axis) {
+        const USILInstruction *derivative = axis ? dy : dx;
+        if (!compiler_plain_operand(&derivative->operands[0]) ||
+            derivative->operands[0].type != OPERAND_TYPE_TEMP ||
+            get_mask_component_count(derivative->operands[0].destination_mask) != 1 ||
+            !compiler_scalar_source(
+                &derivative->operands[1], OPERAND_TYPE_TEMP, product_reg, product_lane)) {
+            return false;
+        }
+    }
+    if (dx->operands[0].register_index == product_reg &&
+        (dx->operands[0].destination_mask & (16 << product_lane))) {
+        return false;
+    }
+    if (!compiler_plain_operand(&sum->operands[0]) || sum->operands[0].type != OPERAND_TYPE_TEMP ||
+        get_mask_component_count(sum->operands[0].destination_mask) != 1) {
+        return false;
+    }
+    for (int axis = 0; axis < 2; ++axis) {
+        const DXBCOperand *destination = &(axis ? dx : dy)->operands[0];
+        DXBCOperand source = sum->operands[axis + 1];
+        if (!source.has_abs) {
+            return false;
+        }
+        source.has_abs = false;
+        if (!compiler_plain_operand(&source) || source.type != OPERAND_TYPE_TEMP ||
+            source.register_index != destination->register_index ||
+            !is_replicate_swizzle(&source) ||
+            destination->destination_mask != (16 << source.swizzle[0])) {
+            return false;
+        }
+    }
+    return dx->operands[0].register_index != dy->operands[0].register_index ||
+           dx->operands[0].destination_mask != dy->operands[0].destination_mask;
+}
+
+static int compiler_nearest_temp_write(const USILProgram *program, int before, int reg, int lane) {
+    const int start = before > 16 ? before - 16 : 0;
+    for (int index = before - 1; index >= start; --index) {
+        const USILInstruction *instruction = &program->instructions[index];
+        unsigned int reads = 0;
+        unsigned int writes = 0;
+        if (compiler_opcode_is_control_flow(instruction->opcode) ||
+            !compiler_instruction_temp_access_masks(program, instruction, reg, &reads, &writes)) {
+            return -1;
+        }
+        if (writes & (1u << lane)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+/* Packed smoothstep tails can have independent arithmetic scheduled between
+ * their square, linear factor and product. Prove each selected lane's nearest
+ * definitions, including that both factors consume the same pre-square value. */
+static bool compiler_vector_cubic_reverses_source(const USILProgram *program, int index) {
+    if (!program || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || index < 0 || index >= program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *product = &program->instructions[index];
+    if (!compiler_instruction_shape(product, USIL_OP_MUL, 3) ||
+        get_mask_component_count(product->operands[0].destination_mask) < 2 ||
+        !compiler_plain_operand(&product->operands[0]) ||
+        !compiler_plain_operand(&product->operands[1]) ||
+        !compiler_plain_operand(&product->operands[2]) ||
+        product->operands[0].type != OPERAND_TYPE_TEMP ||
+        product->operands[1].type != OPERAND_TYPE_TEMP ||
+        product->operands[2].type != OPERAND_TYPE_TEMP) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(product->operands[0].destination_mask & (16 << lane))) {
+            continue;
+        }
+        const int square_lane = usil_operand_source_component(&product->operands[1], lane);
+        const int linear_lane = usil_operand_source_component(&product->operands[2], lane);
+        if (square_lane < 0 || linear_lane < 0) {
+            return false;
+        }
+        const int square_index = compiler_nearest_temp_write(
+            program, index, product->operands[1].register_index, square_lane);
+        const int linear_index = compiler_nearest_temp_write(
+            program, index, product->operands[2].register_index, linear_lane);
+        if (linear_index < 0 || square_index <= linear_index) {
+            return false;
+        }
+        const USILInstruction *square = &program->instructions[square_index];
+        const USILInstruction *linear = &program->instructions[linear_index];
+        if (!compiler_instruction_shape(square, USIL_OP_MUL, 3) ||
+            !compiler_instruction_shape(linear, USIL_OP_MAD, 4) ||
+            !compiler_plain_operand(&square->operands[1]) ||
+            square->operands[1].type != OPERAND_TYPE_TEMP ||
+            !compiler_plain_operand(&linear->operands[1]) ||
+            linear->operands[1].type != OPERAND_TYPE_TEMP) {
+            return false;
+        }
+        const int value_reg = square->operands[1].register_index;
+        const int value_lane = usil_operand_source_component(&square->operands[1], square_lane);
+        if (value_lane < 0 || !compiler_plain_operand(&square->operands[2]) ||
+            square->operands[2].type != OPERAND_TYPE_TEMP ||
+            square->operands[2].register_index != value_reg ||
+            usil_operand_source_component(&square->operands[2], square_lane) != value_lane ||
+            linear->operands[1].register_index != value_reg ||
+            usil_operand_source_component(&linear->operands[1], linear_lane) != value_lane ||
+            compiler_nearest_temp_write(program, square_index, value_reg, value_lane) !=
+                compiler_nearest_temp_write(program, linear_index, value_reg, value_lane)) {
+            return false;
+        }
+        for (int operand = 2; operand < 4; ++operand) {
+            const DXBCOperand *literal = &linear->operands[operand];
+            if (!compiler_plain_operand(literal) || literal->type != OPERAND_TYPE_IMMEDIATE32 ||
+                literal->imm_value_count != 4 || literal->immediate_word_count != 4 ||
+                literal->imm_values[linear_lane] != (operand == 2 ? 0xc0000000u : 0x40400000u) ||
+                literal->immediate_words[linear_lane] != literal->imm_values[linear_lane]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool hlsl_compiler_product_reverses_source(const USILProgram *program, int index) {
+    return compiler_derivative_product_reverses_source(program, index) ||
+           compiler_vector_cubic_reverses_source(program, index);
+}
+
 static bool is_saturated_cubic_mul(const USILProgram *program, int index) {
     const USILInstruction *inst = &program->instructions[index];
     if (!inst->saturate || index < 1 || inst->operand_count < 3 ||
@@ -2719,6 +2881,7 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         if (compiler_domain_point_add_reverses_source(ctx->program, inst) ||
             compiler_cross_product_mul_reverses_source(ctx->program,
                                                        index) ||
+            hlsl_compiler_product_reverses_source(ctx->program, index) ||
             is_saturated_cubic_mul(ctx->program, index) ||
             semantic_binary_operand_order(ctx, index) == 1)
             swap = true;
