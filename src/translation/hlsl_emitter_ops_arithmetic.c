@@ -316,6 +316,11 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           break;
         }
         if (src0[0] == '-') {
+          if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
+              hlsl_compiler_blend_difference_preserves_product(ctx->program, i)) {
+            hlsl_format_checked(ctx, rhs_expr, rhs_len, "mad(%s, %s, %s)", src0, src1, src2);
+            break;
+          }
           /*
            * For a negated first multiplicand, subtraction spelling is the
            * compiler-stable form.  In particular, mad(-x, literal, c) moves

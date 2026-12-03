@@ -3845,6 +3845,70 @@ static bool is_saturated_cubic_mul(const USILProgram *program, int index) {
            square->operands[2].swizzle[0] == inst->operands[1].swizzle[0];
 }
 
+/* In the packed three-channel blend a*b + weight*(b-a*b), subtraction
+ * spelling of the middle MAD can move its negate onto b. Keep that decoded
+ * negative product explicit. All three physical instructions remain in place;
+ * this selects a source expression without claiming or suppressing lanes. */
+bool hlsl_compiler_blend_difference_preserves_product(const USILProgram *program, int index) {
+    static const int xyzx[4] = {0, 1, 2, 0};
+    static const int yzwy[4] = {1, 2, 3, 1};
+    static const int yyzw[4] = {1, 1, 2, 3};
+    static const int xxyz[4] = {0, 0, 1, 2};
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || program->instruction_count < 3 ||
+        program->instruction_count > program->instruction_alloc || index < 1 ||
+        index > program->instruction_count - 2) {
+        return false;
+    }
+    const USILInstruction *mul = &program->instructions[index - 1];
+    const USILInstruction *difference = mul + 1;
+    const USILInstruction *blend = mul + 2;
+    if (!compiler_instruction_shape(mul, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(difference, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(blend, USIL_OP_MAD, 4)) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        for (int operand = 0; operand < mul[item].operand_count; ++operand) {
+            const DXBCOperand *value = &mul[item].operands[operand];
+            const bool negative = item == 1 && operand == 1;
+            if (value->type != OPERAND_TYPE_TEMP || value->register_index < 0 ||
+                value->register_index >= program->temp_count || value->register_index_dim != 1 ||
+                !value->index_has_immediate[0] || value->index_value_exceeds_int[0] ||
+                value->index_representations[0] != 0 ||
+                value->index_values[0] != (uint32_t)value->register_index ||
+                value->has_neg != negative || value->has_abs || value->min_precision ||
+                value->rel_op0 || value->rel_op1 || value->rel_op2) {
+                return false;
+            }
+            if ((value->extended_token_count || value->extended_tokens) &&
+                (!negative || value->extended_token_count != 1 || !value->extended_tokens ||
+                    value->extended_tokens[0] != 0x41u)) {
+                return false;
+            }
+        }
+    }
+    const int product = mul->operands[0].register_index;
+    const int color = mul->operands[1].register_index;
+    const int scale = mul->operands[2].register_index;
+    DXBCOperand positive = difference->operands[1];
+    positive.has_neg = false;
+    return product != color && product != scale && color != scale &&
+           compiler_destination(&mul->operands[0], OPERAND_TYPE_TEMP, product, HLSL_XYZ_MASK) &&
+           compiler_vector4_source(&mul->operands[1], OPERAND_TYPE_TEMP, color, yzwy) &&
+           compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, scale, xyzx) &&
+           compiler_destination(
+               &difference->operands[0], OPERAND_TYPE_TEMP, color, 32 | 64 | 128) &&
+           compiler_vector4_source(&positive, OPERAND_TYPE_TEMP, color, yyzw) &&
+           compiler_vector4_source(&difference->operands[2], OPERAND_TYPE_TEMP, scale, xxyz) &&
+           compiler_vector4_source(&difference->operands[3], OPERAND_TYPE_TEMP, scale, xxyz) &&
+           compiler_destination(&blend->operands[0], OPERAND_TYPE_TEMP, color, HLSL_XYZ_MASK) &&
+           compiler_scalar_source(&blend->operands[1], OPERAND_TYPE_TEMP, color, 0) &&
+           compiler_vector4_source(&blend->operands[2], OPERAND_TYPE_TEMP, color, yzwy) &&
+           compiler_vector4_source(&blend->operands[3], OPERAND_TYPE_TEMP, product, xyzx);
+}
+
 /* D3DCompiler keeps this decoded three-lane MAD as one vector expression.
  * Splitting it into scalar HLSL assignments prevents the compiler from
  * recreating the original vector MAD.  This is a compiler-lowering contract,

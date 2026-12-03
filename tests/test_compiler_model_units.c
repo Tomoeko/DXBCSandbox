@@ -1,4 +1,5 @@
 #include "translation/hlsl_emitter_internal.h"
+#include "translation/hlsl_emitter_ops_internal.h"
 #include "fixtures/compiler_lobe_fixture.h"
 #include "dxbc/dxbc_document.h"
 
@@ -3438,6 +3439,234 @@ static int verify_dot_sum_triplet_inverse(void) {
     return 0;
 }
 
+static void init_blend_difference_program(USILProgram *program, USILInstruction instructions[4]) {
+    memset(instructions, 0, 4 * sizeof(*instructions));
+    init_instruction(&instructions[0], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 2);
+    instructions[0].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[0].operands[1], 1, 2, 3, 1);
+    init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[0].operands[2], 0, 1, 2, 0);
+    init_instruction(&instructions[1], USIL_OP_MAD, 4);
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[1].operands[0].destination_mask = MASK_Y | MASK_Z | MASK_W;
+    init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[1].operands[1], 1, 1, 2, 3);
+    instructions[1].operands[1].has_neg = true;
+    for (int operand = 2; operand < 4; ++operand) {
+        init_register_operand(&instructions[1].operands[operand], OPERAND_TYPE_TEMP, 1);
+        set_swizzle(&instructions[1].operands[operand], 0, 0, 1, 2);
+    }
+    init_instruction(&instructions[2], USIL_OP_MAD, 4);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[2].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[2].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_replicate(&instructions[2].operands[1], 0);
+    init_register_operand(&instructions[2].operands[2], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[2].operands[2], 1, 2, 3, 1);
+    init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, 2);
+    set_swizzle(&instructions[2].operands[3], 0, 1, 2, 0);
+    init_instruction(&instructions[3], USIL_OP_RET, 0);
+    init_program(program, instructions, 4, 3);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+}
+
+static int verify_blend_difference_inverse(void) {
+    USILProgram program;
+    USILInstruction instructions[4];
+    init_blend_difference_program(&program, instructions);
+    CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(NULL, 1));
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, -1));
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 0));
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, INT_MAX));
+    for (int item = 0; item < 3; ++item) {
+        const USILOpcode opcode = instructions[item].opcode;
+        instructions[item].opcode = USIL_OP_ADD;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        instructions[item].opcode = opcode;
+        ++instructions[item].operand_count;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        --instructions[item].operand_count;
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        instructions[item].saturate = false;
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        instructions[item].precise_mask = 0;
+        instructions[item].operands[0].destination_mask ^= MASK_Y;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        instructions[item].operands[0].destination_mask ^= MASK_Y;
+        for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+            DXBCOperand *value = &instructions[item].operands[operand];
+            const DXBCOperand saved = *value;
+            uint32_t extensions[2] = {0x42u, 0x41u};
+            for (int mutation = 0; mutation < 15; ++mutation) {
+                switch (mutation) {
+                    case 0:
+                        value->type = OPERAND_TYPE_INPUT;
+                        break;
+                    case 1:
+                        value->min_precision = 1;
+                        break;
+                    case 2:
+                        value->has_neg = !value->has_neg;
+                        break;
+                    case 3:
+                        value->has_abs = true;
+                        break;
+                    case 4:
+                        value->register_index = program.temp_count;
+                        break;
+                    case 5:
+                        value->register_index_dim = 2;
+                        break;
+                    case 6:
+                        value->index_has_immediate[0] = false;
+                        break;
+                    case 7:
+                        value->index_values[0] ^= 1u;
+                        break;
+                    case 8:
+                        value->index_representations[0] = 1;
+                        break;
+                    case 9:
+                        value->index_value_exceeds_int[0] = true;
+                        break;
+                    case 10:
+                        value->rel_op0 = &instructions[3].operands[0];
+                        break;
+                    case 11:
+                        value->rel_op1 = &instructions[3].operands[0];
+                        break;
+                    case 12:
+                        value->rel_op2 = &instructions[3].operands[0];
+                        break;
+                    case 13:
+                        value->extended_token_count = 1;
+                        value->extended_tokens = extensions;
+                        break;
+                    case 14:
+                        value->extended_token_count = 2;
+                        value->extended_tokens = extensions;
+                        break;
+                }
+                CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+                *value = saved;
+            }
+            if (operand > 0) {
+                const int lanes = value->swizzle_mode == 2 ? 1 : 4;
+                for (int lane = 0; lane < lanes; ++lane) {
+                    value->swizzle[lane] ^= 1u;
+                    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+                    *value = saved;
+                }
+            }
+        }
+    }
+    uint32_t negate_token = 0x41u;
+    instructions[1].operands[1].extended_token_count = 1;
+    instructions[1].operands[1].extended_tokens = &negate_token;
+    CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    negate_token = 0x141u;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    for (int collision = 0; collision < 3; ++collision) {
+        init_blend_difference_program(&program, instructions);
+        for (int item = 0; item < 3; ++item) {
+            for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                const int from = collision == 1 ? 0 : 2;
+                const int to = collision == 0 ? 0 : 1;
+                if (value->register_index == from) {
+                    value->register_index = to;
+                    value->index_values[0] = (uint32_t)to;
+                }
+            }
+        }
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    }
+    init_blend_difference_program(&program, instructions);
+    USILInstruction shifted[5];
+    init_instruction(&shifted[0], USIL_OP_NOP, 0);
+    memcpy(shifted + 1, instructions, sizeof(instructions));
+    program.instructions = shifted;
+    program.instruction_count = 5;
+    program.instruction_alloc = 5;
+    CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 2));
+    program.instructions = NULL;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 2));
+    init_blend_difference_program(&program, instructions);
+    program.instruction_count = 2;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    program.instruction_count = 4;
+    program.instruction_alloc = 3;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    program.instruction_alloc = 4;
+    program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    program.shader_model_major = 3;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    program.shader_model_major = 5;
+    program.shader_model_minor = 1;
+    CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    init_blend_difference_program(&program, instructions);
+    for (int item = 0; item < 3; ++item) {
+        for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+            DXBCOperand *value = &instructions[item].operands[operand];
+            static const int registers[3] = {5, 2, 6};
+            value->register_index = registers[value->register_index];
+            value->index_values[0] = (uint32_t)value->register_index;
+        }
+    }
+    program.temp_count = 7;
+    CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    HLSLEmitterContext context = {0};
+    StringBuilder output;
+    sb_init(&output);
+    int saved_products[4] = {0};
+    context.sb = &output;
+    context.program = &program;
+    context.saved_mul_id = saved_products;
+    context.current_instruction_index = 1;
+    for (int mode = HLSL_EMIT_MODE_RECOMPILE; mode <= HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE; ++mode) {
+        context.emit_mode = (HLSLEmitMode)mode;
+        char line[128] = {0};
+        char rhs[128] = {0};
+        bool custom = false;
+        bool wrap = false;
+        emit_arithmetic_op(&context,
+            &instructions[1],
+            false,
+            false,
+            0,
+            0,
+            0,
+            0,
+            "value.yzw",
+            "-value.yzw",
+            "scale.xyz",
+            "scale.xyz",
+            "",
+            "",
+            line,
+            sizeof(line),
+            rhs,
+            sizeof(rhs),
+            &custom,
+            &wrap);
+        CHECK(strcmp(rhs,
+                  mode == HLSL_EMIT_MODE_RECOMPILE ? "mad(-value.yzw, scale.xyz, scale.xyz)"
+                                                   : "scale.xyz - value.yzw * scale.xyz") == 0);
+    }
+    sb_free(&output);
+    return 0;
+}
+
 static void init_literal_vector_output_program(
     USILProgram *program, USILInstruction instructions[5]) {
     memset(instructions, 0, 5 * sizeof(*instructions));
@@ -3780,6 +4009,7 @@ static int verify_lobe_response_inverse(void) {
 int main(void) {
     CHECK(verify_lobe_response_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
+    CHECK(verify_blend_difference_inverse() == 0);
     CHECK(verify_dot_sum_triplet_inverse() == 0);
     CHECK(verify_derivative_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
