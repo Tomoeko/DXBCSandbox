@@ -2770,6 +2770,37 @@ bool compiler_add_uses_mad(const USILInstruction *instruction) {
            instruction->operands[1].swizzle[0] != instruction->operands[2].swizzle[0];
 }
 
+/* A pixel-stage scalar implicit float-to-bool conversion lowers to NE with
+ * a four-word +0 literal on the left. Explicit `value != 0.0f` instead
+ * produces a scalar literal on the right. Keep this exact decoded form and
+ * leave other comparison widths, modifiers and stages on their old route. */
+bool compiler_float_truthiness_comparison(
+    const USILProgram *program, const USILInstruction *instruction) {
+    if (!program || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 ||
+        !compiler_instruction_shape(instruction, USIL_OP_NE, 3) ||
+        get_mask_component_count(instruction->operands[0].destination_mask) != 1) {
+        return false;
+    }
+    const DXBCOperand *zero = &instruction->operands[1];
+    const DXBCOperand *value = &instruction->operands[2];
+    if (!compiler_plain_operand(zero) || zero->type != OPERAND_TYPE_IMMEDIATE32 ||
+        zero->register_index_dim != 0 || zero->imm_value_count != 4 ||
+        zero->immediate_word_count != 4 || zero->extended_token_count != 0 ||
+        zero->extended_tokens || !compiler_plain_operand(value) ||
+        (value->type != OPERAND_TYPE_TEMP && value->type != OPERAND_TYPE_INPUT &&
+            value->type != OPERAND_TYPE_CONSTANT_BUFFER)) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (zero->imm_values[lane] != 0 || zero->immediate_words[lane] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool compiler_model_swaps_binary_operands(const HLSLEmitterContext *ctx,
                                           int instruction) {
     return ctx->compiler_model.swap_binary_operands && instruction >= 0 &&

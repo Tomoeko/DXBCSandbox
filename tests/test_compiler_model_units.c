@@ -1093,7 +1093,63 @@ static int verify_static_domain_difference_order(void) {
     return 0;
 }
 
+static int verify_float_truthiness_comparison(void) {
+    for (int mutation = 0; mutation < 12; ++mutation) {
+        USILProgram program;
+        USILInstruction instruction;
+        init_program(&program, &instruction, 1, 2);
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 5;
+        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
+        init_instruction(&instruction, USIL_OP_NE, 3);
+        init_register_operand(&instruction.operands[0], OPERAND_TYPE_TEMP, 0);
+        instruction.operands[0].destination_mask = MASK_X;
+        instruction.operands[1].type = OPERAND_TYPE_IMMEDIATE32;
+        instruction.operands[1].imm_value_count = 4;
+        instruction.operands[1].immediate_word_count = 4;
+        init_register_operand(&instruction.operands[2], OPERAND_TYPE_TEMP, 1);
+        set_replicate(&instruction.operands[2], 3);
+        if (mutation == 1) {
+            instruction.operands[1].imm_value_count = 1;
+            instruction.operands[1].immediate_word_count = 1;
+        }
+        if (mutation == 2) {
+            instruction.operands[1].imm_values[2] = 1;
+        }
+        if (mutation == 3) {
+            instruction.operands[1].immediate_words[2] = 1;
+        }
+        if (mutation == 4) {
+            instruction.operands[1].has_neg = true;
+        }
+        if (mutation == 5) {
+            instruction.operands[2].has_abs = true;
+        }
+        if (mutation == 6) {
+            instruction.opcode = USIL_OP_INE;
+        }
+        if (mutation == 7) {
+            instruction.operands[0].destination_mask = MASK_XY;
+        }
+        if (mutation == 8) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 9) {
+            program.shader_model_major = 6;
+        }
+        if (mutation == 10) {
+            instruction.saturate = true;
+        }
+        if (mutation == 11) {
+            instruction.precise_mask = MASK_X;
+        }
+        CHECK(compiler_float_truthiness_comparison(&program, &instruction) == (mutation == 0));
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_float_truthiness_comparison() == 0);
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
     CHECK(verify_dynamic_screen_position_inverse() == 0);

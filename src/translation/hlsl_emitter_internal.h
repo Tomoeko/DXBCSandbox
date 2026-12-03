@@ -1155,6 +1155,8 @@ const LoopOptimizationInfo* hlsl_typed_loop_bound_for_instruction(
     const HLSLEmitterContext* ctx, int instruction,
     HLSLTypedLoopBoundPhase* out_phase);
 bool compiler_add_uses_mad(const USILInstruction* instruction);
+bool compiler_float_truthiness_comparison(
+    const USILProgram *program, const USILInstruction *instruction);
 bool compiler_model_swaps_binary_operands(const HLSLEmitterContext* ctx,
                                           int instruction);
 bool compiler_model_preserves_vector_output(const HLSLEmitterContext* ctx,

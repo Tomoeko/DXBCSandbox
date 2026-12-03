@@ -114,6 +114,15 @@ void emit_comparison_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
       }
       case USIL_OP_NE:
       case USIL_OP_INE: {
+          if (compiler_float_truthiness_comparison(ctx->program, inst)) {
+              hlsl_format_checked(ctx,
+                  rhs_expr,
+                  rhs_len,
+                  ctx->use_uint_temps ? "(%s ? 0xFFFFFFFFu : 0u)"
+                                      : "asfloat(%s ? 0xFFFFFFFFu : 0u)",
+                  src1);
+              break;
+          }
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
