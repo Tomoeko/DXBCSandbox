@@ -1703,12 +1703,15 @@ static int verify_dynamic_matrix_bfi_index(void) {
             instructions[0].operands[4].imm_values[0] = 1;
             instructions[0].operands[4].immediate_words[0] = 1;
         }
-        if (mutation == 5)
+        if (mutation == 5) {
             instructions[0].operands[3].has_abs = true;
-        if (mutation == 6)
+        }
+        if (mutation == 6) {
             instructions[0].precise_mask = 0x10;
-        if (mutation == 7)
+        }
+        if (mutation == 7) {
             instructions[0].operands[0].destination_mask = 0x30;
+        }
         if (mutation == 8) {
             instructions[2] = instructions[1];
             memset(&instructions[1], 0, sizeof(instructions[1]));

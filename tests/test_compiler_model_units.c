@@ -460,22 +460,28 @@ static int verify_dynamic_screen_position_inverse(void) {
         set_replicate(&relative, 0);
         instructions[0].operands[1].rel_op1 = &relative;
         instructions[0].operands[1].index_representations[1] = 3;
-        if (mutation == 1)
+        if (mutation == 1) {
             relative.has_neg = true;
-        if (mutation == 2)
+        }
+        if (mutation == 2) {
             relative.register_index_dim = 2;
-        if (mutation == 3)
+        }
+        if (mutation == 3) {
             relative.type = OPERAND_TYPE_INPUT;
+        }
         if (mutation == 4) {
             relative.swizzle_mode = 1;
             relative.swizzle[1] = 1;
         }
-        if (mutation == 5)
+        if (mutation == 5) {
             relative.min_precision = 1;
-        if (mutation == 6)
+        }
+        if (mutation == 6) {
             instructions[0].operands[1].rel_op0 = &relative;
-        if (mutation == 7)
+        }
+        if (mutation == 7) {
             instructions[0].operands[1].index_representations[1] = 0;
+        }
         int screen = -1;
         CHECK(hlsl_compiler_screen_position_matches(&program, 0, &screen) == (mutation == 0));
     }
