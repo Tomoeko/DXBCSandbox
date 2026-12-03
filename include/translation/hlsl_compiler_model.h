@@ -28,6 +28,7 @@ typedef struct HLSLCompilerScreenPosition {
 typedef enum {
     HLSL_COMPILER_SCREEN_PROJECTION_STEREO,
     HLSL_COMPILER_SCREEN_PROJECTION_PAIRED,
+    HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO,
 } HLSLCompilerScreenProjectionKind;
 typedef struct HLSLCompilerScreenProjection {
     bool valid;
