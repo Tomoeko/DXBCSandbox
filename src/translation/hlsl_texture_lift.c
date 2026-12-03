@@ -37,8 +37,9 @@ static bool sample_binding(const HLSLEmitterContext *ctx,
     SampleResultMode mode) {
     if (!ctx || !ctx->program || index < 0 || index >= ctx->program->instruction_count ||
         (ctx->program->program_type != DXBC_PROGRAM_TYPE_PIXEL &&
-            ctx->program->program_type != DXBC_PROGRAM_TYPE_VERTEX))
+            ctx->program->program_type != DXBC_PROGRAM_TYPE_VERTEX)) {
         return false;
+    }
     const USILInstruction *instruction = &ctx->program->instructions[index];
     const bool material_component = mode == SAMPLE_RESULT_MATERIAL_COMPONENT;
     HLSLSampledDiscardPlan discard;
@@ -58,45 +59,57 @@ static bool sample_binding(const HLSLEmitterContext *ctx,
         !usil_instruction_shape_valid(ctx->program, instruction) || instruction->saturate ||
         instruction->precise_mask || instruction->has_texel_offset ||
         (!material_component &&
-            usil_operand_destination_lane_mask(&instruction->operands[0]) != 15))
+            usil_operand_destination_lane_mask(&instruction->operands[0]) != 15)) {
         return false;
+    }
     const USILTexture *texture = hlsl_instruction_texture(ctx->program, instruction, 2);
     if (!texture || texture->stride || texture->sample_count ||
         (strcmp(texture->dimension, "2d") &&
-            !(ctx->high_level_sampled_fragment && hlsl_sampled_fragment_admission(ctx))))
+            !(ctx->high_level_sampled_fragment && hlsl_sampled_fragment_admission(ctx)))) {
         return false;
-    for (unsigned component = 0; component < 4; ++component)
-        if (texture->return_types[component] != 5u)
+    }
+    for (unsigned component = 0; component < 4; ++component) {
+        if (texture->return_types[component] != 5u) {
             return false;
+        }
+    }
     for (int operand_index = 2; operand_index <= 3; ++operand_index) {
         const DXBCOperand *operand = &instruction->operands[operand_index];
         if (!hlsl_lift_operand_is_plain(operand) || operand->destination_mask ||
             operand->register_index_dim != 1 || !operand->index_has_immediate[0] ||
             operand->index_representations[0] || operand->index_value_exceeds_int[0] ||
             operand->register_index < 0 ||
-            operand->index_values[0] != (uint32_t)operand->register_index)
+            operand->index_values[0] != (uint32_t)operand->register_index) {
             return false;
-        if (operand_index == 2 && !material_component)
-            for (int component = 0; component < 4; ++component)
-                if (usil_operand_source_component(operand, component) != component)
+        }
+        if (operand_index == 2 && !material_component) {
+            for (int component = 0; component < 4; ++component) {
+                if (usil_operand_source_component(operand, component) != component) {
                     return false;
+                }
+            }
+        }
     }
     const int sampler = instruction->operands[3].register_index;
-    if (sampler >= HLSL_SM5_SAMPLER_REGISTER_COUNT || !ctx->sampler_names[sampler])
+    if (sampler >= HLSL_SM5_SAMPLER_REGISTER_COUNT || !ctx->sampler_names[sampler]) {
         return false;
+    }
     int declarations = 0;
     for (int declaration = 0; declaration < ctx->program->sampler_count; ++declaration) {
         const USILSampler *value = &ctx->program->samplers[declaration];
-        if (value->reg_idx != sampler)
+        if (value->reg_idx != sampler) {
             continue;
-        if (value->mode)
+        }
+        if (value->mode) {
             return false;
+        }
         ++declarations;
     }
     if (declarations != 1 ||
         !resolve_srv_name_ctx(ctx, texture->reg_idx, SERIALIZED_RESOURCE_TEXTURE, texture_name) ||
-        !*texture_name)
+        !*texture_name) {
         return false;
+    }
     *sampler_name = ctx->sampler_names[sampler];
     return true;
 }

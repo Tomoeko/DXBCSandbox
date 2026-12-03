@@ -395,16 +395,19 @@ typedef enum {
 
 /* Storage and decoded-shape safety only. The structured producer separately
  * proves the complete IF/phi/value contract over the prepared CFG and SSA. */
-bool hlsl_decoded_graphics_owner_storage_valid(const USILProgram *program, HLSLGraphicsOwnerStorage storage) {
+bool hlsl_decoded_graphics_owner_storage_valid(
+    const USILProgram *program, HLSLGraphicsOwnerStorage storage) {
     const bool material = storage == HLSL_GRAPHICS_OWNER_SAMPLED_MATERIAL;
     const bool constant_buffers = storage == HLSL_GRAPHICS_OWNER_CONSTANT_BUFFERS || material;
     const bool sampled = storage == HLSL_GRAPHICS_OWNER_SAMPLED_FRAGMENT || material;
-    if ((storage != HLSL_GRAPHICS_OWNER_PURE && !constant_buffers && !sampled) ||
-        !program || !program->has_stage_contract || !program->has_parsed_signature_authority ||
-        (program->program_type != DXBC_PROGRAM_TYPE_VERTEX && program->program_type != DXBC_PROGRAM_TYPE_PIXEL) ||
+    if ((storage != HLSL_GRAPHICS_OWNER_PURE && !constant_buffers && !sampled) || !program ||
+        !program->has_stage_contract || !program->has_parsed_signature_authority ||
+        (program->program_type != DXBC_PROGRAM_TYPE_VERTEX &&
+            program->program_type != DXBC_PROGRAM_TYPE_PIXEL) ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         !memchr(program->shader_type_model, 0, sizeof(program->shader_type_model)) ||
-        program->instruction_count < 1 || program->instruction_count > HLSL_HIGH_LEVEL_INSTRUCTION_LIMIT ||
+        program->instruction_count < 1 ||
+        program->instruction_count > HLSL_HIGH_LEVEL_INSTRUCTION_LIMIT ||
         program->instruction_alloc < program->instruction_count || !program->instructions ||
         program->input_count < 0 || program->input_count > HLSL_SM5_IO_REGISTER_COUNT ||
         program->input_alloc < program->input_count || (program->input_count && !program->inputs) ||
@@ -417,37 +420,52 @@ bool hlsl_decoded_graphics_owner_storage_valid(const USILProgram *program, HLSLG
         program->temp_count < 0 || program->temp_count > HLSL_SM5_TEMP_REGISTER_COUNT ||
         (!constant_buffers && program->cbuffer_count) ||
         (!sampled && (program->texture_count || program->sampler_count)) || program->uav_count ||
-        program->indexable_temp_count || program->index_range_count || program->patch_constant_count ||
-        program->icb_value_count || program->has_icb_declaration || !usil_icb_declaration_is_valid(program) ||
-        program->tessellation.valid || program->tessellation.phase_count || program->geometry.valid ||
-        program->compute.valid || program->compute.shared_memory_count || program->compute.barrier_count)
+        program->indexable_temp_count || program->index_range_count ||
+        program->patch_constant_count || program->icb_value_count || program->has_icb_declaration ||
+        !usil_icb_declaration_is_valid(program) || program->tessellation.valid ||
+        program->tessellation.phase_count || program->geometry.valid || program->compute.valid ||
+        program->compute.shared_memory_count || program->compute.barrier_count) {
         return false;
-    if (sampled && (program->texture_count != 1 || program->texture_alloc < 1 || !program->textures ||
-        program->sampler_count != 1 || program->sampler_alloc < 1 || !program->samplers ||
-        !hlsl_texture_declaration_supported(&program->textures[0]) || program->samplers[0].mode)) return false;
+    }
+    if (sampled &&
+        (program->texture_count != 1 || program->texture_alloc < 1 || !program->textures ||
+            program->sampler_count != 1 || program->sampler_alloc < 1 || !program->samplers ||
+            !hlsl_texture_declaration_supported(&program->textures[0]) ||
+            program->samplers[0].mode)) {
+        return false;
+    }
     if (material && (program->cbuffer_count != 1 || program->cbuffer_alloc < 1 ||
-        !program->cbuffers || program->cbuffers[0].reg_idx < 0 ||
-        program->cbuffers[0].reg_idx >= HLSL_SM5_CBUFFER_REGISTER_COUNT ||
-        program->cbuffers[0].size < 1 || program->cbuffers[0].size > 4096 ||
-        program->cbuffers[0].dynamic_indexed)) {
+                        !program->cbuffers || program->cbuffers[0].reg_idx < 0 ||
+                        program->cbuffers[0].reg_idx >= HLSL_SM5_CBUFFER_REGISTER_COUNT ||
+                        program->cbuffers[0].size < 1 || program->cbuffers[0].size > 4096 ||
+                        program->cbuffers[0].dynamic_indexed)) {
         return false;
     }
     const DXBCSignatureElement *signatures[] = {program->inputs, program->outputs};
     const int counts[] = {program->input_count, program->output_count};
-    for (unsigned role = 0; role < 2; ++role)
-        for (int index = 0; index < counts[role]; ++index)
-            if (!hlsl_signature_semantic_storage_valid(&signatures[role][index])) return false;
-    if (!usil_signature_authority_is_valid(program)) return false;
+    for (unsigned role = 0; role < 2; ++role) {
+        for (int index = 0; index < counts[role]; ++index) {
+            if (!hlsl_signature_semantic_storage_valid(&signatures[role][index])) {
+                return false;
+            }
+        }
+    }
+    if (!usil_signature_authority_is_valid(program)) {
+        return false;
+    }
     for (int index = 0; index < program->instruction_count; ++index) {
         const USILInstruction *instruction = &program->instructions[index];
         USILEffectFlags effects;
         if (instruction->source_instruction_index == UINT32_MAX ||
-            (index && instruction->source_instruction_index <= program->instructions[index - 1].source_instruction_index) ||
+            (index && instruction->source_instruction_index <=
+                          program->instructions[index - 1].source_instruction_index) ||
             instruction->operand_count < 0 || instruction->operand_count > DXBC_MAX_OPERANDS ||
             !memchr(instruction->resource_dimension, 0, sizeof(instruction->resource_dimension)) ||
             !usil_instruction_shape_valid(program, instruction) ||
             (sampled && !hlsl_instruction_resource_authority_valid(program, instruction)) ||
-            !usil_instruction_effects(program, instruction, &effects)) return false;
+            !usil_instruction_effects(program, instruction, &effects)) {
+            return false;
+        }
     }
     return true;
 }

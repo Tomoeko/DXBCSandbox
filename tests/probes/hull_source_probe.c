@@ -574,17 +574,25 @@ static bool native_global_parameters(const UnityCompilerBinaryResponse *response
 }
 
 static bool native_sampled_parameters(const UnityCompilerBinaryResponse *response,
-    SerializedProgramParameters *parameters, const char *role) {
+    SerializedProgramParameters *parameters,
+    const char *role) {
     if (!response || !parameters || response->reflection_record_count > 32 ||
-        (response->reflection_record_count && !response->reflection_records)) return false;
+        (response->reflection_record_count && !response->reflection_records)) {
+        return false;
+    }
     SerializedResourceParam texture = {0};
     UnityCompilerReflectionRecord cb_records[5];
     size_t cb_count = 0;
     bool found = false;
     for (size_t index = 0; index < response->reflection_record_count; ++index) {
         const UnityCompilerReflectionRecord *record = &response->reflection_records[index];
-        if (!native_reflection_record_canonical(record)) return false;
-        if (record->kind == UNITY_COMPILER_REFLECTION_INPUT || record->kind == UNITY_COMPILER_REFLECTION_STATS) continue;
+        if (!native_reflection_record_canonical(record)) {
+            return false;
+        }
+        if (record->kind == UNITY_COMPILER_REFLECTION_INPUT ||
+            record->kind == UNITY_COMPILER_REFLECTION_STATS) {
+            continue;
+        }
         if (record->kind == UNITY_COMPILER_REFLECTION_CONSTANT_BUFFER ||
             record->kind == UNITY_COMPILER_REFLECTION_CONSTANT ||
             record->kind == UNITY_COMPILER_REFLECTION_CONSTANT_BUFFER_BINDING) {
@@ -594,16 +602,27 @@ static bool native_sampled_parameters(const UnityCompilerBinaryResponse *respons
             cb_records[cb_count++] = *record;
             continue;
         }
-        if (record->kind != UNITY_COMPILER_REFLECTION_TEXTURE_BINDING || found || record->value_count != 4 ||
-            !hlsl_source_identifier_valid(record->name) || record->values[0] < 0 ||
-            record->values[0] >= HLSL_SM5_RESOURCE_REGISTER_COUNT || record->values[1] < 0 ||
-            record->values[1] >= HLSL_SM5_SAMPLER_REGISTER_COUNT || record->values[2] ||
-            (record->values[3] != 2 && record->values[3] != 4 && record->values[3] != 5)) return false;
-        texture = (SerializedResourceParam){.name = record->name, .bind_type = SERIALIZED_RESOURCE_TEXTURE,
-            .bind_index = (uint32_t)record->values[0], .sampler_index = (uint32_t)record->values[1],
-            .dimension = (uint32_t)record->values[3], .extra = {(uint32_t)record->values[1], 0}};
-        printf("native_texture_record role=%s name=%s texture=%u sampler=%u dimension=%u multisampled=0\n",
-            role, texture.name, texture.bind_index, texture.sampler_index, texture.dimension);
+        if (record->kind != UNITY_COMPILER_REFLECTION_TEXTURE_BINDING || found ||
+            record->value_count != 4 || !hlsl_source_identifier_valid(record->name) ||
+            record->values[0] < 0 || record->values[0] >= HLSL_SM5_RESOURCE_REGISTER_COUNT ||
+            record->values[1] < 0 || record->values[1] >= HLSL_SM5_SAMPLER_REGISTER_COUNT ||
+            record->values[2] ||
+            (record->values[3] != 2 && record->values[3] != 4 && record->values[3] != 5)) {
+            return false;
+        }
+        texture = (SerializedResourceParam){.name = record->name,
+            .bind_type = SERIALIZED_RESOURCE_TEXTURE,
+            .bind_index = (uint32_t)record->values[0],
+            .sampler_index = (uint32_t)record->values[1],
+            .dimension = (uint32_t)record->values[3],
+            .extra = {(uint32_t)record->values[1], 0}};
+        printf(
+            "native_texture_record role=%s name=%s texture=%u sampler=%u dimension=%u multisampled=0\n",
+            role,
+            texture.name,
+            texture.bind_index,
+            texture.sampler_index,
+            texture.dimension);
         found = true;
     }
     if (!found) {
@@ -626,7 +645,9 @@ static bool native_sampled_parameters(const UnityCompilerBinaryResponse *respons
     }
     SerializedResourceParam resources[2] = {cb_parameters.resources[0], texture};
     const SerializedProgramParameters projected = {.cb_count = cb_parameters.cb_count,
-        .constant_buffers = cb_parameters.constant_buffers, .resources = resources, .res_count = 2};
+        .constant_buffers = cb_parameters.constant_buffers,
+        .resources = resources,
+        .res_count = 2};
     copied = serialized_program_parameters_copy(parameters, &projected);
 
 cleanup:

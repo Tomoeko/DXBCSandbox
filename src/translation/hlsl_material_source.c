@@ -113,8 +113,8 @@ bool hlsl_material_metadata_unique(const HLSLEmitterContext *ctx,
     return found;
 }
 
-bool hlsl_material_source_metadata_matches(const HLSLEmitterContext *ctx,
-    const DXBCOperand *source, uint8_t mask) {
+bool hlsl_material_source_metadata_matches(
+    const HLSLEmitterContext *ctx, const DXBCOperand *source, uint8_t mask) {
     if (!hlsl_material_source_supported(ctx, source, mask)) {
         return false;
     }
@@ -129,8 +129,11 @@ bool hlsl_material_source_metadata_matches(const HLSLEmitterContext *ctx,
         ++lane;
     }
     int offset = 0;
-    const char *name = resolve_cb_variable_ctx(ctx, source->register_index, source->rel_offset0,
-        usil_operand_source_component(source, (int)lane), &offset);
+    const char *name = resolve_cb_variable_ctx(ctx,
+        source->register_index,
+        source->rel_offset0,
+        usil_operand_source_component(source, (int)lane),
+        &offset);
     if (!name) {
         return false;
     }
