@@ -308,20 +308,8 @@ void emit_flow_control_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           sb_append(sb, "return output;\n");
         } else if (program->output_count == 1) {
           const DXBCSignatureElement *el = &program->outputs[0];
-          if (el->register_id == UINT32_MAX &&
-              (strcmp(dxbc_signature_semantic_name(el), "SV_Depth") == 0 ||
-               strcmp(dxbc_signature_semantic_name(el),
-                      "SV_DepthGreaterEqual") == 0 ||
-               strcmp(dxbc_signature_semantic_name(el),
-                      "SV_DepthLessEqual") == 0)) {
-            if (!hlsl_copy_checked(ctx, line_buf, line_buf_sz,
-                                   "return oDepth;")) return;
-          } else {
-            char swizzle[16];
-            get_signature_swizzle(el, swizzle, sizeof(swizzle));
-            if (!hlsl_format_checked(ctx, line_buf, line_buf_sz,
-                                     "return o%u%s;", el->register_id,
-                                     swizzle)) return;
+          if (!hlsl_format_single_pixel_return(ctx, el, line_buf, line_buf_sz)) {
+              return;
           }
         } else {
           if (!hlsl_copy_checked(ctx, line_buf, line_buf_sz, "return;"))

@@ -196,7 +196,7 @@ bool is_register_program_output(HLSLEmitterContext* ctx, int reg_idx) {
 bool is_scalar_integer_op(USILOpcode op) {
     return (op == USIL_OP_AND || op == USIL_OP_OR || op == USIL_OP_XOR || op == USIL_OP_NOT ||
             op == USIL_OP_ISHL || op == USIL_OP_ISHR || op == USIL_OP_USHR ||
-            op == USIL_OP_UBFE ||
+            op == USIL_OP_UBFE || op == USIL_OP_BFI ||
             op == USIL_OP_IADD || op == USIL_OP_IMUL || op == USIL_OP_IMAD ||
             op == USIL_OP_INEG ||
             op == USIL_OP_IMIN || op == USIL_OP_IMAX || op == USIL_OP_UMIN || op == USIL_OP_UMAX);
@@ -210,7 +210,7 @@ bool is_componentwise_op(USILOpcode op) {
           op == USIL_OP_UMIN || op == USIL_OP_UDIV || op == USIL_OP_INEG ||
           op == USIL_OP_NOT || op == USIL_OP_AND || op == USIL_OP_OR ||
           op == USIL_OP_XOR || op == USIL_OP_ISHL || op == USIL_OP_ISHR ||
-          op == USIL_OP_USHR || op == USIL_OP_UBFE ||
+          op == USIL_OP_USHR || op == USIL_OP_UBFE || op == USIL_OP_BFI ||
           op == USIL_OP_MIN || op == USIL_OP_MAX ||
           op == USIL_OP_EQ || op == USIL_OP_GE || op == USIL_OP_LT ||
           op == USIL_OP_NE || op == USIL_OP_MAD || op == USIL_OP_MOVC ||
@@ -566,3 +566,25 @@ const DXBCSignatureElement* find_matching_output_signature(const USILProgram* pr
     return best_match;
 }
 
+/* Pixel output registers have float backing even when the entry point returns
+ * an integer render target. Recover the stored bits instead of converting the
+ * float value numerically. Explicit RET and the trailing return share this. */
+bool hlsl_format_single_pixel_return(
+    HLSLEmitterContext *ctx, const DXBCSignatureElement *element, char *text, size_t capacity) {
+    const char *semantic = dxbc_signature_semantic_name(element);
+    if (element->register_id == UINT32_MAX &&
+        (strcmp(semantic, "SV_Depth") == 0 || strcmp(semantic, "SV_DepthGreaterEqual") == 0 ||
+            strcmp(semantic, "SV_DepthLessEqual") == 0)) {
+        return hlsl_copy_checked(ctx, text, capacity, "return oDepth;");
+    }
+    char swizzle[16];
+    get_signature_swizzle(element, swizzle, sizeof(swizzle));
+    const char *cast = element->component_type == 1   ? "asuint"
+                       : element->component_type == 2 ? "asint"
+                                                      : NULL;
+    if (cast) {
+        return hlsl_format_checked(
+            ctx, text, capacity, "return %s(o%u%s);", cast, element->register_id, swizzle);
+    }
+    return hlsl_format_checked(ctx, text, capacity, "return o%u%s;", element->register_id, swizzle);
+}

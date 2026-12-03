@@ -14,6 +14,7 @@ static bool instruction_requires_raw_storage(
         case USIL_OP_ISHR:
         case USIL_OP_USHR:
         case USIL_OP_UBFE:
+        case USIL_OP_BFI:
             return true;
         case USIL_OP_SAMPLEINFO:
             return instruction->sample_info_return_type == 1u;

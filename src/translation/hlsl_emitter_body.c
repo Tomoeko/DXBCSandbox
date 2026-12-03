@@ -2481,18 +2481,11 @@ void emit_return_block(HLSLEmitterContext* ctx) {
     sb_append(sb, "    return output;\n");
   } else if (program->output_count == 1) {
     const DXBCSignatureElement *el = &program->outputs[0];
-    if (el->register_id == UINT32_MAX &&
-        (strcmp(dxbc_signature_semantic_name(el), "SV_Depth") == 0 ||
-         strcmp(dxbc_signature_semantic_name(el),
-                "SV_DepthGreaterEqual") == 0 ||
-         strcmp(dxbc_signature_semantic_name(el),
-                "SV_DepthLessEqual") == 0)) {
-      sb_append(sb, "    return oDepth;\n");
-    } else {
-      char swizzle[16];
-      get_signature_swizzle(el, swizzle, sizeof(swizzle));
-      sb_appendf(sb, "    return o%u%s;\n", el->register_id, swizzle);
+    char returned[128];
+    if (!hlsl_format_single_pixel_return(ctx, el, returned, sizeof(returned))) {
+        return;
     }
+    sb_appendf(sb, "    %s\n", returned);
   }
   sb_append(sb, "}\n");
 }

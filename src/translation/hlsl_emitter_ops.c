@@ -257,6 +257,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         (inst->opcode == USIL_OP_XOR) || (inst->opcode == USIL_OP_NOT) ||
         (inst->opcode == USIL_OP_ISHL) || (inst->opcode == USIL_OP_ISHR) ||
         (inst->opcode == USIL_OP_USHR) || (inst->opcode == USIL_OP_UBFE) ||
+        (inst->opcode == USIL_OP_BFI) ||
         (inst->opcode == USIL_OP_SWITCH) ||
         (inst->opcode == USIL_OP_CASE) || (inst->opcode == USIL_OP_IADD) ||
         (inst->opcode == USIL_OP_IMUL) || (inst->opcode == USIL_OP_IMAD) ||
@@ -274,6 +275,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         (inst->opcode == USIL_OP_AND) || (inst->opcode == USIL_OP_OR) ||
         (inst->opcode == USIL_OP_XOR) || (inst->opcode == USIL_OP_NOT) ||
         (inst->opcode == USIL_OP_USHR) || (inst->opcode == USIL_OP_UBFE) ||
+        (inst->opcode == USIL_OP_BFI) ||
         (inst->opcode == USIL_OP_UMAX) ||
         (inst->opcode == USIL_OP_UMIN) || (inst->opcode == USIL_OP_UDIV) ||
         (inst->opcode == USIL_OP_SAMPLEINFO &&
@@ -296,6 +298,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         (inst->opcode == USIL_OP_NOT) || (inst->opcode == USIL_OP_ISHL) ||
         (inst->opcode == USIL_OP_ISHR) || (inst->opcode == USIL_OP_USHR) ||
         (inst->opcode == USIL_OP_UBFE) ||
+        (inst->opcode == USIL_OP_BFI) ||
         (inst->opcode == USIL_OP_FTOI) || (inst->opcode == USIL_OP_FTOU) ||
         (inst->opcode == USIL_OP_ITOF) || (inst->opcode == USIL_OP_UTOF) ||
         (inst->opcode == USIL_OP_ILT) || (inst->opcode == USIL_OP_IGE) ||
@@ -781,6 +784,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
           case USIL_OP_ISHR:
           case USIL_OP_USHR:
           case USIL_OP_UBFE:
+          case USIL_OP_BFI:
               emit_bitwise_op(ctx, inst, isInt, isUint, comp, dm, format_mask, current_dest_mask,
                               dest, src0, src1, src2, src3, src4, line_buf, sizeof(line_buf),
                               rhs_expr, sizeof(rhs_expr), &is_custom, &wrap_swizzle);
@@ -913,6 +917,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
               inst->opcode == USIL_OP_UDIV || inst->opcode == USIL_OP_INEG ||
               inst->opcode == USIL_OP_ISHL || inst->opcode == USIL_OP_ISHR ||
               inst->opcode == USIL_OP_USHR || inst->opcode == USIL_OP_UBFE ||
+              inst->opcode == USIL_OP_BFI ||
               inst->opcode == USIL_OP_AND ||
               inst->opcode == USIL_OP_OR || inst->opcode == USIL_OP_XOR ||
               inst->opcode == USIL_OP_NOT || inst->opcode == USIL_OP_FTOI ||

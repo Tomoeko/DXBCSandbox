@@ -110,6 +110,7 @@ static int expected_operand_count(USILOpcode opcode) {
         case USIL_OP_LDMS:
         case USIL_OP_SAMPLE:
             return 4;
+        case USIL_OP_BFI:
         case USIL_OP_SAMPLE_C:
         case USIL_OP_SAMPLE_C_LZ:
         case USIL_OP_SAMPLE_L:
@@ -433,7 +434,40 @@ static int test_eight_operand_parser_capacity(void) {
     return 0;
 }
 
+static int test_bfi_shape_and_unsigned_modifiers(void) {
+    USILProgram program = {0};
+    program.shader_model_major = 5;
+    USILInstruction instruction;
+    init_valid_instruction(&instruction, USIL_OP_BFI);
+    CHECK(usil_instruction_shape_valid(&program, &instruction));
+    for (int operand = 0; operand < 5; ++operand) {
+        USILOperandUseInfo use;
+        CHECK(usil_instruction_operand_use(&program, &instruction, operand, &use));
+        CHECK(use.use == (operand == 0 ? USIL_OPERAND_USE_DESTINATION : USIL_OPERAND_USE_SOURCE));
+    }
+    instruction.operand_count = 4;
+    CHECK(!usil_instruction_shape_valid(&program, &instruction));
+    instruction.operand_count = 6;
+    CHECK(!usil_instruction_shape_valid(&program, &instruction));
+    instruction.operand_count = 5;
+    instruction.saturate = true;
+    CHECK(!usil_instruction_shape_valid(&program, &instruction));
+    instruction.saturate = false;
+    for (int source = 1; source < 5; ++source) {
+        instruction.operands[source].has_neg = true;
+        CHECK(!usil_instruction_shape_valid(&program, &instruction));
+        instruction.operands[source].has_neg = false;
+        instruction.operands[source].has_abs = true;
+        CHECK(!usil_instruction_shape_valid(&program, &instruction));
+        instruction.operands[source].has_abs = false;
+    }
+    program.shader_model_major = 4;
+    CHECK(!usil_instruction_shape_valid(&program, &instruction));
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_bfi_shape_and_unsigned_modifiers() == 0);
     CHECK(test_all_modeled_opcode_arities() == 0);
     CHECK(test_typed_uses_and_lane_authority() == 0);
     CHECK(test_integer_multi_output_modifier_authority() == 0);

@@ -883,6 +883,9 @@ ASTExpr *hlsl_scalar_comparison_expression(HLSLEmitterContext *ctx,
     int definition, ASTExpr *owned_left, ASTExpr *owned_right);
 
 bool hlsl_expression_identifiers_available(HLSLEmitterContext* ctx, size_t source_start);
+bool hlsl_format_single_pixel_return(HLSLEmitterContext* ctx,
+                                     const DXBCSignatureElement* element,
+                                     char* text, size_t capacity);
 void emit_return_block(HLSLEmitterContext* ctx);
 
 /* Complete, source-backed tessellation compiler inverses. Hull/domain stages

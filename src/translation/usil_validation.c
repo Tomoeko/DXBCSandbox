@@ -185,6 +185,8 @@ static int regular_componentwise_operand_count(USILOpcode opcode) {
         case USIL_OP_IMAD:
         case USIL_OP_UBFE:
             return 4;
+        case USIL_OP_BFI:
+            return 5;
         default:
             return -1;
     }
@@ -836,6 +838,18 @@ bool usil_instruction_shape_valid(const USILProgram *program,
             (instruction->sync_flags & 0xcu) == 0xcu) return false;
     } else if (instruction->sync_flags != 0u) {
         return false;
+    }
+    if (instruction->opcode == USIL_OP_BFI) {
+        if (program->shader_model_major != 5u || program->shader_model_minor != 0u ||
+            instruction->saturate || instruction->precise_mask != 0u ||
+            instruction->condition_test != DXBC_INSTRUCTION_TEST_NONE) {
+            return false;
+        }
+        for (int source = 1; source < 5; ++source) {
+            if (instruction->operands[source].has_abs || instruction->operands[source].has_neg) {
+                return false;
+            }
+        }
     }
     if (instruction->opcode == USIL_OP_NOP && instruction->saturate) return false;
     /* The SM4/5 integer multi-output encodings have no saturate form. IMUL

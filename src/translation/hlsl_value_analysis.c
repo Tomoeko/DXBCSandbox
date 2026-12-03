@@ -97,6 +97,7 @@ static unsigned int opcode_facts(const USILInstruction *inst) {
         case USIL_OP_UDIV:
         case USIL_OP_FTOU:
         case USIL_OP_UBFE:
+        case USIL_OP_BFI:
             return HLSL_VALUE_UINT;
         case USIL_OP_SAMPLEINFO:
             return inst->sample_info_return_type == 1u
@@ -188,6 +189,7 @@ static unsigned int expected_operand_facts(const USILInstruction *inst,
         case USIL_OP_UGE:
         case USIL_OP_UTOF:
         case USIL_OP_UBFE:
+        case USIL_OP_BFI:
             return operand > 0 ? HLSL_VALUE_UINT : HLSL_VALUE_UNKNOWN;
         case USIL_OP_AND:
         case USIL_OP_OR:

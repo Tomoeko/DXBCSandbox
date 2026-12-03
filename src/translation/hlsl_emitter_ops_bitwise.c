@@ -18,7 +18,6 @@ void emit_bitwise_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
     (void)dm;
     (void)current_dest_mask;
     (void)dest;
-    (void)src3;
     (void)src4;
     (void)line_buf;
     (void)line_buf_sz;
@@ -124,6 +123,24 @@ void emit_bitwise_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
                    src2, src1, src0);
         }
         break;
+      case USIL_OP_BFI:
+          /* SM5 uses the low five bits of width and offset. Keep all four
+           * operands unsigned, including the preserved destination bits.
+           * https://learn.microsoft.com/windows/win32/direct3dhlsl/bfi---sm5---asm- */
+          hlsl_format_checked(ctx,
+              rhs_expr,
+              rhs_len,
+              "%s((%s << (%s & 31u)) & (((1u << (%s & 31u)) - 1u) << (%s & 31u))) | "
+              "(%s & ~(((1u << (%s & 31u)) - 1u) << (%s & 31u))))",
+              ctx->use_uint_temps ? "(" : "asfloat(",
+              src2,
+              src1,
+              src0,
+              src1,
+              src3,
+              src0,
+              src1);
+          break;
       default:
         hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
                                    HLSL_EMIT_REASON_UNSUPPORTED_OPCODE,

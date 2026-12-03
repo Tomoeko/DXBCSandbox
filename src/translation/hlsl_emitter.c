@@ -175,9 +175,9 @@ const char *hlsl_emit_opcode_name(int opcode) {
       "ubfe", "geometry-append", "geometry-restart-strip", "sync",
       "ld-uav-typed", "store-uav-typed", "ld-raw", "store-raw", "store-structured",
       "atomic-xor", "atomic-iadd", "imm-atomic-alloc", "imm-atomic-consume",
-      "imm-atomic-cmp-exch"};
+      "imm-atomic-cmp-exch", "bfi"};
   _Static_assert(sizeof(names) / sizeof(names[0]) ==
-                     (size_t)USIL_OP_IMM_ATOMIC_CMP_EXCH + 1u,
+                     (size_t)USIL_OP_BFI + 1u,
                  "HLSL diagnostic opcode names must cover every USIL opcode");
   const size_t count = sizeof(names) / sizeof(names[0]);
   return opcode >= 0 && (size_t)opcode < count ? names[opcode] : "unknown";
@@ -799,6 +799,7 @@ static bool hlsl_opcode_supported(USILOpcode opcode) {
     case USIL_OP_LDMS:
     case USIL_OP_SINCOS:
     case USIL_OP_UBFE:
+    case USIL_OP_BFI:
     case USIL_OP_GEOMETRY_APPEND:
     case USIL_OP_GEOMETRY_RESTART_STRIP:
       return true;

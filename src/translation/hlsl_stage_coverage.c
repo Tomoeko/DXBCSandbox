@@ -276,7 +276,7 @@ static bool hull_contract_equal(const HLSLStageHullContract *a, const HLSLStageH
 }
 
 static bool opcode_valid(USILOpcode opcode) {
-    return (unsigned)opcode <= (unsigned)USIL_OP_IMM_ATOMIC_CMP_EXCH;
+    return (unsigned)opcode <= (unsigned)USIL_OP_BFI;
 }
 
 /* Every demanded lane of an omitted block needs its actual current matrix-read

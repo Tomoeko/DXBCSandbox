@@ -1030,6 +1030,9 @@ static bool map_dxbc_opcode(uint32_t opcode, USILOpcode* mapped) {
         case 125: *mapped = USIL_OP_DERIV_RTY_FINE; break;
         case 129: *mapped = USIL_OP_RCP; break;
         case 138: *mapped = USIL_OP_UBFE; break;
+        case 140:
+            *mapped = USIL_OP_BFI;
+            break;
         case 167: *mapped = USIL_OP_LD_STRUCTURED; break;
         case 180: *mapped = USIL_OP_IMM_ATOMIC_IADD; break;
         case 9: *mapped = USIL_OP_GEOMETRY_RESTART_STRIP; break;

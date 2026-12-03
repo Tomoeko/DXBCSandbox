@@ -5621,6 +5621,80 @@ static int verify_ubfe_translation_and_emission(void) {
     return 0;
 }
 
+static int verify_bfi_translation_and_emission(void) {
+    DXBCInstruction instruction;
+    init_dxbc_instruction(&instruction, 140, "bfi", false);
+    instruction.operand_count = 5;
+    init_register_operand(&instruction.operands[0], OPERAND_TYPE_TEMP, 0);
+    instruction.operands[0].destination_mask = 0x60;
+    init_immediate_vector_operand(&instruction.operands[1], 0, 0, 31, 0);
+    init_immediate_vector_operand(&instruction.operands[2], 0, 31, 1, 0);
+    init_register_operand(&instruction.operands[3], OPERAND_TYPE_TEMP, 1);
+    instruction.operands[3].swizzle_mode = 2;
+    instruction.operands[3].swizzle[0] = 3;
+    init_immediate_operand(&instruction.operands[4], 0xdeadbeefu);
+    DXBCContainer container = {0};
+    snprintf(container.shader_type_model, sizeof(container.shader_type_model), "ps_5_0");
+    container.instructions = &instruction;
+    container.instruction_count = 1;
+    container.instruction_alloc = 1;
+    USILProgram program;
+    CHECK(usil_translate(&program, &container));
+    CHECK(program.instruction_count == 1 && program.instructions[0].opcode == USIL_OP_BFI);
+    CHECK(program.instructions[0].operand_count == 5);
+    CHECK(program.instructions[0].operands[4].imm_values[0] == 0xdeadbeefu);
+    /* This hand-built semantic fixture has no parsed stage contract. */
+    program.shader_model_major = 5;
+    StringBuilder builder;
+    sb_init(&builder);
+    CHECK(hlsl_emit(&program, &builder, NULL, NULL, NULL));
+    CHECK(strstr(builder.buf, "uint4 r0 = (uint4)0;") != NULL);
+    CHECK(strstr(builder.buf, "r0.yz =") != NULL);
+    CHECK(strstr(builder.buf, "r1.w << (uint2(31u, 1u) & 31u)") != NULL);
+    CHECK(strstr(builder.buf, "1u << (uint2(0u, 31u) & 31u)") != NULL);
+    CHECK(strstr(builder.buf, "3735928559u & ~") != NULL);
+    CHECK(strstr(builder.buf, "asint(") == NULL);
+    CHECK(strcmp(hlsl_emit_opcode_name(USIL_OP_BFI), "bfi") == 0);
+    sb_free(&builder);
+    usil_free(&program);
+    return 0;
+}
+
+static int verify_integer_pixel_return_preserves_bits(void) {
+    USILInstruction instructions[2] = {0};
+    instructions[0].opcode = USIL_OP_MOV;
+    instructions[0].operand_count = 2;
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_OUTPUT, 0);
+    instructions[0].operands[0].destination_mask = 0xf0;
+    init_immediate_operand(&instructions[0].operands[1], 0x80000001u);
+    instructions[1].opcode = USIL_OP_RET;
+    DXBCSignatureElement output = {0};
+    snprintf(output.semantic_name, sizeof(output.semantic_name), "SV_Target");
+    output.system_value = 64u;
+    output.mask = 0xf;
+    USILProgram program = {0};
+    snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
+    program.outputs = &output;
+    program.output_count = 1;
+    program.output_alloc = 1;
+    program.instructions = instructions;
+    program.instruction_count = 2;
+    program.instruction_alloc = 2;
+    const char* returns[] = {"return asuint(o0);", "return asint(o0);", "return o0;"};
+    for (uint32_t type = 1; type <= 3; ++type) {
+        output.component_type = type;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit(&program, &source, NULL, NULL, NULL));
+        const char* first = strstr(source.buf, returns[type - 1]);
+        CHECK(first != NULL);
+        /* Both the explicit RET and the trailing return use the same rule. */
+        CHECK(strstr(first + 1, returns[type - 1]) != NULL);
+        sb_free(&source);
+    }
+    return 0;
+}
+
 static int verify_depth_output_and_register_bounds(void) {
     USILInstruction instructions[3];
     memset(instructions, 0, sizeof(instructions));
@@ -6116,6 +6190,8 @@ int main(void) {
     CHECK(verify_unsupported_hlsl_opcode_fails_closed() == 0);
     CHECK(verify_usil_rejects_silent_opcode_loss() == 0);
     CHECK(verify_ubfe_translation_and_emission() == 0);
+    CHECK(verify_bfi_translation_and_emission() == 0);
+    CHECK(verify_integer_pixel_return_preserves_bits() == 0);
     CHECK(verify_depth_output_and_register_bounds());
     CHECK(verify_screen_position_is_readable_only());
     CHECK(verify_large_emission_fragments_are_lossless());

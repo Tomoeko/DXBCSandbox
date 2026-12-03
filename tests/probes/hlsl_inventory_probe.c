@@ -56,11 +56,11 @@ static void print_signature(FILE *output, const DXBCSignatureElement *elements, 
 }
 
 static void print_program_shape(FILE *output, const USILProgram *program) {
-    uint64_t opcodes[(size_t)USIL_OP_IMM_ATOMIC_CMP_EXCH + 1U] = {0};
+    uint64_t opcodes[(size_t)USIL_OP_BFI + 1U] = {0};
     unsigned precise = 0, saturated = 0, operand_precision = 0, relative = 0;
     for (int index = 0; index < program->instruction_count; ++index) {
         const USILInstruction *instruction = &program->instructions[index];
-        if ((unsigned)instruction->opcode <= (unsigned)USIL_OP_IMM_ATOMIC_CMP_EXCH)
+        if ((unsigned)instruction->opcode <= (unsigned)USIL_OP_BFI)
             ++opcodes[instruction->opcode];
         precise += instruction->precise_mask != 0;
         saturated += instruction->saturate;
