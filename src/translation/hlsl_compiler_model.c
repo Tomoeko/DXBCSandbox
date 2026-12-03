@@ -2144,16 +2144,24 @@ static bool compiler_screen_array_row(
         &row, OPERAND_TYPE_CONSTANT_BUFFER, operand->register_index, components);
 }
 
+typedef enum {
+    COMPILER_STEREO_PACK_WORK_XY,
+    COMPILER_STEREO_PACK_CLIP_YZ,
+    COMPILER_STEREO_PACK_WORK_XZ,
+} CompilerStereoPacking;
+
 /* Paired output coordinates can share the same indexed homogeneous offset.
- * The eye-index MOV copies raw cbuffer bits, not a numeric float conversion. */
+ * The eye-index MOV copies raw cbuffer bits, not a numeric float conversion.
+ * WORK_XZ keeps that index in work.y while clip.x holds projected Y. */
 static bool compiler_paired_stereo_screen_position_matches(
-    const USILProgram *program, int start, int gap_count, bool packed_in_clip) {
+    const USILProgram *program, int start, int gap_count, CompilerStereoPacking packing) {
     static const int clip_xxwx[4] = {0, 0, 3, 0};
     static const int xyxx[4] = {0, 1, 0, 0};
     static const int zzzw[4] = {2, 2, 2, 3};
     static const int zwzz[4] = {2, 3, 2, 2};
     static const int xxwx[4] = {0, 0, 3, 0};
     static const int yzyy[4] = {1, 2, 1, 1};
+    static const int xzxx[4] = {0, 2, 0, 0};
     static const int xwxx[4] = {0, 3, 0, 0};
     static const uint32_t half_words[4] = {0x3f000000u, 0u, 0x3f000000u, 0u};
     static const uint32_t shadow_words[4] = {0x3f000000u, 0xbf000000u, 0u, 0u};
@@ -2195,10 +2203,16 @@ static bool compiler_paired_stereo_screen_position_matches(
     const int shadow = instruction[1].operands[0].register_index;
     const int shadow_output = instruction[4].operands[0].register_index;
     const int screen_output = projection[3].operands[0].register_index;
+    const bool packed_in_clip = packing == COMPILER_STEREO_PACK_CLIP_YZ;
+    const bool indexed_in_work = packing == COMPILER_STEREO_PACK_WORK_XZ;
+    const int index_register = indexed_in_work ? work : clip;
+    const int index_lane = indexed_in_work ? 1 : 0;
+    const int projection_lane = indexed_in_work ? 0 : 1;
     const int projected = packed_in_clip ? clip : work;
-    const int projected_mask = packed_in_clip ? (32 | 64) : (16 | 32);
-    const int *pack_components = packed_in_clip ? xxwx : xwxx;
-    const int *result_components = packed_in_clip ? yzyy : xyxx;
+    const int projected_mask =
+        packed_in_clip ? (32 | 64) : (indexed_in_work ? (16 | 64) : (16 | 32));
+    const int *pack_components = packed_in_clip || indexed_in_work ? xxwx : xwxx;
+    const int *result_components = packed_in_clip ? yzyy : (indexed_in_work ? xzxx : xyxx);
     if (clip < 0 || work < 0 || shadow < 0 || clip == work || clip == shadow || work == shadow ||
         shadow_output < 0 || screen_output < 0 || shadow_output == screen_output ||
         !compiler_destination(&instruction[0].operands[0], OPERAND_TYPE_TEMP, work, 16 | 64) ||
@@ -2208,21 +2222,24 @@ static bool compiler_paired_stereo_screen_position_matches(
         !compiler_vector4_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, clip, xyxx) ||
         !compiler_screen_literal4(&instruction[1].operands[2], shadow_words) ||
         !compiler_scalar_source(&instruction[1].operands[3], OPERAND_TYPE_TEMP, work, 2) ||
-        !compiler_destination(&instruction[2].operands[0], OPERAND_TYPE_TEMP, clip, 16) ||
+        !compiler_destination(
+            &instruction[2].operands[0], OPERAND_TYPE_TEMP, index_register, 16 << index_lane) ||
         !compiler_static_screen_scalar(&instruction[2].operands[1]) ||
         !compiler_destination(&instruction[3].operands[0], OPERAND_TYPE_TEMP, shadow, 64 | 128) ||
         !compiler_scalar_source(&instruction[3].operands[1], OPERAND_TYPE_TEMP, clip, 3) ||
-        !compiler_screen_array_row(&instruction[3].operands[2], clip, 0, zzzw) ||
+        !compiler_screen_array_row(&instruction[3].operands[2], index_register, index_lane, zzzw) ||
         !compiler_destination(
             &instruction[4].operands[0], OPERAND_TYPE_OUTPUT, shadow_output, 16 | 32) ||
         !compiler_vector4_source(&instruction[4].operands[1], OPERAND_TYPE_TEMP, shadow, xyxx) ||
-        !compiler_screen_array_row(&instruction[4].operands[2], clip, 0, xyxx) ||
+        !compiler_screen_array_row(&instruction[4].operands[2], index_register, index_lane, xyxx) ||
         !compiler_vector4_source(&instruction[4].operands[3], OPERAND_TYPE_TEMP, shadow, zwzz) ||
-        !compiler_destination(&projection[0].operands[0], OPERAND_TYPE_TEMP, clip, 32) ||
+        !compiler_destination(
+            &projection[0].operands[0], OPERAND_TYPE_TEMP, clip, 16 << projection_lane) ||
         !compiler_scalar_source(&projection[0].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
         !compiler_static_screen_scalar(&projection[0].operands[2]) ||
         !compiler_destination(&projection[1].operands[0], OPERAND_TYPE_TEMP, work, 128) ||
-        !compiler_scalar_source(&projection[1].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
+        !compiler_scalar_source(
+            &projection[1].operands[1], OPERAND_TYPE_TEMP, clip, projection_lane) ||
         !compiler_half_scalar(&projection[1].operands[2]) ||
         projection[1].operands[2].imm_values[0] != 0x3f000000u ||
         !compiler_destination(
@@ -2234,7 +2251,7 @@ static bool compiler_paired_stereo_screen_position_matches(
             &projection[3].operands[0], OPERAND_TYPE_OUTPUT, screen_output, 16 | 32) ||
         !compiler_vector4_source(
             &projection[3].operands[1], OPERAND_TYPE_TEMP, projected, result_components) ||
-        !compiler_screen_array_row(&projection[3].operands[2], clip, 0, xyxx) ||
+        !compiler_screen_array_row(&projection[3].operands[2], index_register, index_lane, xyxx) ||
         !compiler_vector4_source(&projection[3].operands[3], OPERAND_TYPE_TEMP, shadow, zwzz)) {
         return false;
     }
@@ -2245,8 +2262,10 @@ static bool compiler_paired_stereo_screen_position_matches(
            offset->register_index == screen_scale->register_index &&
            offset->rel_offset0 == shadow_scale->rel_offset0 &&
            offset->rel_offset0 == screen_scale->rel_offset0 &&
-           compiler_temp_value_is_dead_in_linear_tail(
-               program, start + 9 + gap_count, clip, packed_in_clip ? 0x07u : 0x03u) &&
+           compiler_temp_value_is_dead_in_linear_tail(program,
+               start + 9 + gap_count,
+               clip,
+               packed_in_clip ? 0x07u : (indexed_in_work ? 0x01u : 0x03u)) &&
            compiler_temp_value_is_dead_in_linear_tail(
                program, start + 9 + gap_count, work, packed_in_clip ? 0x0du : 0x0fu) &&
            compiler_temp_value_is_dead_in_linear_tail(
@@ -2254,7 +2273,10 @@ static bool compiler_paired_stereo_screen_position_matches(
 }
 
 bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *program, int start) {
-    return compiler_paired_stereo_screen_position_matches(program, start, 0, false);
+    return compiler_paired_stereo_screen_position_matches(
+               program, start, 0, COMPILER_STEREO_PACK_WORK_XY) ||
+           compiler_paired_stereo_screen_position_matches(
+               program, start, 0, COMPILER_STEREO_PACK_WORK_XZ);
 }
 
 bool hlsl_compiler_interleaved_stereo_screen_position_matches(
@@ -2283,7 +2305,8 @@ bool hlsl_compiler_interleaved_stereo_screen_position_matches(
             (reads & 0x01u) != 0u) {
             return false;
         }
-        if (!compiler_paired_stereo_screen_position_matches(program, start, gap_count, true)) {
+        if (!compiler_paired_stereo_screen_position_matches(
+                program, start, gap_count, COMPILER_STEREO_PACK_CLIP_YZ)) {
             continue;
         }
         const int output = program->instructions[projection + 3].operands[0].register_index;
@@ -2305,7 +2328,8 @@ bool hlsl_compiler_interleaved_stereo_screen_position_matches(
 /* Fog packing may reuse clip.xz for shadow coordinates and clip.w for
  * the raw eye index. Keep the independent incoming homogeneous offset
  * source instead of assuming it equals any current clip component. */
-bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *program, int start) {
+static bool compiler_aliased_stereo_screen_position_matches(
+    const USILProgram *program, int start, bool indexed_in_work) {
     static const int clip_xxwx[4] = {0, 0, 3, 0};
     static const int clip_xxyx[4] = {0, 0, 1, 0};
     static const int clip_xzxx[4] = {0, 2, 0, 0};
@@ -2341,6 +2365,12 @@ bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *pro
     const int offset = instruction[3].operands[0].register_index;
     const int screen_output = instruction[7].operands[0].register_index;
     const int shadow_output = instruction[8].operands[0].register_index;
+    const int index_register = indexed_in_work ? work : clip;
+    const int index_lane = indexed_in_work ? 1 : 3;
+    const int homogeneous_register = indexed_in_work ? offset : work;
+    const int packed_mask = indexed_in_work ? (16 | 64) : (16 | 32);
+    const int *packed_source = indexed_in_work ? clip_xxwx : xwxx;
+    const int *packed_result = indexed_in_work ? clip_xzxx : xyxx;
     if (clip < 0 || work < 0 || offset < 0 || clip == work || clip == offset || work == offset ||
         screen_output < 0 || shadow_output < 0 || screen_output == shadow_output ||
         !compiler_destination(&instruction[0].operands[0], OPERAND_TYPE_TEMP, work, 16 | 64) ||
@@ -2350,11 +2380,13 @@ bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *pro
         !compiler_vector4_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, clip, clip_xxyx) ||
         !compiler_screen_literal4(&instruction[1].operands[2], shadow_words) ||
         !compiler_scalar_source(&instruction[1].operands[3], OPERAND_TYPE_TEMP, work, 2) ||
-        !compiler_destination(&instruction[2].operands[0], OPERAND_TYPE_TEMP, clip, 128) ||
+        !compiler_destination(
+            &instruction[2].operands[0], OPERAND_TYPE_TEMP, index_register, 16 << index_lane) ||
         !compiler_static_screen_scalar(&instruction[2].operands[1]) ||
         !compiler_destination(&instruction[3].operands[0], OPERAND_TYPE_TEMP, offset, 16 | 32) ||
-        !compiler_scalar_source(&instruction[3].operands[1], OPERAND_TYPE_TEMP, work, 1) ||
-        !compiler_screen_array_row(&instruction[3].operands[2], clip, 3, zwzz) ||
+        !compiler_scalar_source(
+            &instruction[3].operands[1], OPERAND_TYPE_TEMP, homogeneous_register, 1) ||
+        !compiler_screen_array_row(&instruction[3].operands[2], index_register, index_lane, zwzz) ||
         !compiler_destination(&instruction[4].operands[0], OPERAND_TYPE_TEMP, clip, 32) ||
         !compiler_scalar_source(&instruction[4].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
         !compiler_static_screen_scalar(&instruction[4].operands[2]) ||
@@ -2362,18 +2394,20 @@ bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *pro
         !compiler_scalar_source(&instruction[5].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
         !compiler_half_scalar(&instruction[5].operands[2]) ||
         instruction[5].operands[2].imm_values[0] != 0x3f000000u ||
-        !compiler_destination(&instruction[6].operands[0], OPERAND_TYPE_TEMP, work, 16 | 32) ||
+        !compiler_destination(&instruction[6].operands[0], OPERAND_TYPE_TEMP, work, packed_mask) ||
         !compiler_scalar_source(&instruction[6].operands[1], OPERAND_TYPE_TEMP, work, 2) ||
-        !compiler_vector4_source(&instruction[6].operands[2], OPERAND_TYPE_TEMP, work, xwxx) ||
+        !compiler_vector4_source(
+            &instruction[6].operands[2], OPERAND_TYPE_TEMP, work, packed_source) ||
         !compiler_destination(
             &instruction[7].operands[0], OPERAND_TYPE_OUTPUT, screen_output, 16 | 32) ||
-        !compiler_vector4_source(&instruction[7].operands[1], OPERAND_TYPE_TEMP, work, xyxx) ||
-        !compiler_screen_array_row(&instruction[7].operands[2], clip, 3, xyxx) ||
+        !compiler_vector4_source(
+            &instruction[7].operands[1], OPERAND_TYPE_TEMP, work, packed_result) ||
+        !compiler_screen_array_row(&instruction[7].operands[2], index_register, index_lane, xyxx) ||
         !compiler_vector4_source(&instruction[7].operands[3], OPERAND_TYPE_TEMP, offset, xyxx) ||
         !compiler_destination(
             &instruction[8].operands[0], OPERAND_TYPE_OUTPUT, shadow_output, 16 | 32) ||
         !compiler_vector4_source(&instruction[8].operands[1], OPERAND_TYPE_TEMP, clip, clip_xzxx) ||
-        !compiler_screen_array_row(&instruction[8].operands[2], clip, 3, xyxx) ||
+        !compiler_screen_array_row(&instruction[8].operands[2], index_register, index_lane, xyxx) ||
         !compiler_vector4_source(&instruction[8].operands[3], OPERAND_TYPE_TEMP, offset, xyxx)) {
         return false;
     }
@@ -2384,18 +2418,32 @@ bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *pro
            offset_row->register_index == shadow_row->register_index &&
            offset_row->rel_offset0 == screen_row->rel_offset0 &&
            offset_row->rel_offset0 == shadow_row->rel_offset0 &&
-           compiler_temp_value_is_dead_in_linear_tail(program, start + 9, clip, 0x0fu) &&
+           compiler_temp_value_is_dead_in_linear_tail(
+               program, start + 9, clip, indexed_in_work ? 0x07u : 0x0fu) &&
            compiler_temp_value_is_dead_in_linear_tail(program, start + 9, work, 0x0fu) &&
            compiler_temp_value_is_dead_in_linear_tail(program, start + 9, offset, 0x03u);
+}
+
+bool hlsl_compiler_aliased_stereo_screen_position_matches(const USILProgram *program, int start) {
+    return compiler_aliased_stereo_screen_position_matches(program, start, false) ||
+           compiler_aliased_stereo_screen_position_matches(program, start, true);
 }
 
 /* D3DCompiler's single-pass stereo projection tail combines the projected
  * clip XY pair with an indexed scale/offset row. The projected pair may use
  * the original clip register or a distinct scratch register. Own every
  * operation and require removed lanes to be dead, preserving untouched ZW
- * lanes in the scratch form. Earlier consumers and producers stay physical. */
+ * lanes in the scratch form. The split form reads a pre-existing result.w
+ * index, which no owned instruction writes. Its defining instruction and
+ * earlier consumers remain physical; no source uniform identity is inferred. */
+typedef enum {
+    COMPILER_STEREO_PROJECTION_CLIP,
+    COMPILER_STEREO_PROJECTION_WORK,
+    COMPILER_STEREO_PROJECTION_SPLIT,
+} CompilerStereoProjectionLayout;
+
 static bool compiler_stereo_screen_position_matches(
-    const USILProgram *program, int start, bool projected_in_work) {
+    const USILProgram *program, int start, CompilerStereoProjectionLayout layout) {
     static const int clip_xxwy[4] = {0, 0, 3, 1};
     static const int clip_xxwx[4] = {0, 0, 3, 0};
     static const int work_xwxx[4] = {0, 3, 0, 0};
@@ -2406,8 +2454,10 @@ static bool compiler_stereo_screen_position_matches(
     static const int clip_zzzw[4] = {2, 2, 2, 3};
     static const uint32_t half3[4] = {0x3f000000u, 0u, 0x3f000000u, 0x3f000000u};
     static const uint32_t half2[4] = {0x3f000000u, 0u, 0x3f000000u, 0u};
+    const bool projected_in_work = layout != COMPILER_STEREO_PROJECTION_CLIP;
+    const bool split = layout == COMPILER_STEREO_PROJECTION_SPLIT;
     const int prefix_count = projected_in_work ? 4 : 3;
-    const int instruction_count = prefix_count + 4;
+    const int instruction_count = prefix_count + (split ? 3 : 4);
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_VERTEX ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 || start < 0 ||
@@ -2417,27 +2467,33 @@ static bool compiler_stereo_screen_position_matches(
     }
     const USILInstruction *instruction = program->instructions + start;
     const USILInstruction *tail = instruction + prefix_count;
+    const USILInstruction *offset_instruction = tail + (split ? 0 : 1);
+    const USILInstruction *screen_instruction = offset_instruction + 1;
+    const USILInstruction *copy_instruction = offset_instruction + 2;
     const USILInstruction *pack = instruction + (projected_in_work ? 2 : 1);
     const USILInstruction *add = instruction + prefix_count - 1;
     if (!compiler_instruction_shape(instruction, USIL_OP_MUL, 3) ||
         !compiler_instruction_shape(pack, USIL_OP_MUL, 3) ||
         !compiler_instruction_shape(add, USIL_OP_ADD, 3) ||
-        !compiler_instruction_shape(tail, USIL_OP_MOV, 2) ||
-        !compiler_instruction_shape(tail + 1, USIL_OP_MUL, 3) ||
-        !compiler_instruction_shape(tail + 2, USIL_OP_MAD, 4) ||
-        !compiler_instruction_shape(tail + 3, USIL_OP_MOV, 2)) {
+        (!split && !compiler_instruction_shape(tail, USIL_OP_MOV, 2)) ||
+        !compiler_instruction_shape(offset_instruction, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(screen_instruction, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(copy_instruction, USIL_OP_MOV, 2)) {
         return false;
     }
     const int clip = instruction[0].operands[1].register_index;
     const int work = pack->operands[0].register_index;
-    const int output = tail[2].operands[0].register_index;
-    const int projected = projected_in_work ? work : clip;
+    const int output = screen_instruction->operands[0].register_index;
+    const int projected =
+        split ? instruction[0].operands[0].register_index : (projected_in_work ? work : clip);
     const int projection_lane = projected_in_work ? 0 : 1;
-    const int packed_result = projected_in_work ? work : clip;
-    const int eye_lane = projected_in_work ? 2 : 0;
-    const int offset_register = projected_in_work ? clip : work;
+    const int packed_result = projected_in_work ? projected : clip;
+    const int eye_lane = split ? 3 : (projected_in_work ? 2 : 0);
+    const int index_register = split ? projected : work;
+    const int offset_register = split ? work : (projected_in_work ? clip : work);
     const int offset_mask = projected_in_work ? (16 | 32) : (32 | 64);
     if (clip < 0 || work < 0 || work == clip || output < 0 ||
+        (split && (projected < 0 || projected == clip || projected == work)) ||
         !compiler_destination(
             &instruction[0].operands[0], OPERAND_TYPE_TEMP, projected, 16 << projection_lane) ||
         !compiler_scalar_source(&instruction[0].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
@@ -2454,37 +2510,45 @@ static bool compiler_stereo_screen_position_matches(
         !compiler_destination(&add->operands[0], OPERAND_TYPE_TEMP, packed_result, 16 | 32) ||
         !compiler_scalar_source(&add->operands[1], OPERAND_TYPE_TEMP, work, 2) ||
         !compiler_vector4_source(&add->operands[2], OPERAND_TYPE_TEMP, work, work_xwxx) ||
-        !compiler_destination(&tail[0].operands[0], OPERAND_TYPE_TEMP, work, 16 << eye_lane) ||
-        !compiler_static_screen_scalar(&tail[0].operands[1])) {
+        (!split &&
+            (!compiler_destination(&tail[0].operands[0], OPERAND_TYPE_TEMP, work, 16 << eye_lane) ||
+                !compiler_static_screen_scalar(&tail[0].operands[1])))) {
         return false;
     }
     if (projected_in_work &&
         (!compiler_instruction_shape(instruction + 1, USIL_OP_MUL, 3) ||
             !compiler_destination(&instruction[1].operands[0], OPERAND_TYPE_TEMP, work, 128) ||
-            !compiler_scalar_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, work, 0) ||
+            !compiler_scalar_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, projected, 0) ||
             !compiler_half_scalar(&instruction[1].operands[2]) ||
             instruction[1].operands[2].imm_values[0] != 0x3f000000u)) {
         return false;
     }
-    const DXBCOperand *offset = &tail[1].operands[2];
-    const DXBCOperand *scale = &tail[2].operands[2];
+    const DXBCOperand *offset = &offset_instruction->operands[2];
+    const DXBCOperand *scale = &screen_instruction->operands[2];
     const int *offset_components = projected_in_work ? scale_zwzz : scale_zzwz;
     const int *offset_result = projected_in_work ? xyxx : work_yzyy;
     if (!compiler_destination(
-            &tail[1].operands[0], OPERAND_TYPE_TEMP, offset_register, offset_mask) ||
-        !compiler_scalar_source(&tail[1].operands[1], OPERAND_TYPE_TEMP, clip, 3) ||
-        !compiler_screen_array_row(offset, work, eye_lane, offset_components) ||
-        !compiler_destination(&tail[2].operands[0], OPERAND_TYPE_OUTPUT, output, 16 | 32) ||
-        !compiler_vector4_source(&tail[2].operands[1], OPERAND_TYPE_TEMP, packed_result, xyxx) ||
-        !compiler_screen_array_row(scale, work, eye_lane, xyxx) ||
+            &offset_instruction->operands[0], OPERAND_TYPE_TEMP, offset_register, offset_mask) ||
+        !compiler_scalar_source(&offset_instruction->operands[1], OPERAND_TYPE_TEMP, clip, 3) ||
+        !compiler_screen_array_row(offset, index_register, eye_lane, offset_components) ||
+        !compiler_destination(
+            &screen_instruction->operands[0], OPERAND_TYPE_OUTPUT, output, 16 | 32) ||
+        !compiler_vector4_source(
+            &screen_instruction->operands[1], OPERAND_TYPE_TEMP, packed_result, xyxx) ||
+        !compiler_screen_array_row(scale, index_register, eye_lane, xyxx) ||
         offset->register_index != scale->register_index ||
         offset->rel_offset0 != scale->rel_offset0 ||
         !compiler_vector4_source(
-            &tail[2].operands[3], OPERAND_TYPE_TEMP, offset_register, offset_result) ||
-        !compiler_destination(&tail[3].operands[0], OPERAND_TYPE_OUTPUT, output, 64 | 128) ||
-        !compiler_vector4_source(&tail[3].operands[1], OPERAND_TYPE_TEMP, clip, clip_zzzw) ||
-        !compiler_temp_value_is_dead_in_linear_tail(
-            program, start + instruction_count, clip, projected_in_work ? 0x03u : 0x0fu) ||
+            &screen_instruction->operands[3], OPERAND_TYPE_TEMP, offset_register, offset_result) ||
+        !compiler_destination(
+            &copy_instruction->operands[0], OPERAND_TYPE_OUTPUT, output, 64 | 128) ||
+        !compiler_vector4_source(
+            &copy_instruction->operands[1], OPERAND_TYPE_TEMP, clip, clip_zzzw) ||
+        (!split &&
+            !compiler_temp_value_is_dead_in_linear_tail(
+                program, start + instruction_count, clip, projected_in_work ? 0x03u : 0x0fu)) ||
+        (split && !compiler_temp_value_is_dead_in_linear_tail(
+                      program, start + instruction_count, projected, 0x03u)) ||
         !compiler_temp_value_is_dead_in_linear_tail(
             program, start + instruction_count, work, 0x0fu)) {
         return false;
@@ -2493,11 +2557,16 @@ static bool compiler_stereo_screen_position_matches(
 }
 
 bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int start) {
-    return compiler_stereo_screen_position_matches(program, start, false);
+    return compiler_stereo_screen_position_matches(program, start, COMPILER_STEREO_PROJECTION_CLIP);
 }
 
 bool hlsl_compiler_scratch_stereo_screen_position_matches(const USILProgram *program, int start) {
-    return compiler_stereo_screen_position_matches(program, start, true);
+    return compiler_stereo_screen_position_matches(program, start, COMPILER_STEREO_PROJECTION_WORK);
+}
+
+bool hlsl_compiler_split_stereo_screen_position_matches(const USILProgram *program, int start) {
+    return compiler_stereo_screen_position_matches(
+        program, start, COMPILER_STEREO_PROJECTION_SPLIT);
 }
 
 /* D3DCompiler lowers a two-component homogeneous projection into this exact
@@ -2786,6 +2855,10 @@ static void register_screen_projection_replacements(HLSLEmitterContext *ctx) {
                 position.kind = HLSL_COMPILER_SCREEN_PROJECTION_STEREO_SCRATCH;
                 instruction_count = 8;
                 prefix = "dxbc_stereo_scratch_projection_";
+            } else if (hlsl_compiler_split_stereo_screen_position_matches(ctx->program, start)) {
+                position.kind = HLSL_COMPILER_SCREEN_PROJECTION_STEREO_SPLIT;
+                instruction_count = 7;
+                prefix = "dxbc_stereo_split_projection_";
             } else if (hlsl_compiler_paired_screen_position_matches(ctx->program, start)) {
                 position.kind = HLSL_COMPILER_SCREEN_PROJECTION_PAIRED;
                 instruction_count = 5;
@@ -3916,8 +3989,11 @@ static void emit_stereo_screen_position(
     }
     /* The removed MOV copies raw index bits. Reuse the ordinary operand
      * formatter so integer and float cbuffer shells retain that distinction. */
-    DXBCOperand eye_operand = instruction[tail].operands[1];
-    scale_operand.rel_op1 = &eye_operand;
+    DXBCOperand eye_operand = {0};
+    if (position->kind != HLSL_COMPILER_SCREEN_PROJECTION_STEREO_SPLIT) {
+        eye_operand = instruction[tail].operands[1];
+        scale_operand.rel_op1 = &eye_operand;
+    }
     output_operand.destination_mask = HLSL_XYZW_MASK;
     char clip[128];
     char projection[256];
