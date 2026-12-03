@@ -1173,6 +1173,7 @@ bool hlsl_compiler_lobe_response_matches(const USILProgram *program, int instruc
 bool emit_compiler_lobe_response(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_blend_difference_preserves_product(const USILProgram *program, int instruction);
+bool hlsl_compiler_half_color_boundary_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int instruction);
 bool emit_compiler_dot_sum_triplet(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int instruction);

@@ -3512,6 +3512,260 @@ static int verify_dot_sum_triplet_inverse(bool first_in_result) {
     return 0;
 }
 
+static void init_half_color_program(
+    USILProgram *program, USILInstruction instructions[4], int layout) {
+    const bool packed = layout == 0;
+    const int color = 0;
+    const int strength = layout == 3 ? color : 1;
+    const int product = 2;
+    const int result = layout == 2 ? strength : color;
+    const int mask = packed ? MASK_Y | MASK_Z | MASK_W : MASK_XYZ;
+    memset(instructions, 0, 4 * sizeof(*instructions));
+    init_instruction(&instructions[0], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, product);
+    instructions[0].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, strength);
+    set_replicate(&instructions[0].operands[1], layout);
+    init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, color);
+    set_swizzle(&instructions[0].operands[2],
+        packed ? 1 : 0,
+        packed ? 2 : 1,
+        packed ? 3 : 2,
+        packed ? 1 : 0);
+    init_instruction(&instructions[1], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, color);
+    instructions[1].operands[0].destination_mask = mask;
+    init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, color);
+    set_swizzle(&instructions[1].operands[1], packed ? 1 : 0, 1, 2, packed ? 3 : 0);
+    DXBCOperand *half = &instructions[1].operands[2];
+    half->type = OPERAND_TYPE_IMMEDIATE32;
+    half->imm_value_count = 4;
+    half->immediate_word_count = 4;
+    for (int lane = 0; lane < 4; ++lane) {
+        half->imm_values[lane] = mask & (16 << lane) ? 0x3f000000u : 0u;
+        half->immediate_words[lane] = half->imm_values[lane];
+    }
+    init_instruction(&instructions[2], USIL_OP_MAD, 4);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, result);
+    instructions[2].operands[0].destination_mask = mask;
+    instructions[2].operands[1] = instructions[1].operands[1];
+    instructions[2].operands[2] = instructions[0].operands[1];
+    init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, product);
+    instructions[2].operands[3].has_neg = true;
+    set_swizzle(&instructions[2].operands[3], 0, packed ? 0 : 1, packed ? 1 : 2, packed ? 2 : 0);
+    init_instruction(&instructions[3], USIL_OP_RET, 0);
+    init_program(program, instructions, 4, 3);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+}
+
+static int verify_half_color_boundary(void) {
+    for (int layout = 0; layout < 4; ++layout) {
+        USILProgram program;
+        USILInstruction instructions[4];
+        init_half_color_program(&program, instructions, layout);
+        CHECK(hlsl_compiler_half_color_boundary_matches(&program, 1));
+        CHECK(!hlsl_compiler_half_color_boundary_matches(NULL, 1));
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, -1));
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 0));
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, INT_MAX));
+        for (int item = 0; item < 3; ++item) {
+            USILInstruction saved_instruction = instructions[item];
+            instructions[item].opcode = USIL_OP_ADD;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            instructions[item] = saved_instruction;
+            ++instructions[item].operand_count;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            instructions[item] = saved_instruction;
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            instructions[item] = saved_instruction;
+            instructions[item].precise_mask = MASK_X;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            instructions[item] = saved_instruction;
+            instructions[item].operands[0].destination_mask ^= MASK_Y;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            instructions[item] = saved_instruction;
+            for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                if (value->type == OPERAND_TYPE_IMMEDIATE32) {
+                    continue;
+                }
+                const DXBCOperand saved = *value;
+                uint32_t extension = 0x141u;
+                for (int mutation = 0; mutation < 15; ++mutation) {
+                    switch (mutation) {
+                        case 0:
+                            value->type = OPERAND_TYPE_INPUT;
+                            break;
+                        case 1:
+                            value->min_precision = 1;
+                            break;
+                        case 2:
+                            value->has_neg = !value->has_neg;
+                            break;
+                        case 3:
+                            value->has_abs = true;
+                            break;
+                        case 4:
+                            value->register_index_dim = 2;
+                            break;
+                        case 5:
+                            value->index_has_immediate[0] = false;
+                            break;
+                        case 6:
+                            value->index_value_exceeds_int[0] = true;
+                            break;
+                        case 7:
+                            value->index_representations[0] = 1;
+                            break;
+                        case 8:
+                            value->index_values[0] ^= 1u;
+                            break;
+                        case 9:
+                            value->register_index = program.temp_count;
+                            break;
+                        case 10:
+                            value->register_index = -1;
+                            break;
+                        case 11:
+                            value->rel_op0 = value;
+                            break;
+                        case 12:
+                            value->extended_token_count = 1;
+                            break;
+                        case 13:
+                            value->extended_tokens = &extension;
+                            break;
+                        case 14:
+                            value->extended_tokens = &extension;
+                            value->extended_token_count = 1;
+                            break;
+                    }
+                    CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+                    *value = saved;
+                }
+                if (operand != 0) {
+                    const bool scalar = (item == 0 && operand == 1) || (item == 2 && operand == 2);
+                    for (int lane = 0; lane < (scalar ? 1 : 4); ++lane) {
+                        value->swizzle[lane] ^= 1u;
+                        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+                        *value = saved;
+                    }
+                }
+            }
+        }
+        DXBCOperand *literal = &instructions[1].operands[2];
+        const DXBCOperand saved_literal = *literal;
+        for (int lane = 0; lane < 4; ++lane) {
+            literal->imm_values[lane] ^= 1u;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            *literal = saved_literal;
+            literal->immediate_words[lane] ^= 1u;
+            CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+            *literal = saved_literal;
+        }
+        literal->imm_value_count = 3;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        *literal = saved_literal;
+        literal->immediate_word_count = 3;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        *literal = saved_literal;
+        literal->min_precision = 1;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        *literal = saved_literal;
+        uint32_t negate = 0x41u;
+        instructions[2].operands[3].extended_token_count = 1;
+        instructions[2].operands[3].extended_tokens = &negate;
+        CHECK(hlsl_compiler_half_color_boundary_matches(&program, 1));
+        negate = 0x141u;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        init_half_color_program(&program, instructions, layout);
+        USILInstruction shifted[5];
+        init_instruction(&shifted[0], USIL_OP_NOP, 0);
+        memcpy(shifted + 1, instructions, sizeof(instructions));
+        program.instructions = shifted;
+        program.instruction_count = 5;
+        program.instruction_alloc = 5;
+        CHECK(hlsl_compiler_half_color_boundary_matches(&program, 2));
+        program.instruction_alloc = 4;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 2));
+        init_half_color_program(&program, instructions, layout);
+        program.instruction_count = 2;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        program.instruction_count = 4;
+        program.instructions = NULL;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        init_half_color_program(&program, instructions, layout);
+        program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 4;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        program.shader_model_major = 5;
+        program.shader_model_minor = 1;
+        CHECK(!hlsl_compiler_half_color_boundary_matches(&program, 1));
+        init_half_color_program(&program, instructions, layout);
+        for (int item = 0; item < 3; ++item) {
+            for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                if (value->type == OPERAND_TYPE_TEMP) {
+                    static const int remapped[3] = {5, 2, 6};
+                    value->register_index = remapped[value->register_index];
+                    value->index_values[0] = (uint32_t)value->register_index;
+                }
+            }
+        }
+        program.temp_count = 7;
+        CHECK(hlsl_compiler_half_color_boundary_matches(&program, 1));
+        HLSLEmitterContext context = {0};
+        StringBuilder output;
+        sb_init(&output);
+        int saved_products[4] = {0};
+        bool saved_definitions[4] = {0};
+        context.sb = &output;
+        context.program = &program;
+        context.saved_mul_id = saved_products;
+        context.saved_mul_is_definition = saved_definitions;
+        context.current_instruction_index = 1;
+        for (int mode = HLSL_EMIT_MODE_RECOMPILE; mode <= HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE;
+            ++mode) {
+            context.emit_mode = (HLSLEmitMode)mode;
+            char line[128] = {0};
+            char rhs[128] = {0};
+            bool custom = false;
+            bool wrap = false;
+            emit_arithmetic_op(&context,
+                &instructions[1],
+                false,
+                false,
+                0,
+                0,
+                0,
+                0,
+                "color.xyz",
+                "color.xyz",
+                "float3(0.5f, 0.5f, 0.5f)",
+                "",
+                "",
+                "",
+                line,
+                sizeof(line),
+                rhs,
+                sizeof(rhs),
+                &custom,
+                &wrap);
+            CHECK(strcmp(rhs,
+                      mode == HLSL_EMIT_MODE_RECOMPILE
+                          ? "(half3)(color.xyz * float3(0.5f, 0.5f, 0.5f))"
+                          : "color.xyz * float3(0.5f, 0.5f, 0.5f)") == 0);
+            CHECK(output.len == 0 && !custom);
+        }
+        sb_free(&output);
+    }
+    return 0;
+}
+
 static void init_blend_difference_program(USILProgram *program, USILInstruction instructions[4]) {
     memset(instructions, 0, 4 * sizeof(*instructions));
     init_instruction(&instructions[0], USIL_OP_MUL, 3);
@@ -4083,6 +4337,7 @@ int main(void) {
     CHECK(verify_lobe_response_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_blend_difference_inverse() == 0);
+    CHECK(verify_half_color_boundary() == 0);
     CHECK(verify_dot_sum_triplet_inverse(false) == 0);
     CHECK(verify_dot_sum_triplet_inverse(true) == 0);
     CHECK(verify_derivative_product_order() == 0);

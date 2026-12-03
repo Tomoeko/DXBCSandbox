@@ -294,6 +294,11 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
+        if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
+            hlsl_compiler_half_color_boundary_matches(ctx->program, i)) {
+            hlsl_format_checked(ctx, rhs_expr, rhs_len, "(half3)(%s * %s)", final_src0, final_src1);
+            break;
+        }
         hlsl_format_checked(ctx, rhs_expr, rhs_len, "%s * %s", final_src0, final_src1);
         break;
       }

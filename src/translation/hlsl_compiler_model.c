@@ -3862,6 +3862,101 @@ static bool is_saturated_cubic_mul(const USILProgram *program, int index) {
            square->operands[2].swizzle[0] == inst->operands[1].swizzle[0];
 }
 
+/* Retain the source type boundary between C*s and (C*0.5)*s-P. The selected
+ * SM5 compiler otherwise identifies the two products and folds the difference
+ * into -0.5*P. This is a candidate source spelling, not inferred source precision;
+ * acceptance still requires literal equality of the complete released container.
+ * All three decoded instructions and their physical destinations stay in place. */
+bool hlsl_compiler_half_color_boundary_matches(const USILProgram *program, int index) {
+    static const int xyzx[4] = {0, 1, 2, 0};
+    static const int yzwy[4] = {1, 2, 3, 1};
+    static const int yyzw[4] = {1, 1, 2, 3};
+    static const int xxyz[4] = {0, 0, 1, 2};
+    const int yzw_mask = 32 | 64 | 128;
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        program->shader_model_major != 5 || program->shader_model_minor != 0 ||
+        program->instruction_count < 3 || program->instruction_count > program->instruction_alloc ||
+        index < 1 || index > program->instruction_count - 2) {
+        return false;
+    }
+    const USILInstruction *product = &program->instructions[index - 1];
+    const USILInstruction *half_color = product + 1;
+    const USILInstruction *difference = product + 2;
+    if (!compiler_instruction_shape(product, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(half_color, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(difference, USIL_OP_MAD, 4)) {
+        return false;
+    }
+    const int color_mask = half_color->operands[0].destination_mask;
+    if (color_mask != HLSL_XYZ_MASK && color_mask != yzw_mask) {
+        return false;
+    }
+    const bool packed = color_mask == yzw_mask;
+    const int color = half_color->operands[0].register_index;
+    const int full_product = product->operands[0].register_index;
+    const int strength = product->operands[1].register_index;
+    const int strength_lane = usil_operand_source_component(&product->operands[1], 0);
+    const int result = difference->operands[0].register_index;
+    if (color == full_product || full_product == strength ||
+        (result != color && result != strength) || strength_lane < 0 || strength_lane > 3 ||
+        (color == strength && (color_mask & (16 << strength_lane)))) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        for (int operand = 0; operand < product[item].operand_count; ++operand) {
+            const DXBCOperand *value = &product[item].operands[operand];
+            if (item == 1 && operand == 2) {
+                if (!compiler_plain_operand(value) || value->type != OPERAND_TYPE_IMMEDIATE32 ||
+                    value->extended_token_count || value->extended_tokens ||
+                    value->imm_value_count != 4 || value->immediate_word_count != 4) {
+                    return false;
+                }
+                for (int lane = 0; lane < 4; ++lane) {
+                    const uint32_t expected = color_mask & (16 << lane) ? 0x3f000000u : 0u;
+                    if (value->imm_values[lane] != expected ||
+                        value->immediate_words[lane] != expected) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            const bool negative = item == 2 && operand == 3;
+            if (value->type != OPERAND_TYPE_TEMP || value->register_index < 0 ||
+                value->register_index >= program->temp_count || value->register_index_dim != 1 ||
+                !value->index_has_immediate[0] || value->index_value_exceeds_int[0] ||
+                value->index_representations[0] != 0 ||
+                value->index_values[0] != (uint32_t)value->register_index ||
+                value->has_neg != negative || value->has_abs || value->min_precision ||
+                value->rel_op0 || value->rel_op1 || value->rel_op2) {
+                return false;
+            }
+            if ((value->extended_token_count || value->extended_tokens) &&
+                (!negative || value->extended_token_count != 1 || !value->extended_tokens ||
+                    value->extended_tokens[0] != 0x41u)) {
+                return false;
+            }
+        }
+    }
+    DXBCOperand positive = difference->operands[3];
+    positive.has_neg = false;
+    return compiler_destination(
+               &product->operands[0], OPERAND_TYPE_TEMP, full_product, HLSL_XYZ_MASK) &&
+           compiler_scalar_source(
+               &product->operands[1], OPERAND_TYPE_TEMP, strength, strength_lane) &&
+           compiler_vector4_source(
+               &product->operands[2], OPERAND_TYPE_TEMP, color, packed ? yzwy : xyzx) &&
+           compiler_destination(&half_color->operands[0], OPERAND_TYPE_TEMP, color, color_mask) &&
+           compiler_vector4_source(
+               &half_color->operands[1], OPERAND_TYPE_TEMP, color, packed ? yyzw : xyzx) &&
+           compiler_destination(&difference->operands[0], OPERAND_TYPE_TEMP, result, color_mask) &&
+           compiler_vector4_source(
+               &difference->operands[1], OPERAND_TYPE_TEMP, color, packed ? yyzw : xyzx) &&
+           compiler_scalar_source(
+               &difference->operands[2], OPERAND_TYPE_TEMP, strength, strength_lane) &&
+           compiler_vector4_source(
+               &positive, OPERAND_TYPE_TEMP, full_product, packed ? xxyz : xyzx);
+}
+
 /* In the packed three-channel blend a*b + weight*(b-a*b), subtraction
  * spelling of the middle MAD can move its negate onto b. Keep that decoded
  * negative product explicit. All three physical instructions remain in place;
