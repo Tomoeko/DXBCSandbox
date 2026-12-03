@@ -2847,8 +2847,10 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
 
 /* Three scalar sums share one four-lane input. The final DOT overwrites
  * input.x only after all three reads, and its scalar result is consumed before
- * the next instruction. Reconstruct the logical float3 directly, preserving
- * each DOT/ADD operand order and every value that remains live afterward. */
+ * the next instruction. The first sum can use a separate W scratch or be
+ * accumulated directly in result.x, with result.w holding the second DOT.
+ * Reconstruct the logical float3 directly, preserving each DOT/ADD operand
+ * order and every value that remains live afterward. */
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start) {
     static const int identity[4] = {0, 1, 2, 3};
     static const int dot_indices[3] = {0, 2, 3};
@@ -2856,6 +2858,7 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 || start < 0 || program->instruction_count < 6 ||
+        program->instruction_count > program->instruction_alloc ||
         start > program->instruction_count - 6) {
         return false;
     }
@@ -2869,15 +2872,29 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     const int scratch = instructions[0].operands[0].register_index;
     const int input = instructions[0].operands[2].register_index;
     const int result = instructions[1].operands[0].register_index;
+    const bool first_in_result = scratch == result;
     const DXBCOperand *first_dot = &instructions[0].operands[1];
     const DXBCOperand *first_add = &instructions[1].operands[2];
     const int buffer = first_dot->register_index;
     const int dot_row = first_dot->rel_offset0;
     const int add_row = first_add->rel_offset0;
-    if (scratch < 0 || input < 0 || result < 0 || scratch == input || scratch == result ||
+    if (scratch < 0 || input < 0 || result < 0 || scratch >= program->temp_count ||
+        input >= program->temp_count || result >= program->temp_count || scratch == input ||
         input == result || buffer < 0 || dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 ||
         add_row > INT_MAX - 2) {
         return false;
+    }
+    for (int item = 0; item < 6; ++item) {
+        for (int operand = 0; operand < 3; ++operand) {
+            const DXBCOperand *value = &instructions[item].operands[operand];
+            if (value->type == OPERAND_TYPE_TEMP &&
+                (value->register_index_dim != 1 || !value->index_has_immediate[0] ||
+                    value->index_value_exceeds_int[0] || value->index_representations[0] != 0 ||
+                    value->index_values[0] != (uint32_t)value->register_index ||
+                    value->extended_token_count || value->extended_tokens)) {
+                return false;
+            }
+        }
     }
     for (int item = 0; item < 3; ++item) {
         const USILInstruction *dot = instructions + dot_indices[item];
@@ -2885,7 +2902,7 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         const DXBCOperand *row = &dot->operands[1];
         const DXBCOperand *offset = &add->operands[2];
         const int temporary = item == 2 ? input : scratch;
-        const int lane = item == 2 ? 0 : 3;
+        const int lane = item == 2 || (item == 0 && first_in_result) ? 0 : 3;
         if (!compiler_destination(&dot->operands[0], OPERAND_TYPE_TEMP, temporary, 16 << lane) ||
             !compiler_static_cbuffer_row4(row, buffer, dot_row + item, identity) ||
             row->index_representations[0] != 0 || row->index_representations[1] != 0 ||
