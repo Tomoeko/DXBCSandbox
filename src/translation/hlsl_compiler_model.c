@@ -3641,6 +3641,61 @@ static bool is_vector_output_mad_lowering(const USILInstruction *inst) {
            inst->operands[3].swizzle[2] == 2;
 }
 
+/* A saturated three-lane accumulation followed by a distinct source residual
+ * must remain a vector output expression. Scalar assignments give FXC separate
+ * channel value identities and can also change earlier sample scheduling.
+ * No arithmetic or temporary ownership changes; complete recompilation remains
+ * the authority for this candidate spelling. */
+bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int index) {
+    static const int xyzx[4] = {0, 1, 2, 0};
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || index < 2 || program->instruction_count < 4 ||
+        index > program->instruction_count - 2) {
+        return false;
+    }
+    const USILInstruction *mul = &program->instructions[index - 2];
+    const USILInstruction *saturated = mul + 1;
+    const USILInstruction *output = mul + 2;
+    const USILInstruction *alpha = mul + 3;
+    USILInstruction plain_mad = *saturated;
+    plain_mad.saturate = false;
+    if (!compiler_instruction_shape(mul, USIL_OP_MUL, 3) || !saturated->saturate ||
+        !compiler_instruction_shape(&plain_mad, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(output, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(alpha, USIL_OP_MOV, 2)) {
+        return false;
+    }
+    const int scratch = mul->operands[0].register_index;
+    const int bias = saturated->operands[0].register_index;
+    const int color = output->operands[1].register_index;
+    const int mask = mul->operands[1].register_index;
+    const int result = output->operands[0].register_index;
+    if (scratch < 0 || bias < 0 || color < 0 || mask < 0 || result < 0 || scratch == bias ||
+        scratch == color || scratch == mask || bias == color || bias == mask || color == mask ||
+        !compiler_destination(&mul->operands[0], OPERAND_TYPE_TEMP, scratch, HLSL_XYZ_MASK) ||
+        !compiler_scalar_source(&mul->operands[1], OPERAND_TYPE_TEMP, mask, 0) ||
+        !compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, bias, xyzx) ||
+        !compiler_destination(&saturated->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
+        !compiler_vector4_source(&saturated->operands[1], OPERAND_TYPE_TEMP, scratch, xyzx) ||
+        !compiler_screen_literal4(&saturated->operands[2], saturated->operands[2].imm_values) ||
+        !compiler_vector4_source(&saturated->operands[3], OPERAND_TYPE_TEMP, bias, xyzx) ||
+        !compiler_destination(&output->operands[0], OPERAND_TYPE_OUTPUT, result, HLSL_XYZ_MASK) ||
+        !compiler_vector4_source(&output->operands[1], OPERAND_TYPE_TEMP, color, xyzx) ||
+        !compiler_screen_literal4(&output->operands[2], output->operands[2].imm_values) ||
+        !compiler_vector4_source(&output->operands[3], OPERAND_TYPE_TEMP, bias, xyzx) ||
+        !compiler_destination(&alpha->operands[0], OPERAND_TYPE_OUTPUT, result, 128) ||
+        !compiler_plain_operand(&alpha->operands[1]) ||
+        alpha->operands[1].type != OPERAND_TYPE_IMMEDIATE32 ||
+        alpha->operands[1].imm_value_count != 1 || alpha->operands[1].immediate_word_count != 1 ||
+        alpha->operands[1].imm_values[0] != 0x3f800000u ||
+        alpha->operands[1].immediate_words[0] != 0x3f800000u ||
+        alpha->operands[1].extended_token_count || alpha->operands[1].extended_tokens) {
+        return false;
+    }
+    return true;
+}
+
 /* Exact inverse of the seven-instruction quadratic SH tail emitted by
  * D3DCompiler.  The final three-lane MAD must remain one HLSL vector
  * expression or the compiler schedules its three components independently.
@@ -3805,8 +3860,8 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         ctx->compiler_model.swap_binary_operands[index] = swap ? 1 : 0;
         ctx->compiler_model.preserve_vector_output[index] =
             (is_vector_output_mad_lowering(inst) ||
-             is_quadratic_sh_vector_output_mad_lowering(ctx->program,
-                                                        index))
+                hlsl_compiler_literal_vector_output_matches(ctx->program, index) ||
+                is_quadratic_sh_vector_output_mad_lowering(ctx->program, index))
                 ? 1u
                 : 0u;
     }

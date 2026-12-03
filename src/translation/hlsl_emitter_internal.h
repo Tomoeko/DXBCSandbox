@@ -1169,6 +1169,7 @@ bool hlsl_compiler_tangent_frame_matches(const USILProgram* program,
 bool hlsl_compiler_screen_position_matches(const USILProgram* program,
                                            int clip_instruction,
                                            int* out_screen_instruction);
+bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int instruction);
 bool emit_compiler_dot_sum_triplet(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int instruction);

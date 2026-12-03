@@ -3436,7 +3436,132 @@ static int verify_dot_sum_triplet_inverse(void) {
     return 0;
 }
 
+static void init_literal_vector_output_program(
+    USILProgram *program, USILInstruction instructions[5]) {
+    memset(instructions, 0, 5 * sizeof(*instructions));
+    init_instruction(&instructions[0], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 2);
+    instructions[0].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 3);
+    set_replicate(&instructions[0].operands[1], 0);
+    init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[0].operands[2], 0, 1, 2, 0);
+    init_instruction(&instructions[1], USIL_OP_MAD, 4);
+    instructions[1].saturate = true;
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[1].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, 2);
+    set_swizzle(&instructions[1].operands[1], 0, 1, 2, 0);
+    init_half_vector(&instructions[1].operands[2], false);
+    init_register_operand(&instructions[1].operands[3], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[1].operands[3], 0, 1, 2, 0);
+    init_instruction(&instructions[2], USIL_OP_MAD, 4);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_OUTPUT, 0);
+    instructions[2].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[2].operands[1], OPERAND_TYPE_TEMP, 0);
+    set_swizzle(&instructions[2].operands[1], 0, 1, 2, 0);
+    init_half_vector(&instructions[2].operands[2], true);
+    init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[2].operands[3], 0, 1, 2, 0);
+    init_instruction(&instructions[3], USIL_OP_MOV, 2);
+    init_register_operand(&instructions[3].operands[0], OPERAND_TYPE_OUTPUT, 0);
+    instructions[3].operands[0].destination_mask = MASK_W;
+    init_half_scalar(&instructions[3].operands[1]);
+    instructions[3].operands[1].imm_values[0] = 0x3f800000u;
+    instructions[3].operands[1].immediate_words[0] = 0x3f800000u;
+    init_instruction(&instructions[4], USIL_OP_RET, 0);
+    init_program(program, instructions, 5, 4);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+}
+
+static int verify_literal_vector_output_inverse(void) {
+    for (int mutation = 0; mutation < 14; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[5];
+        init_literal_vector_output_program(&program, instructions);
+        if (mutation == 1) {
+            instructions[1].saturate = false;
+        }
+        if (mutation == 2) {
+            instructions[0].operands[1].swizzle[0] = 1;
+        }
+        if (mutation == 3) {
+            instructions[1].operands[3].register_index = 0;
+        }
+        if (mutation == 4) {
+            instructions[2].operands[3].register_index = 0;
+        }
+        if (mutation == 5) {
+            instructions[2].operands[0].destination_mask = MASK_XY;
+        }
+        if (mutation == 6) {
+            instructions[3].operands[0].register_index = 1;
+        }
+        if (mutation == 7) {
+            instructions[2].operands[2].immediate_words[0] ^= 1u;
+        }
+        if (mutation == 8) {
+            instructions[1].operands[2].imm_value_count = 1;
+        }
+        if (mutation == 9) {
+            instructions[3].operands[1].imm_values[0] ^= 1u;
+        }
+        if (mutation == 10) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 11) {
+            program.shader_model_major = 3;
+        }
+        if (mutation == 12) {
+            program.shader_model_minor = 1;
+        }
+        if (mutation == 13) {
+            program.instruction_count = 3;
+        }
+        CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2) == (mutation == 0));
+    }
+    for (int item = 0; item < 4; ++item) {
+        USILProgram program;
+        USILInstruction instructions[5];
+        init_literal_vector_output_program(&program, instructions);
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item].precise_mask = 0;
+        if (item != 1) {
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            instructions[item].saturate = false;
+        }
+        for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+            instructions[item].operands[operand].min_precision = 1;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            instructions[item].operands[operand].min_precision = 0;
+            instructions[item].operands[operand].has_neg = true;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            instructions[item].operands[operand].has_neg = false;
+        }
+    }
+    USILProgram program;
+    USILInstruction instructions[5];
+    init_literal_vector_output_program(&program, instructions);
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
+    CHECK(!hlsl_compiler_literal_vector_output_matches(NULL, 2));
+    CHECK(!hlsl_compiler_literal_vector_output_matches(&program, -1));
+    CHECK(!hlsl_compiler_literal_vector_output_matches(&program, INT_MAX));
+    HLSLEmitterContext context = {0};
+    context.program = &program;
+    context.cbuffer_layouts_built = true;
+    CHECK(analyze_d3dcompiler_model(&context));
+    CHECK(context.compiler_model.preserve_vector_output[2]);
+    CHECK(context.compiler_model.replacement_count == 0);
+    free_d3dcompiler_model(&context);
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_dot_sum_triplet_inverse() == 0);
     CHECK(verify_derivative_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
