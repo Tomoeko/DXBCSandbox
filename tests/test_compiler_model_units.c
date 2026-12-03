@@ -880,6 +880,178 @@ static int verify_paired_screen_position_inverse(void) {
     return 0;
 }
 
+static void init_interleaved_paired_screen_program(
+    USILProgram *program, USILInstruction instructions[16], int gap_count) {
+    USILInstruction paired[9];
+    init_paired_screen_program(program, paired);
+    memset(instructions, 0, 16 * sizeof(*instructions));
+    instructions[0] = paired[0];
+    instructions[1] = paired[1];
+    for (int item = 0; item < gap_count; ++item) {
+        USILInstruction *copy = &instructions[item + 2];
+        if (item == 0 || item == 1) {
+            *copy = paired[item + 5];
+        } else if (item == 3) {
+            init_instruction(copy, USIL_OP_MOV, 2);
+            init_register_operand(&copy->operands[0], OPERAND_TYPE_OUTPUT, 9);
+            copy->operands[0].destination_mask = MASK_X;
+            init_register_operand(&copy->operands[1], OPERAND_TYPE_TEMP, 0);
+            set_replicate(&copy->operands[1], 2);
+        } else {
+            init_instruction(copy, USIL_OP_MOV, 2);
+            init_register_operand(&copy->operands[0], OPERAND_TYPE_OUTPUT, 7);
+            copy->operands[0].destination_mask = MASK_XYZW;
+            init_half_vector(&copy->operands[1], false);
+            memset(copy->operands[1].imm_values, 0, sizeof(copy->operands[1].imm_values));
+            memset(copy->operands[1].immediate_words, 0, sizeof(copy->operands[1].immediate_words));
+        }
+    }
+    const int projection = 2 + gap_count;
+    instructions[projection] = paired[2];
+    instructions[projection + 1] = paired[3];
+    instructions[projection + 2] = paired[4];
+    init_instruction(&instructions[projection + 3], USIL_OP_RET, 0);
+    init_program(program, instructions, projection + 4, 3);
+    program->shader_model_major = 5;
+}
+
+static int verify_interleaved_paired_screen_inverse(void) {
+    for (int mutation = 0; mutation < 25; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[16];
+        init_interleaved_paired_screen_program(&program, instructions, 4);
+        if (mutation == 1) {
+            instructions[0].operands[2].immediate_words[0] ^= 1u;
+        }
+        if (mutation == 2) {
+            instructions[1].operands[2].imm_values[1] ^= 1u;
+        }
+        if (mutation == 3) {
+            instructions[2].operands[1].register_index = 1;
+        }
+        if (mutation == 4) {
+            instructions[3].operands[0].destination_mask = MASK_XY;
+            set_swizzle(&instructions[3].operands[1], 0, 1, 0, 0);
+        }
+        if (mutation == 5) {
+            instructions[4].operands[1].imm_values[0] = 1u;
+        }
+        if (mutation == 6) {
+            instructions[5].operands[0].type = OPERAND_TYPE_TEMP;
+        }
+        if (mutation == 7) {
+            instructions[4].opcode = USIL_OP_ADD;
+        }
+        if (mutation == 8) {
+            instructions[2].saturate = true;
+        }
+        if (mutation == 9) {
+            instructions[3].precise_mask = MASK_X;
+        }
+        if (mutation == 10) {
+            instructions[2].operands[1].type = OPERAND_TYPE_OUTPUT;
+        }
+        if (mutation == 11) {
+            instructions[6].operands[2].index_values[1]++;
+        }
+        if (mutation == 12) {
+            instructions[7].operands[2].imm_values[0] ^= 1u;
+        }
+        if (mutation == 13) {
+            instructions[8].operands[2].swizzle[1] = 2;
+        }
+        if (mutation == 14 || mutation == 15) {
+            init_instruction(&instructions[9], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[9].operands[0], OPERAND_TYPE_OUTPUT, 11);
+            instructions[9].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[9].operands[1], OPERAND_TYPE_TEMP, mutation - 14);
+            set_replicate(&instructions[9].operands[1], mutation == 14 ? 0 : 2);
+            init_instruction(&instructions[10], USIL_OP_RET, 0);
+            program.instruction_count = 11;
+        }
+        if (mutation == 16) {
+            program.instruction_count = 8;
+        }
+        if (mutation == 17) {
+            program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        }
+        if (mutation == 18) {
+            program.shader_model_major = 3;
+        }
+        if (mutation == 19) {
+            program.shader_model_minor = 1;
+        }
+        if (mutation == 20) {
+            instructions[8].operands[0] = instructions[1].operands[0];
+        }
+        if (mutation == 21) {
+            instructions[4].operands[0].register_index = -1;
+        }
+        if (mutation == 22) {
+            instructions[2].operands[1].has_abs = true;
+        }
+        if (mutation == 23) {
+            instructions[2].operands[1].register_index = 2;
+        }
+        if (mutation == 24) {
+            instructions[6].opcode = USIL_OP_ADD;
+        }
+        int projection = -19;
+        CHECK(hlsl_compiler_interleaved_paired_screen_position_matches(&program, 0, &projection) ==
+              (mutation == 0));
+        CHECK(projection == (mutation == 0 ? 6 : -19));
+    }
+    for (int gap_count = 0; gap_count <= 9; ++gap_count) {
+        USILProgram program;
+        USILInstruction instructions[16];
+        init_interleaved_paired_screen_program(&program, instructions, gap_count);
+        CHECK(hlsl_compiler_interleaved_paired_screen_position_matches(&program, 0, NULL) ==
+              (gap_count >= 1 && gap_count <= 8));
+    }
+    for (int collision = 0; collision < 3; ++collision) {
+        USILProgram program;
+        USILInstruction instructions[16];
+        init_interleaved_paired_screen_program(&program, instructions, 4);
+        HLSLEmitterContext context = {0};
+        bool skipped[16] = {false};
+        LoopOptimizationInfo loops[16] = {0};
+        int semantic_claims[16];
+        for (int item = 0; item < 16; ++item) {
+            semantic_claims[item] = -1;
+        }
+        if (collision == 1) {
+            semantic_claims[7] = 0;
+        }
+        context.program = &program;
+        context.skip_instruction = skipped;
+        context.loop_info = loops;
+        context.cbuffer_layouts_built = true;
+        context.semantic_program.claim_owner = semantic_claims;
+        context.readable_screen_pos_helper =
+            collision == 2 ? "dxbc_paired_projection_split_0" : NULL;
+        CHECK(analyze_d3dcompiler_model(&context));
+        CHECK(context.compiler_model.screen_projections[0].valid == (collision == 0));
+        if (collision == 0) {
+            CHECK(context.compiler_model.screen_projections[0].kind ==
+                  HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_INTERLEAVED);
+            CHECK(context.compiler_model.screen_projections[0].projection_instruction == 6);
+        }
+        for (int item = 0; item < program.instruction_count; ++item) {
+            CHECK(skipped[item] == (collision == 0 && (item == 1 || (item >= 6 && item <= 8))));
+        }
+        free_d3dcompiler_model(&context);
+    }
+    USILProgram program;
+    USILInstruction instructions[16];
+    init_interleaved_paired_screen_program(&program, instructions, 4);
+    CHECK(!hlsl_compiler_interleaved_paired_screen_position_matches(NULL, 0, NULL));
+    CHECK(!hlsl_compiler_interleaved_paired_screen_position_matches(&program, INT_MAX, NULL));
+    CHECK(!hlsl_compiler_interleaved_paired_screen_position_matches(&program, -1, NULL));
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_interleaved_paired_screen_position_matches(&program, 0, NULL));
+    return 0;
+}
+
 static void init_paired_stereo_screen_program(
     USILProgram *program, USILInstruction instructions[13], DXBCOperand *relative) {
     USILInstruction paired[9];
@@ -2321,6 +2493,7 @@ int main(void) {
     CHECK(verify_dynamic_screen_position_inverse() == 0);
     CHECK(verify_stereo_screen_position_inverse() == 0);
     CHECK(verify_paired_screen_position_inverse() == 0);
+    CHECK(verify_interleaved_paired_screen_inverse() == 0);
     CHECK(verify_paired_stereo_screen_position_inverse() == 0);
     CHECK(verify_aliased_stereo_screen_position_inverse() == 0);
     CHECK(verify_interleaved_projection_pack_is_mutation_safe() == 0);

@@ -24,17 +24,20 @@ typedef struct HLSLCompilerScreenPosition {
     int screen_instruction_count;
 } HLSLCompilerScreenPosition;
 
-/* Owns a contiguous projection tail; the clip producer stays physical. */
+/* Owns a projection tail while retaining interleaved output copies.
+ * The clip producer stays physical. */
 typedef enum {
     HLSL_COMPILER_SCREEN_PROJECTION_STEREO,
     HLSL_COMPILER_SCREEN_PROJECTION_PAIRED,
     HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO,
     HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_ALIASED,
+    HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_INTERLEAVED,
 } HLSLCompilerScreenProjectionKind;
 typedef struct HLSLCompilerScreenProjection {
     bool valid;
     HLSLCompilerScreenProjectionKind kind;
     char local_name[64];
+    int projection_instruction;
 } HLSLCompilerScreenProjection;
 
 /* Exact inverse of D3DCompiler's partial two-component projection pack.  The
