@@ -263,32 +263,9 @@ void emit_flow_control_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             const DXBCSignatureElement *el = &program->outputs[output];
             const uint8_t written_mask = hlsl_output_written_mask(program, el);
             if (written_mask == 0u) continue;
-            bool dup = false;
-            for (int j = 0; j < output; j++) {
-              if (program->outputs[j].register_id == el->register_id) {
-                dup = true;
-                break;
-              }
-            }
-            const char *semantic = dxbc_signature_semantic_name(el);
-            bool omit_index =
-                (el->semantic_index == 0 &&
-                 strcmp(semantic, "TEXCOORD") != 0);
             char field_name[128];
-            if (dup) {
-              if (omit_index) {
-                if (!hlsl_format_checked(ctx, field_name,
-                                         sizeof(field_name), "o_%s",
-                                         semantic)) return;
-              } else {
-                if (!hlsl_format_checked(ctx, field_name,
-                                         sizeof(field_name), "o_%s%d",
-                                         semantic,
-                                         el->semantic_index)) return;
-              }
-            } else {
-              if (!hlsl_format_checked(ctx, field_name, sizeof(field_name),
-                                       "o%u", el->register_id)) return;
+            if (!hlsl_output_field_name(ctx, el, output, field_name, sizeof(field_name))) {
+                return;
             }
             char swizzle[16];
             DXBCSignatureElement written_element = *el;

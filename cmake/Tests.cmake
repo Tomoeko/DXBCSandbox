@@ -316,6 +316,8 @@ if(BUILD_TESTING)
         tests/test_hlsl_resource_quality_units.c hlsl_resource_quality_units)
     dxbc_add_core_test(test_hlsl_natural_interface_units
         tests/test_hlsl_natural_interface_units.c hlsl_natural_interface_units)
+    dxbc_add_core_test(test_hlsl_signature_array_units
+        tests/test_hlsl_signature_array_units.c hlsl_signature_array_units)
     dxbc_add_core_test(test_hlsl_source_quality_units
         tests/test_hlsl_source_quality_units.c hlsl_source_quality_units)
     add_executable(hlsl_inventory_probe tests/probes/hlsl_inventory_probe.c)

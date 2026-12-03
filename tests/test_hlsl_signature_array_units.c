@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "translation/hlsl_emitter_internal.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition)                                                                            \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #condition);          \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+static void init_fields(DXBCSignatureElement fields[5]) {
+    memset(fields, 0, 5 * sizeof(*fields));
+    snprintf(fields[0].semantic_name, sizeof(fields[0].semantic_name), "SV_POSITION");
+    fields[0].component_type = 3;
+    fields[0].mask = 15;
+    fields[0].system_value = 1;
+    for (int field = 1; field < 5; ++field) {
+        snprintf(fields[field].semantic_name, sizeof(fields[field].semantic_name), "TEXCOORD");
+        fields[field].semantic_index = (uint32_t)(field - 1);
+        fields[field].register_id = (uint32_t)field;
+        fields[field].component_type = 3;
+        fields[field].mask = 3;
+    }
+}
+
+static int verify_vertex_arrays(void) {
+    for (int mutation = 0; mutation < 10; ++mutation) {
+        DXBCSignatureElement fields[5];
+        init_fields(fields);
+        USILProgram program = {0};
+        program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        program.shader_model_major = 5;
+        program.has_stage_contract = true;
+        program.has_parsed_signature_authority = true;
+        program.outputs = fields;
+        program.output_count = 5;
+        program.output_alloc = 5;
+        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "vs_5_0");
+        HLSLEmitterContext context = {0};
+        StringBuilder source;
+        sb_init(&source);
+        context.program = &program;
+        context.sb = &source;
+        context.is_vertex = true;
+        if (mutation == 1) {
+            program.has_stage_contract = false;
+        }
+        if (mutation == 2) {
+            program.has_parsed_signature_authority = false;
+        }
+        if (mutation == 3) {
+            fields[2].register_id = 1;
+        }
+        if (mutation == 4) {
+            fields[2].semantic_index = 7;
+        }
+        if (mutation == 5) {
+            fields[2].mask = 12;
+        }
+        if (mutation == 6) {
+            fields[2].min_precision = 1;
+        }
+        if (mutation == 7) {
+            context.emit_mode = HLSL_EMIT_MODE_READABLE;
+        }
+        if (mutation == 8) {
+            program.program_type = DXBC_PROGRAM_TYPE_GEOMETRY;
+        }
+        if (mutation == 9) {
+            snprintf(fields[2].semantic_name, sizeof(fields[2].semantic_name), "texcoord");
+        }
+        emit_io_structs(&context, "Input", "Output");
+        CHECK(sb_ok(&source));
+        CHECK((strstr(source.buf, "float2 o1[4] : TEXCOORD0;") != NULL) == (mutation == 0));
+        if (mutation == 0) {
+            CHECK(!strstr(source.buf, "float2 o2 :"));
+            for (int field = 1; field < 5; ++field) {
+                char actual[64];
+                char expected[64];
+                snprintf(expected, sizeof(expected), "o1[%d]", field - 1);
+                CHECK(hlsl_output_field_name(
+                    &context, &fields[field], field, actual, sizeof(actual)));
+                CHECK(strcmp(actual, expected) == 0);
+            }
+            emit_return_block(&context);
+            CHECK(sb_ok(&source));
+            CHECK(strstr(source.buf, "output.o1[3] = o4.xy;"));
+        }
+        sb_free(&source);
+    }
+    return 0;
+}
+
+static int verify_pixel_arrays(void) {
+    DXBCSignatureElement fields[5];
+    init_fields(fields);
+    DXBCSignatureElement output = {0};
+    snprintf(output.semantic_name, sizeof(output.semantic_name), "SV_Target");
+    output.component_type = 3;
+    output.mask = 15;
+    USILProgram program = {0};
+    program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program.shader_model_major = 5;
+    program.has_stage_contract = true;
+    program.has_parsed_signature_authority = true;
+    program.inputs = fields;
+    program.input_count = 5;
+    program.input_alloc = 5;
+    program.outputs = &output;
+    program.output_count = 1;
+    program.output_alloc = 1;
+    snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
+    HLSLEmitterContext context = {0};
+    StringBuilder source;
+    sb_init(&source);
+    context.program = &program;
+    context.sb = &source;
+    emit_io_structs(&context, "Input", "Output");
+    bool used[HLSL_SM5_IO_REGISTER_COUNT] = {true, true, true, true, true};
+    emit_entry_point_declarations(&context, "main", "Input", "Output", used, used);
+    CHECK(sb_ok(&source));
+    CHECK(strstr(source.buf, "float2 v1[4] : TEXCOORD0;"));
+    CHECK(strstr(source.buf, "v4.xy = input.v1[3];"));
+    sb_free(&source);
+    return 0;
+}
+
+int main(void) {
+    CHECK(verify_vertex_arrays() == 0);
+    CHECK(verify_pixel_arrays() == 0);
+    return 0;
+}

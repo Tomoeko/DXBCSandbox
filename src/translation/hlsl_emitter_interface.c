@@ -1563,12 +1563,79 @@ static bool output_variable_name(HLSLEmitterContext *ctx,
                              dxbc_signature_semantic_name(element));
 }
 
+static bool unpacked_array_field(const DXBCSignatureElement *field) {
+    return field->component_type == 3 && field->mask == 3 && !field->min_precision &&
+           !field->system_value && !field->stream_index &&
+           field->register_id < HLSL_SM5_IO_REGISTER_COUNT &&
+           same_semantic_base(dxbc_signature_semantic_name(field), "TEXCOORD");
+}
+
+static bool unpacked_array_adjacent(
+    const DXBCSignatureElement *left, const DXBCSignatureElement *right) {
+    return unpacked_array_field(left) && unpacked_array_field(right) &&
+           strcmp(dxbc_signature_semantic_name(left), dxbc_signature_semantic_name(right)) == 0 &&
+           right->register_id == left->register_id + 1 && left->semantic_index < UINT32_MAX &&
+           right->semantic_index == left->semantic_index + 1 &&
+           left->interpolation_mode == right->interpolation_mode;
+}
+
+/* Separate float2 fields are packed into shared interpolator registers by FXC.
+ * An array preserves the observed one-register-per-field spacing. This is a
+ * signature inverse candidate; it does not identify the original source type. */
+static bool unpacked_interface_array(
+    const HLSLEmitterContext *ctx, bool output, int field_index, int *first, int *count) {
+    if (!ctx || !ctx->program || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        ctx->high_level_interface || !ctx->program->has_stage_contract ||
+        !ctx->program->has_parsed_signature_authority ||
+        (ctx->program->shader_model_major != 4 && ctx->program->shader_model_major != 5) ||
+        ctx->program->shader_model_minor != 0 ||
+        ctx->program->program_type !=
+            (output ? DXBC_PROGRAM_TYPE_VERTEX : DXBC_PROGRAM_TYPE_PIXEL)) {
+        return false;
+    }
+    const USILProgram *program = ctx->program;
+    const DXBCSignatureElement *fields = output ? program->outputs : program->inputs;
+    const int total = output ? program->output_count : program->input_count;
+    const int capacity = output ? program->output_alloc : program->input_alloc;
+    if (!fields || total < 2 || total > HLSL_SM5_IO_REGISTER_COUNT || capacity < total ||
+        field_index < 0 || field_index >= total || !unpacked_array_field(&fields[field_index])) {
+        return false;
+    }
+    int begin = field_index;
+    while (begin > 0 && unpacked_array_adjacent(&fields[begin - 1], &fields[begin])) {
+        --begin;
+    }
+    int end = field_index + 1;
+    while (end < total && unpacked_array_adjacent(&fields[end - 1], &fields[end])) {
+        ++end;
+    }
+    if (end - begin < 2) {
+        return false;
+    }
+    for (int member = begin; member < end; ++member) {
+        for (int other = 0; other < total; ++other) {
+            if (other != member && fields[other].register_id == fields[member].register_id) {
+                return false;
+            }
+        }
+    }
+    *first = begin;
+    *count = end - begin;
+    return true;
+}
+
 bool hlsl_output_field_name(HLSLEmitterContext *ctx,
                             const DXBCSignatureElement *element,
                             int element_index, char *name,
                             size_t name_size) {
   if (!ctx || !element || element_index < 0 ||
       element_index >= ctx->program->output_count) return false;
+  int first;
+  int count;
+  if (unpacked_interface_array(ctx, true, element_index, &first, &count)) {
+    return hlsl_format_checked(ctx, name, name_size, "o%u[%d]",
+                               ctx->program->outputs[first].register_id, element_index - first);
+  }
   bool duplicate_register = false;
   for (int previous = 0; previous < element_index; ++previous) {
     if (ctx->program->outputs[previous].register_id == element->register_id) {
@@ -1794,6 +1861,17 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
   sb_appendf(sb, "struct %s {\n", input_struct);
   for (int i = 0; i < program->input_count; i++) {
     const DXBCSignatureElement *el = &program->inputs[i];
+    int first;
+    int count;
+    if (unpacked_interface_array(ctx, false, i, &first, &count)) {
+      if (i == first) {
+        sb_appendf(sb, "    %sfloat2 v%u[%d] : %s%u;\n",
+                   interpolation_modifier(el->interpolation_mode), el->register_id, count,
+                   dxbc_signature_semantic_name(el), el->semantic_index);
+        hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_SYNTHETIC_INTERFACE, false, -1);
+      }
+      continue;
+    }
     int comps = 0;
     if (el->mask & 1) comps++;
     if (el->mask & 2) comps++;
@@ -1843,6 +1921,16 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
   sb_appendf(sb, "struct %s {\n", output_struct);
   for (int i = 0; i < program->output_count; i++) {
     const DXBCSignatureElement *el = &program->outputs[i];
+    int first;
+    int count;
+    if (unpacked_interface_array(ctx, true, i, &first, &count)) {
+      if (i == first) {
+        sb_appendf(sb, "    float2 o%u[%d] : %s%u;\n", el->register_id, count,
+                   dxbc_signature_semantic_name(el), el->semantic_index);
+        hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_SYNTHETIC_INTERFACE, false, -1);
+      }
+      continue;
+    }
     int comps = 0;
     if (el->mask & 1)
       comps++;
@@ -2118,6 +2206,9 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
     bool omit_index =
         (el->semantic_index == 0 && strcmp(semantic, "TEXCOORD") != 0);
     char member_name[128];
+    int first;
+    int count;
+    const bool array_member = unpacked_interface_array(ctx, false, i, &first, &count);
 
     // Check if this register_id was already used by a previous input
     bool dup_register = false;
@@ -2128,7 +2219,12 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
       }
     }
 
-    if (dup_register) {
+    if (array_member) {
+      if (!hlsl_format_checked(ctx, member_name, sizeof(member_name), "v%u[%d]",
+                               program->inputs[first].register_id, i - first)) {
+        return;
+      }
+    } else if (dup_register) {
       if (omit_index) {
         if (!hlsl_format_checked(ctx, member_name, sizeof(member_name),
                                  "v_%s", semantic)) return;
