@@ -8,6 +8,9 @@
 #include "translation/shaderlab_emitter.h"
 
 void append_indent(StringBuilder* sb, int level);
+/* ShaderLab numeric grammar requires decimal tokens without exponent notation.
+ * Finite binary32 values retain nine significant digits and negative zero. */
+bool append_shaderlab_float(StringBuilder *sb, float value);
 bool emit_render_state(StringBuilder* sb, const SerializedShaderState* state,
                        int indent);
 bool append_shaderlab_quoted(StringBuilder* sb, const char* value);

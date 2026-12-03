@@ -18,6 +18,78 @@ void append_indent(StringBuilder *sb, int level) {
   }
 }
 
+bool append_shaderlab_float(StringBuilder *sb, float value) {
+    if (!sb || !isfinite(value)) {
+        return false;
+    }
+    char formatted[32];
+    const int length = snprintf(formatted, sizeof(formatted), "%.9g", (double)value);
+    if (length <= 0 || (size_t)length >= sizeof(formatted)) {
+        return false;
+    }
+    const char *exponent_marker = strchr(formatted, 'e');
+    if (!exponent_marker) {
+        exponent_marker = strchr(formatted, 'E');
+    }
+    if (!exponent_marker) {
+        for (int i = 0; i < length; ++i) {
+            const char character = formatted[i];
+            if (!((character >= '0' && character <= '9') || character == '.' ||
+                    (character == '-' && i == 0))) {
+                return false;
+            }
+        }
+        sb_append_len(sb, formatted, (size_t)length);
+        return sb_ok(sb);
+    }
+    char *end = NULL;
+    const long exponent = strtol(exponent_marker + 1, &end, 10);
+    if (end == exponent_marker + 1 || *end != '\0' || exponent < -60 || exponent > 60) {
+        return false;
+    }
+    char digits[16];
+    int digit_count = 0;
+    int integral_digits = 0;
+    bool fractional = false;
+    const bool negative = formatted[0] == '-';
+    for (const char *cursor = formatted + (negative ? 1 : 0); cursor < exponent_marker; ++cursor) {
+        if (*cursor == '.' && !fractional) {
+            fractional = true;
+        } else if (*cursor >= '0' && *cursor <= '9' && digit_count < (int)sizeof(digits)) {
+            digits[digit_count++] = *cursor;
+            integral_digits += !fractional;
+        } else {
+            return false;
+        }
+    }
+    if (digit_count == 0 || integral_digits == 0) {
+        return false;
+    }
+    const int decimal_point = integral_digits + (int)exponent;
+    if (negative) {
+        sb_append_char(sb, '-');
+    }
+    if (decimal_point <= 0) {
+        sb_append(sb, "0.");
+        for (int i = 0; i < -decimal_point; ++i) {
+            sb_append_char(sb, '0');
+        }
+        sb_append_len(sb, digits, (size_t)digit_count);
+    } else {
+        for (int i = 0; i < digit_count || i < decimal_point; ++i) {
+            if (i == decimal_point) {
+                sb_append_char(sb, '.');
+            }
+            sb_append_char(sb, i < digit_count ? digits[i] : '0');
+        }
+        if (decimal_point >= digit_count) {
+            /* A decimal point keeps very large literals out of the integer lexer. */
+            sb_append(sb, ".0");
+        }
+    }
+    return sb_ok(sb);
+}
+
 static const char *format_cull(float val) {
   int v = (int)val;
   if (v == 0)
@@ -240,7 +312,8 @@ static bool append_state_value(
     if (!formatted) return false;
     sb_append(sb, formatted);
   } else {
-    sb_appendf(sb, "%.9g", value->val);
+      if (!append_shaderlab_float(sb, value->val))
+          return false;
   }
   return sb_ok(sb);
 }

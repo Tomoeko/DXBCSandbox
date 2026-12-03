@@ -1,7 +1,11 @@
 #include "translation/shaderlab_emitter_internal.h"
 #include "fixtures/unity_2021_3_shaderlab_state_reference.h"
 
+#include <float.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(condition)                                                       \
@@ -663,7 +667,48 @@ static int test_fallback_suppression_projection(void) {
   return 0;
 }
 
+static int test_decimal_float_tokens_round_trip(void) {
+    uint32_t bits = UINT32_C(0x12345678);
+    for (unsigned i = 0; i < 10000u; ++i) {
+        bits = bits * UINT32_C(1664525) + UINT32_C(1013904223);
+        float number;
+        memcpy(&number, &bits, sizeof(number));
+        if (!isfinite(number)) {
+            continue;
+        }
+        StringBuilder text;
+        sb_init(&text);
+        CHECK(append_shaderlab_float(&text, number));
+        CHECK(strchr(text.buf, 'e') == NULL && strchr(text.buf, 'E') == NULL);
+        char *end = NULL;
+        const float parsed = strtof(text.buf, &end);
+        uint32_t actual;
+        memcpy(&actual, &parsed, sizeof(actual));
+        CHECK(end && *end == '\0' && actual == bits);
+        sb_free(&text);
+    }
+    const float edges[] = {-0.0f, FLT_MAX, -FLT_MAX, FLT_MIN, FLT_TRUE_MIN, 0.0001f};
+    for (size_t i = 0; i < ARRAY_COUNT(edges); ++i) {
+        StringBuilder text;
+        sb_init(&text);
+        CHECK(append_shaderlab_float(&text, edges[i]));
+        CHECK(strchr(text.buf, 'e') == NULL && strchr(text.buf, 'E') == NULL);
+        const float parsed = strtof(text.buf, NULL);
+        CHECK(memcmp(&parsed, &edges[i], sizeof(parsed)) == 0);
+        sb_free(&text);
+    }
+    StringBuilder invalid;
+    sb_init(&invalid);
+    sb_append(&invalid, "sentinel");
+    CHECK(!append_shaderlab_float(&invalid, INFINITY));
+    CHECK(!append_shaderlab_float(&invalid, NAN));
+    CHECK(strcmp(invalid.buf, "sentinel") == 0);
+    sb_free(&invalid);
+    return 0;
+}
+
 int main(void) {
+  CHECK(test_decimal_float_tokens_round_trip() == 0);
   CHECK(test_tags_preserve_serialized_spelling() == 0);
   CHECK(test_absent_state_emits_nothing() == 0);
   CHECK(test_native_default_state_emits_nothing() == 0);

@@ -172,13 +172,6 @@ static bool property_attribute_is_valid(const char *attribute) {
   return true;
 }
 
-static bool append_shaderlab_float(StringBuilder *sb, float value) {
-  if (!sb || !isfinite(value)) return false;
-  /* Nine significant decimal digits round-trip every IEEE-754 binary32. */
-  sb_appendf(sb, "%.9g", value);
-  return sb_ok(sb);
-}
-
 static bool emit_property(StringBuilder *sb,
                           const ParsedShaderProperty *property, int indent) {
   if (!sb || !property || property->attribute_count < 0 ||
