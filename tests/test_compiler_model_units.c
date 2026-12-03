@@ -1,5 +1,6 @@
 #include "translation/hlsl_emitter_internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1619,6 +1620,116 @@ static int verify_cross_product_order_inverse_is_mutation_safe(void) {
     return 0;
 }
 
+static void init_cross_normalization_copy_program(
+    USILProgram *program, USILInstruction instructions[7]) {
+    USILInstruction cross[4];
+    init_cross_product_order_program(program, cross);
+    memset(instructions, 0, 7 * sizeof(*instructions));
+    init_instruction(&instructions[0], USIL_OP_DP3, 3);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[0].operands[0].destination_mask = MASK_W;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 1);
+    instructions[0].operands[2] = instructions[0].operands[1];
+    init_instruction(&instructions[1], USIL_OP_RSQ, 2);
+    instructions[1].operands[0] = instructions[0].operands[0];
+    init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, 1);
+    set_replicate(&instructions[1].operands[1], 3);
+    init_instruction(&instructions[2], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[2].operands[0].destination_mask = MASK_XYZ;
+    instructions[2].operands[1] = instructions[1].operands[1];
+    init_register_operand(&instructions[2].operands[2], OPERAND_TYPE_TEMP, 1);
+    init_instruction(&instructions[3], USIL_OP_MOV, 2);
+    init_register_operand(&instructions[3].operands[0], OPERAND_TYPE_OUTPUT, 7);
+    instructions[3].operands[0].destination_mask = MASK_XYZ;
+    instructions[3].operands[1] = instructions[2].operands[2];
+    instructions[4] = cross[1];
+    instructions[5] = cross[2];
+    instructions[6] = cross[3];
+    init_program(program, instructions, 7, 3);
+    program->shader_model_major = 5;
+}
+
+static int verify_cross_normalization_copy_inverse(void) {
+    for (int mutation = 0; mutation < 17; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[7];
+        init_cross_normalization_copy_program(&program, instructions);
+        if (mutation == 1) {
+            instructions[0].operands[2].swizzle[1] = 0;
+        }
+        if (mutation == 2) {
+            instructions[0].operands[0].destination_mask = MASK_X;
+        }
+        if (mutation == 3) {
+            instructions[1].opcode = USIL_OP_SQRT;
+        }
+        if (mutation == 4) {
+            instructions[1].operands[1].swizzle[0] = 2;
+        }
+        if (mutation == 5) {
+            instructions[2].operands[1].register_index = 0;
+        }
+        if (mutation == 6) {
+            instructions[2].operands[2].swizzle[0] = 2;
+        }
+        if (mutation == 7) {
+            instructions[3].operands[0].type = OPERAND_TYPE_TEMP;
+        }
+        if (mutation == 8) {
+            instructions[3].operands[0].destination_mask = MASK_XY;
+        }
+        if (mutation == 9) {
+            instructions[3].operands[1].has_neg = true;
+        }
+        if (mutation == 10) {
+            instructions[4].operands[1].swizzle[0] = 0;
+        }
+        if (mutation == 11) {
+            instructions[5].operands[3].has_neg = false;
+        }
+        if (mutation == 12) {
+            program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        }
+        if (mutation == 13) {
+            program.shader_model_major = 3;
+        }
+        if (mutation == 14) {
+            program.shader_model_minor = 1;
+        }
+        if (mutation == 15) {
+            instructions[3].opcode = USIL_OP_RET;
+        }
+        if (mutation == 16) {
+            instructions[2].operands[0].register_index = 0;
+        }
+        CHECK(hlsl_compiler_cross_product_mul_reverses_source(&program, 4) == (mutation == 0));
+        if (mutation == 0) {
+            CHECK(model_swaps_binary(&program, 4, true) == 0);
+        }
+    }
+    for (int item = 0; item < 6; ++item) {
+        USILProgram program;
+        USILInstruction instructions[7];
+        init_cross_normalization_copy_program(&program, instructions);
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_cross_product_mul_reverses_source(&program, 4));
+        instructions[item].saturate = false;
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_cross_product_mul_reverses_source(&program, 4));
+    }
+    USILProgram program;
+    USILInstruction instructions[7];
+    init_cross_normalization_copy_program(&program, instructions);
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_cross_product_mul_reverses_source(&program, 4));
+    CHECK(!hlsl_compiler_cross_product_mul_reverses_source(&program, -1));
+    CHECK(!hlsl_compiler_cross_product_mul_reverses_source(&program, INT_MAX));
+    program.instructions = NULL;
+    CHECK(!hlsl_compiler_cross_product_mul_reverses_source(&program, 4));
+    return 0;
+}
+
 static void init_quadratic_sh_program(USILProgram *program,
                                       USILInstruction instructions[8]) {
     memset(instructions, 0, sizeof(*instructions) * 8u);
@@ -2215,6 +2326,7 @@ int main(void) {
     CHECK(verify_interleaved_projection_pack_is_mutation_safe() == 0);
     CHECK(verify_split_matrix_transform_inverse_is_mutation_safe() == 0);
     CHECK(verify_cross_product_order_inverse_is_mutation_safe() == 0);
+    CHECK(verify_cross_normalization_copy_inverse() == 0);
     CHECK(verify_quadratic_sh_inverse_is_mutation_safe() == 0);
     CHECK(verify_fresh_destination_order_is_mutation_safe() == 0);
     CHECK(verify_full_width_extrema_input_order() == 0);

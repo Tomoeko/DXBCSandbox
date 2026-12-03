@@ -2696,6 +2696,40 @@ static bool is_written_by_previous(const USILInstruction *previous,
     return (write_bits & read_mask) != 0;
 }
 
+/* Normalizing the first cross operand and copying it to an output creates
+ * another scheduling boundary. Keep the precise four-instruction prefix;
+ * unrelated definitions or intervening work do not establish this inverse. */
+static bool compiler_cross_normalization_copy_matches(
+    const USILProgram *program, int index, int normal_register) {
+    static const int xyz[3] = {0, 1, 2};
+    if (program->program_type != DXBC_PROGRAM_TYPE_VERTEX ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || index < 4) {
+        return false;
+    }
+    const USILInstruction *prefix = program->instructions + index - 4;
+    const int output = prefix[3].operands[0].register_index;
+    return output >= 0 && compiler_instruction_shape(&prefix[0], USIL_OP_DP3, 3) &&
+           compiler_destination(&prefix[0].operands[0], OPERAND_TYPE_TEMP, normal_register, 128) &&
+           compiler_vector_source(
+               &prefix[0].operands[1], OPERAND_TYPE_TEMP, normal_register, xyz) &&
+           compiler_vector_source(
+               &prefix[0].operands[2], OPERAND_TYPE_TEMP, normal_register, xyz) &&
+           compiler_instruction_shape(&prefix[1], USIL_OP_RSQ, 2) &&
+           compiler_destination(&prefix[1].operands[0], OPERAND_TYPE_TEMP, normal_register, 128) &&
+           compiler_scalar_source(&prefix[1].operands[1], OPERAND_TYPE_TEMP, normal_register, 3) &&
+           compiler_instruction_shape(&prefix[2], USIL_OP_MUL, 3) &&
+           compiler_destination(
+               &prefix[2].operands[0], OPERAND_TYPE_TEMP, normal_register, HLSL_XYZ_MASK) &&
+           compiler_scalar_source(&prefix[2].operands[1], OPERAND_TYPE_TEMP, normal_register, 3) &&
+           compiler_vector_source(
+               &prefix[2].operands[2], OPERAND_TYPE_TEMP, normal_register, xyz) &&
+           compiler_instruction_shape(&prefix[3], USIL_OP_MOV, 2) &&
+           compiler_destination(
+               &prefix[3].operands[0], OPERAND_TYPE_OUTPUT, output, HLSL_XYZ_MASK) &&
+           compiler_vector_source(&prefix[3].operands[1], OPERAND_TYPE_TEMP, normal_register, xyz);
+}
+
 /* Exact two-instruction cross-product lowering for the operand-order corner
  * where the immediately scheduled definition is the second MUL source.
  * D3DCompiler performs commutative canonicalization after scheduling that
@@ -2706,8 +2740,10 @@ static bool compiler_cross_product_mul_reverses_source(
     static const int yzx[3] = {1, 2, 0};
     static const int zxy[3] = {2, 0, 1};
     static const int identity[3] = {0, 1, 2};
-    if (!program || index < 1 || index + 1 >= program->instruction_count)
+    if (!program || !program->instructions || index < 1 || program->instruction_count < 2 ||
+        index > program->instruction_count - 2) {
         return false;
+    }
     const USILInstruction *previous = &program->instructions[index - 1];
     const USILInstruction *mul = &program->instructions[index];
     const USILInstruction *mad = &program->instructions[index + 1];
@@ -2737,6 +2773,9 @@ static bool compiler_cross_product_mul_reverses_source(
                                         OPERAND_TYPE_TEMP, scratch_reg,
                                         identity)) {
         return false;
+    }
+    if (compiler_cross_normalization_copy_matches(program, index, left_reg)) {
+        return true;
     }
     unsigned int dependent_reads = 0u;
     unsigned int dependent_writes = 0u;
