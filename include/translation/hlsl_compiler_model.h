@@ -81,6 +81,8 @@ typedef struct HLSLCompilerModelProgram {
     int replacement_count;
     int conflict_count;
     unsigned char *dot_sum_triplets;
+    /* Zero means absent; otherwise stores the matching start index plus one. */
+    int *lobe_starts;
 } HLSLCompilerModelProgram;
 
 #endif

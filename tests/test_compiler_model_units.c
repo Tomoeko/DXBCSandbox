@@ -1,4 +1,6 @@
 #include "translation/hlsl_emitter_internal.h"
+#include "fixtures/compiler_lobe_fixture.h"
+#include "dxbc/dxbc_document.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -3560,7 +3562,223 @@ static int verify_literal_vector_output_inverse(void) {
     return 0;
 }
 
+static int verify_lobe_response_inverse(void) {
+    DXBCContainer container;
+    USILProgram program;
+    DXBCDocument document;
+    DXBCStageContract contract;
+    DXBCDocumentDiagnostic document_diagnostic;
+    DXBCStageContractDiagnostic contract_diagnostic;
+    dxbc_document_init(&document);
+    dxbc_stage_contract_init(&contract);
+    CHECK(dxbc_document_parse(
+        &document, COMPILER_LOBE_FIXTURE, sizeof(COMPILER_LOBE_FIXTURE), &document_diagnostic));
+    CHECK(dxbc_document_decode_semantic(&document, &container));
+    CHECK(dxbc_stage_contract_decode(&document, &container, &contract, &contract_diagnostic));
+    CHECK(usil_translate_with_stage_contract(&program, &container, &contract));
+    CHECK(hlsl_compiler_lobe_response_matches(&program, 0));
+    CHECK(!hlsl_compiler_lobe_response_matches(NULL, 0));
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, -1));
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, INT_MAX));
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 1));
+    for (int index = 0; index < 84; ++index) {
+        const USILInstruction saved = program.instructions[index];
+        program.instructions[index].opcode = USIL_OP_NOP;
+        CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+        program.instructions[index] = saved;
+        program.instructions[index].saturate = !saved.saturate;
+        CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+        program.instructions[index] = saved;
+        program.instructions[index].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+        program.instructions[index] = saved;
+        program.instructions[index].operand_count--;
+        CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+        program.instructions[index] = saved;
+        program.instructions[index].operands[0].destination_mask ^= MASK_X;
+        CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+        program.instructions[index] = saved;
+        for (int operand = 0; operand < saved.operand_count; ++operand) {
+            DXBCOperand *value = &program.instructions[index].operands[operand];
+            value->min_precision = 1;
+            CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            *value = saved.operands[operand];
+            value->has_neg = !value->has_neg;
+            CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            *value = saved.operands[operand];
+            value->has_abs = true;
+            CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            *value = saved.operands[operand];
+            uint32_t extension = 0;
+            value->extended_token_count = 1;
+            value->extended_tokens = &extension;
+            CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            *value = saved.operands[operand];
+            if (value->type == OPERAND_TYPE_IMMEDIATE32) {
+                value->immediate_words[0] ^= 1u;
+                value->imm_values[0] ^= 1u;
+                CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            } else {
+                value->index_values[0] ^= 1u;
+                CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+            }
+            *value = saved.operands[operand];
+        }
+    }
+    const USILProgram saved_program = program;
+    program.instruction_count = INT_MAX;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.instruction_count = 83;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.shader_model_major = 3;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.shader_model_minor = 1;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    program.cbuffer_count = 0;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program = saved_program;
+    const int old_size = program.cbuffers[0].size;
+    program.cbuffers[0].size = 5;
+    CHECK(!hlsl_compiler_lobe_response_matches(&program, 0));
+    program.cbuffers[0].size = old_size;
+    for (int live = 0; live < 7; ++live) {
+        static const int registers[7] = {0, 2, 3, 4, 0, 1, 3};
+        static const int lanes[7] = {3, 0, 3, 0, 0, 3, 1};
+        const USILInstruction saved = program.instructions[84];
+        init_instruction(&program.instructions[84], USIL_OP_MOV, 2);
+        init_register_operand(&program.instructions[84].operands[0], OPERAND_TYPE_OUTPUT, 0);
+        program.instructions[84].operands[0].destination_mask = MASK_X;
+        init_register_operand(
+            &program.instructions[84].operands[1], OPERAND_TYPE_TEMP, registers[live]);
+        set_replicate(&program.instructions[84].operands[1], lanes[live]);
+        CHECK(hlsl_compiler_lobe_response_matches(&program, 0) == (live >= 4));
+        program.instructions[84] = saved;
+    }
+    for (int raw = 0; raw < 2; ++raw) {
+        for (int conflict = 0; conflict < 8; ++conflict) {
+            HLSLEmitterContext context = {0};
+            const size_t count = (size_t)program.instruction_count;
+            bool *skipped = calloc(count, sizeof(*skipped));
+            int *semantic_claims = malloc(count * sizeof(*semantic_claims));
+            LoopOptimizationInfo *loops = calloc(count, sizeof(*loops));
+            CHECK(skipped && semantic_claims && loops);
+            HLSLTempLaneFlags zero[5] = {{false}};
+            HLSLTempLaneFlags typed[5] = {{false}};
+            if (conflict == 4) {
+                typed[0][0] = true;
+            }
+            for (size_t item = 0; item < count; ++item) {
+                semantic_claims[item] = -1;
+            }
+            if (conflict == 1 || conflict == 2) {
+                semantic_claims[conflict == 1 ? 34 : 5] = 0;
+            }
+            context.program = &program;
+            context.skip_instruction = skipped;
+            context.loop_info = conflict == 5 ? NULL : loops;
+            context.cbuffer_layouts_built = true;
+            context.semantic_program.claim_owner = semantic_claims;
+            context.temp_state_count = 5;
+            context.has_int_temp = zero;
+            context.has_ftoi_temp = typed;
+            context.has_deferred_float = zero;
+            context.has_write_redirect = zero;
+            context.use_uint_temps = raw != 0;
+            context.emit_mode = conflict == 6 ? HLSL_EMIT_MODE_READABLE
+                                              : (conflict == 7 ? HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE
+                                                               : HLSL_EMIT_MODE_RECOMPILE);
+            context.sampler_names[0] = "controlled_sampler";
+            context.readable_screen_pos_helper = conflict == 3 ? "dxbc_lobe_energy" : NULL;
+            CHECK(analyze_d3dcompiler_model(&context));
+            if (context.compiler_model.lobe_starts[21] != (conflict == 0 ? 1 : 0)) {
+                fprintf(stderr,
+                    "lobe registration raw=%d conflict=%d plan=%d match=%d\n",
+                    raw,
+                    conflict,
+                    context.compiler_model.lobe_starts[21],
+                    hlsl_compiler_lobe_response_matches(&program, 0));
+            }
+            CHECK(context.compiler_model.lobe_starts[21] == (conflict == 0 ? 1 : 0));
+            for (int item = 0; item < 84; ++item) {
+                const bool common = (item >= 5 && item <= 9) || (item >= 14 && item <= 20);
+                CHECK(skipped[item] == (conflict == 0 && !common && item != 21));
+                CHECK((context.compiler_model.claim_owner[item] >= 0) == (conflict == 0));
+            }
+            free_d3dcompiler_model(&context);
+            CHECK(!context.compiler_model.lobe_starts);
+            free(skipped);
+            free(semantic_claims);
+            free(loops);
+        }
+    }
+    /* Rebase both coefficient families and permute every temporary. The
+     * pattern must depend on roles and reaching values, not physical IDs. */
+    USILProgram renamed = program;
+    const size_t renamed_count = (size_t)program.instruction_count + 1;
+    USILInstruction *renamed_instructions = calloc(renamed_count, sizeof(*renamed_instructions));
+    CHECK(renamed_instructions);
+    memcpy(renamed_instructions + 1,
+        program.instructions,
+        (size_t)program.instruction_count * sizeof(*renamed_instructions));
+    init_instruction(&renamed_instructions[0], USIL_OP_NOP, 0);
+    static const int permutation[5] = {7, 9, 11, 6, 8};
+    for (size_t index = 1; index < renamed_count; ++index) {
+        USILInstruction *instruction = &renamed_instructions[index];
+        for (int item = 0; item < instruction->operand_count; ++item) {
+            DXBCOperand *operand = &instruction->operands[item];
+            if (operand->type == OPERAND_TYPE_TEMP) {
+                CHECK(operand->register_index >= 0 && operand->register_index < 5);
+                operand->register_index = permutation[operand->register_index];
+                operand->index_values[0] = (uint32_t)operand->register_index;
+            } else if (operand->type == OPERAND_TYPE_CONSTANT_BUFFER) {
+                operand->register_index = 5;
+                operand->index_values[0] = 5;
+                operand->rel_offset0 += operand->rel_offset0 < 3 ? 17 : 37;
+                operand->index_values[1] = (uint32_t)operand->rel_offset0;
+            }
+        }
+    }
+    USILConstantBuffer rebased_buffer = program.cbuffers[0];
+    rebased_buffer.reg_idx = 5;
+    rebased_buffer.size = 64;
+    renamed.cbuffers = &rebased_buffer;
+    renamed.cbuffer_count = 1;
+    renamed.cbuffer_alloc = 1;
+    renamed.instructions = renamed_instructions;
+    renamed.instruction_count = (int)renamed_count;
+    renamed.instruction_alloc = (int)renamed_count;
+    renamed.temp_count = 13;
+    CHECK(hlsl_compiler_lobe_response_matches(&renamed, 1));
+    rebased_buffer.size = 42;
+    CHECK(!hlsl_compiler_lobe_response_matches(&renamed, 1));
+    free(renamed_instructions);
+    /* The controlled HLSL was independently compiled, rather than assembled
+     * from the recognizer's descriptor table. Exercise full emission as well. */
+    StringBuilder emitted;
+    sb_init(&emitted);
+    CHECK(hlsl_emit(&program, &emitted, NULL, NULL, NULL));
+    CHECK(strstr(emitted.buf, "dxbc_lobe_energy") != NULL);
+    CHECK(strstr(emitted.buf, "pow(dxbc_lobe_angle, dxbc_lobe_exponent)") != NULL);
+    sb_free(&emitted);
+    usil_free(&program);
+    dxbc_free(&container);
+    dxbc_stage_contract_free(&contract);
+    dxbc_document_free(&document);
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_lobe_response_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_dot_sum_triplet_inverse() == 0);
     CHECK(verify_derivative_product_order() == 0);

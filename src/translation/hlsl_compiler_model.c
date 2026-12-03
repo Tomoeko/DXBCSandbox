@@ -3,6 +3,7 @@
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/usil_validation.h"
 #include "hlsl_matrix_lift.h"
+#include "hlsl_compiler_lobe_graph.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2932,6 +2933,236 @@ static void register_dot_sum_triplet_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
+static bool compiler_lobe_source_matches(const DXBCOperand *operand,
+    const CompilerLobeSource *expected,
+    const int registers[5],
+    int buffer,
+    int coefficient_row,
+    int offset_row) {
+    if (!operand || operand->has_neg != expected->negate) {
+        return false;
+    }
+    /* Parsed negation has one extended-operand modifier token. Admit only
+     * that exact encoding; extra precision, chained extensions, and opaque
+     * modifier bits cannot be discarded by the inverse. */
+    if ((operand->extended_token_count || operand->extended_tokens) &&
+        (!expected->negate || operand->extended_token_count != 1 || !operand->extended_tokens ||
+            operand->extended_tokens[0] != 0x41u)) {
+        return false;
+    }
+    DXBCOperand positive = *operand;
+    positive.has_neg = false;
+    if (!compiler_plain_operand(&positive)) {
+        return false;
+    }
+    if (expected->kind == COMPILER_LOBE_LITERAL) {
+        if (expected->word_count == 4) {
+            return compiler_screen_literal4(&positive, expected->words);
+        }
+        return positive.type == OPERAND_TYPE_IMMEDIATE32 && expected->word_count == 1 &&
+               positive.imm_value_count == 1 && positive.immediate_word_count == 1 &&
+               positive.imm_values[0] == expected->words[0] &&
+               positive.immediate_words[0] == expected->words[0];
+    }
+    const bool scalar = expected->components[0] == expected->components[1] &&
+                        expected->components[0] == expected->components[2] &&
+                        expected->components[0] == expected->components[3];
+    if (expected->kind == COMPILER_LOBE_TEMP) {
+        const int reg = registers[expected->role];
+        if (positive.register_index_dim != 1 || !positive.index_has_immediate[0] ||
+            positive.index_value_exceeds_int[0] || positive.index_representations[0] != 0 ||
+            positive.index_values[0] != (uint32_t)reg) {
+            return false;
+        }
+        return scalar ? compiler_scalar_source(
+                            &positive, OPERAND_TYPE_TEMP, reg, expected->components[0])
+                      : compiler_vector4_source(
+                            &positive, OPERAND_TYPE_TEMP, reg, expected->components);
+    }
+    const int row = (expected->kind == COMPILER_LOBE_COEFFICIENT ? coefficient_row : offset_row) +
+                    expected->role;
+    if (positive.register_index != buffer || positive.rel_offset0 != row ||
+        positive.register_index_dim != 2 || !positive.index_has_immediate[0] ||
+        !positive.index_has_immediate[1] || positive.index_value_exceeds_int[0] ||
+        positive.index_value_exceeds_int[1] || positive.index_representations[0] != 0 ||
+        positive.index_representations[1] != 0 || positive.index_values[0] != (uint32_t)buffer ||
+        positive.index_values[1] != (uint32_t)row) {
+        return false;
+    }
+    return scalar ? compiler_static_screen_scalar(&positive) &&
+                        positive.swizzle[0] == expected->components[0]
+                  : compiler_static_cbuffer_row4(&positive, buffer, row, expected->components);
+}
+
+/* Complete normal form of three channels, each evaluated with the common
+ * direction and with zero direction. The twelve common setup operations stay
+ * physical; only their consumers and overwritten scratch values are replaced.
+ * Coefficient rows, register identities, and all literal bits come from the
+ * decoded graph, without uniform-name or shader-identity heuristics. */
+static bool compiler_lobe_response_matches(
+    const USILProgram *program, int start, int out_registers[5]) {
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || start < 0 || program->instruction_count < 84 ||
+        program->instruction_count > program->instruction_alloc ||
+        start > program->instruction_count - 84) {
+        return false;
+    }
+    const USILInstruction *instructions = program->instructions + start;
+    const int registers[5] = {instructions[0].operands[0].register_index,
+        instructions[2].operands[0].register_index,
+        instructions[14].operands[0].register_index,
+        instructions[17].operands[0].register_index,
+        instructions[36].operands[0].register_index};
+    for (int item = 0; item < 5; ++item) {
+        if (registers[item] < 0 || registers[item] >= program->temp_count) {
+            return false;
+        }
+        for (int previous = 0; previous < item; ++previous) {
+            if (registers[item] == registers[previous]) {
+                return false;
+            }
+        }
+    }
+    const int buffer = instructions[0].operands[1].register_index;
+    const int coefficient_row = instructions[0].operands[1].rel_offset0;
+    const int offset_row = instructions[14].operands[1].rel_offset0;
+    if (buffer < 0 || coefficient_row < 0 || coefficient_row > INT_MAX - 2 || offset_row < 0 ||
+        offset_row > INT_MAX - 2) {
+        return false;
+    }
+    if (!program->cbuffers || program->cbuffer_count < 1 ||
+        program->cbuffer_count > program->cbuffer_alloc) {
+        return false;
+    }
+    const USILConstantBuffer *declaration = NULL;
+    for (int item = 0; item < program->cbuffer_count; ++item) {
+        if (program->cbuffers[item].reg_idx == buffer) {
+            if (declaration) {
+                return false;
+            }
+            declaration = &program->cbuffers[item];
+        }
+    }
+    if (!declaration || declaration->size <= coefficient_row + 2 ||
+        declaration->size <= offset_row + 2) {
+        return false;
+    }
+    for (int item = 0; item < 84; ++item) {
+        const CompilerLobeInstruction *expected = &COMPILER_LOBE_GRAPH[item];
+        USILInstruction plain = instructions[item];
+        plain.saturate = false;
+        const DXBCOperand *destination = &plain.operands[0];
+        const int reg = registers[expected->destination];
+        if (instructions[item].saturate != expected->saturate ||
+            !compiler_instruction_shape(&plain, expected->opcode, expected->source_count + 1) ||
+            !compiler_destination(destination, OPERAND_TYPE_TEMP, reg, expected->mask) ||
+            destination->register_index_dim != 1 || !destination->index_has_immediate[0] ||
+            destination->index_value_exceeds_int[0] || destination->index_representations[0] != 0 ||
+            destination->index_values[0] != (uint32_t)reg || destination->extended_token_count ||
+            destination->extended_tokens) {
+            return false;
+        }
+        for (int operand = 0; operand < expected->source_count; ++operand) {
+            if (!compiler_lobe_source_matches(&plain.operands[operand + 1],
+                    &expected->sources[operand],
+                    registers,
+                    buffer,
+                    coefficient_row,
+                    offset_row)) {
+                return false;
+            }
+        }
+    }
+    if (!compiler_temp_value_is_dead_in_linear_tail(
+            program, start + 84, registers[COMPILER_LOBE_WORK], 0x08u) ||
+        !compiler_temp_value_is_dead_in_linear_tail(
+            program, start + 84, registers[COMPILER_LOBE_STRENGTH], 0x0fu) ||
+        !compiler_temp_value_is_dead_in_linear_tail(
+            program, start + 84, registers[COMPILER_LOBE_RESPONSES], 0x08u) ||
+        !compiler_temp_value_is_dead_in_linear_tail(
+            program, start + 84, registers[COMPILER_LOBE_SCRATCH], 0x0fu)) {
+        return false;
+    }
+    if (out_registers) {
+        memcpy(out_registers, registers, sizeof(registers));
+    }
+    return true;
+}
+
+bool hlsl_compiler_lobe_response_matches(const USILProgram *program, int instruction) {
+    return compiler_lobe_response_matches(program, instruction, NULL);
+}
+
+static void register_lobe_response_replacements(HLSLEmitterContext *ctx) {
+    static const char *names[] = {"dxbc_lobe_energy",
+        "dxbc_lobe_half",
+        "dxbc_lobe_length",
+        "dxbc_lobe_angle",
+        "dxbc_lobe_exponent",
+        "dxbc_lobe_base"};
+    if (ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE || !ctx->skip_instruction || !ctx->loop_info ||
+        !ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
+        !ctx->has_write_redirect) {
+        return;
+    }
+    for (int start = 0; start < ctx->program->instruction_count; ++start) {
+        if (!compiler_lobe_response_matches(ctx->program, start, NULL)) {
+            continue;
+        }
+        bool names_available = ctx->temp_state_count >= ctx->program->temp_count;
+        for (int reg = 0; names_available && reg < ctx->program->temp_count; ++reg) {
+            if (ctx->has_decomposition && ctx->has_decomposition[reg] && !ctx->decompositions) {
+                names_available = false;
+            }
+            for (int lane = 0; lane < 4; ++lane) {
+                if ((ctx->has_ftoi_temp[reg][lane] && !ctx->ftoi_temps) ||
+                    (ctx->has_int_temp[reg][lane] && !ctx->int_temps) ||
+                    (ctx->has_write_redirect[reg][lane] && !ctx->write_redirects) ||
+                    (ctx->has_deferred_float[reg][lane] && !ctx->deferred_floats)) {
+                    names_available = false;
+                }
+            }
+        }
+        for (size_t item = 0; names_available && item < sizeof(names) / sizeof(names[0]); ++item) {
+            if (hlsl_local_identifier_conflicts(ctx, names[item])) {
+                names_available = false;
+            }
+        }
+        if (!names_available) {
+            continue;
+        }
+        static const int result_instructions[6] = {34, 35, 58, 59, 82, 83};
+        bool storage_valid = true;
+        for (int item = 0; item < 6; ++item) {
+            const DXBCOperand *output =
+                &ctx->program->instructions[start + result_instructions[item]].operands[0];
+            const HLSLBackingStorage storage =
+                hlsl_operand_backing_storage(ctx, output, output->destination_mask, true);
+            if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
+                storage_valid = false;
+            }
+        }
+        int claimed[84];
+        for (int item = 0; item < 84; ++item) {
+            claimed[item] = start + item;
+        }
+        const int trigger = start + 21;
+        if (!storage_valid || !replacement_instructions_available(ctx, claimed, 84) ||
+            !claim_replacement(ctx, trigger, claimed, 84, false)) {
+            continue;
+        }
+        for (int item = 0; item < 84; ++item) {
+            const bool common = (item >= 5 && item <= 9) || (item >= 14 && item <= 20);
+            if (!common && item != 21) {
+                ctx->skip_instruction[start + item] = true;
+            }
+        }
+        ctx->compiler_model.lobe_starts[trigger] = start + 1;
+        start += 83;
+    }
+}
+
 static void register_screen_projection_replacements(HLSLEmitterContext *ctx) {
     const int count = ctx->program->instruction_count;
     for (int start = 0; start < count; ++start) {
@@ -3050,6 +3281,7 @@ static void register_interleaved_projection_pack_replacements(
 
 static void register_instruction_replacements(HLSLEmitterContext *ctx) {
     int count = ctx->program->instruction_count;
+    register_lobe_response_replacements(ctx);
     register_dot_sum_triplet_replacements(ctx);
     register_split_matrix_transform_replacements(ctx);
     register_tangent_frame_replacements(ctx);
@@ -3821,6 +4053,7 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         (HLSLCompilerSplitMatrixTransform *)calloc(
             (size_t)count, sizeof(HLSLCompilerSplitMatrixTransform));
     ctx->compiler_model.dot_sum_triplets = calloc((size_t)count, sizeof(unsigned char));
+    ctx->compiler_model.lobe_starts = calloc((size_t)count, sizeof(int));
     ctx->compiler_model.claim_owner =
         (int *)malloc((size_t)count * sizeof(int));
     if (!ctx->compiler_model.swap_binary_operands || !ctx->compiler_model.preserve_vector_output ||
@@ -3828,7 +4061,7 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         !ctx->compiler_model.screen_projections ||
         !ctx->compiler_model.interleaved_projection_packs ||
         !ctx->compiler_model.split_matrix_transforms || !ctx->compiler_model.dot_sum_triplets ||
-        !ctx->compiler_model.claim_owner) {
+        !ctx->compiler_model.lobe_starts || !ctx->compiler_model.claim_owner) {
         free_d3dcompiler_model(ctx);
         return false;
     }
@@ -4118,6 +4351,100 @@ bool emit_compiler_tangent_frame_lowering(HLSLEmitterContext *ctx,
                    "xyz"[component], instruction_index,
                    "xyz"[component], instruction_index,
                    "xyz"[component]);
+    }
+    return true;
+}
+
+bool emit_compiler_lobe_response(HLSLEmitterContext *ctx, int instruction) {
+    if (!ctx || !ctx->program || instruction < 0 ||
+        instruction >= ctx->program->instruction_count || !ctx->compiler_model.lobe_starts ||
+        !ctx->compiler_model.lobe_starts[instruction]) {
+        return false;
+    }
+    const int start = ctx->compiler_model.lobe_starts[instruction] - 1;
+    if (!compiler_lobe_response_matches(ctx->program, start, NULL)) {
+        ctx->sb->failed = true;
+        return true;
+    }
+    const USILInstruction *source = ctx->program->instructions + start;
+    static const int coefficient_instructions[3] = {0, 36, 60};
+    static const int result_instructions[6] = {34, 35, 58, 59, 82, 83};
+    DXBCOperand normal_operand = source[10].operands[2];
+    char normal[512];
+    format_operand_hlsl(
+        ctx, &normal_operand, false, false, HLSL_XYZ_MASK, false, normal, sizeof(normal));
+    for (int channel = 0; channel < 3; ++channel) {
+        DXBCOperand coefficient_operand = source[coefficient_instructions[channel]].operands[1];
+        coefficient_operand.swizzle_mode = 1;
+        for (int lane = 0; lane < 4; ++lane) {
+            coefficient_operand.swizzle[lane] = lane == 3 ? 0 : lane;
+        }
+        DXBCOperand strength_operand = source[14 + channel].operands[0];
+        strength_operand.swizzle_mode = 2;
+        for (int lane = 0; lane < 4; ++lane) {
+            strength_operand.swizzle[lane] = channel;
+        }
+        char coefficient[512];
+        char strength[512];
+        format_operand_hlsl(ctx,
+            &coefficient_operand,
+            false,
+            false,
+            HLSL_XYZ_MASK,
+            false,
+            coefficient,
+            sizeof(coefficient));
+        format_operand_hlsl(
+            ctx, &strength_operand, false, false, 16, false, strength, sizeof(strength));
+        for (int neutral = 0; neutral < 2; ++neutral) {
+            const DXBCOperand *destination =
+                &source[result_instructions[2 * channel + neutral]].operands[0];
+            char result[256];
+            format_native_dest_operand_hlsl(
+                ctx, destination, destination->destination_mask, false, result, sizeof(result));
+            const HLSLBackingStorage storage =
+                hlsl_operand_backing_storage(ctx, destination, destination->destination_mask, true);
+            if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+                ctx->sb->failed = true;
+            }
+            if (ctx->sb->failed) {
+                return true;
+            }
+            const char *cast = storage == HLSL_BACKING_STORAGE_UINT
+                                   ? "asuint("
+                                   : (storage == HLSL_BACKING_STORAGE_SINT ? "asint(" : "");
+            const char *direction = neutral ? "float3(0.0f, 0.0f, 0.0f)" : normal;
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_append(ctx->sb, "{\n");
+            ctx->indent += 4;
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb, "float dxbc_lobe_energy = max(0.0f, %s);\n", strength);
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb, "float3 dxbc_lobe_half = 0.5f * %s;\n", coefficient);
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_append(ctx->sb, "float dxbc_lobe_length = length(dxbc_lobe_half);\n");
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb,
+                "float dxbc_lobe_angle = saturate(dot(normalize(dxbc_lobe_half), %s) * 0.5f + 0.5f);\n",
+                direction);
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_append(ctx->sb,
+                "float dxbc_lobe_exponent = 1.0f + 2.0f * dxbc_lobe_length / dxbc_lobe_energy;\n");
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_append(ctx->sb,
+                "float dxbc_lobe_base = (1.0f - dxbc_lobe_length / dxbc_lobe_energy) / "
+                "(1.0f + dxbc_lobe_length / dxbc_lobe_energy);\n");
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb,
+                "%s = %sdxbc_lobe_energy * (dxbc_lobe_base + (1.0f - dxbc_lobe_base) * "
+                "(dxbc_lobe_exponent + 1.0f) * pow(dxbc_lobe_angle, dxbc_lobe_exponent))%s;\n",
+                result,
+                cast,
+                cast[0] ? ")" : "");
+            ctx->indent -= 4;
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_append(ctx->sb, "}\n");
+        }
     }
     return true;
 }
@@ -4579,6 +4906,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     free(ctx->compiler_model.screen_projections);
     free(ctx->compiler_model.interleaved_projection_packs);
     free(ctx->compiler_model.split_matrix_transforms);
+    free(ctx->compiler_model.lobe_starts);
     free(ctx->compiler_model.dot_sum_triplets);
     free(ctx->compiler_model.claim_owner);
     ctx->compiler_model.swap_binary_operands = NULL;
@@ -4588,6 +4916,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.screen_projections = NULL;
     ctx->compiler_model.interleaved_projection_packs = NULL;
     ctx->compiler_model.split_matrix_transforms = NULL;
+    ctx->compiler_model.lobe_starts = NULL;
     ctx->compiler_model.dot_sum_triplets = NULL;
     ctx->compiler_model.claim_owner = NULL;
     ctx->compiler_model.replacement_count = 0;
