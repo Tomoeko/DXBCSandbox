@@ -2813,6 +2813,76 @@ bool hlsl_compiler_product_reverses_source(const USILProgram *program, int index
            compiler_vector_cubic_reverses_source(program, index);
 }
 
+static bool compiler_ones_vector(const DXBCOperand *operand) {
+    if (!compiler_plain_operand(operand) || operand->type != OPERAND_TYPE_IMMEDIATE32 ||
+        operand->imm_value_count != 4 || operand->immediate_word_count != 4) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (operand->imm_values[lane] != 0x3f800000u ||
+            operand->immediate_words[lane] != 0x3f800000u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A shared full-width product establishes FXC's value identity before a
+ * separate MAD and reciprocal consume it. Reversing the first MUL's source
+ * spelling also reverses the later MAD's serialized sources, even though its
+ * own spelling is unchanged. Preserve the decoded order for this exact graph;
+ * the complete recompiled container remains the acceptance boundary. */
+bool hlsl_compiler_shared_cbuffer_product_preserves_source(const USILProgram *program, int index) {
+    static const int identity[4] = {0, 1, 2, 3};
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        program->shader_model_major != 5 || program->shader_model_minor != 0 || index < 0 ||
+        program->instruction_count < 3 || index > program->instruction_count - 3) {
+        return false;
+    }
+    const USILInstruction *instruction = program->instructions + index;
+    if (!compiler_instruction_shape(&instruction[0], USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(&instruction[1], USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(&instruction[2], USIL_OP_DIV, 3)) {
+        return false;
+    }
+    const int product = instruction[0].operands[0].register_index;
+    const int value = instruction[0].operands[1].register_index;
+    const int buffer = instruction[0].operands[2].register_index;
+    const int row = instruction[0].operands[2].rel_offset0;
+    if (product < 0 || value < 0 || product == value || buffer < 0 || row < 0 ||
+        !compiler_destination(
+            &instruction[0].operands[0], OPERAND_TYPE_TEMP, product, HLSL_XYZW_MASK) ||
+        !compiler_vector4_source(&instruction[0].operands[1], OPERAND_TYPE_TEMP, value, identity) ||
+        !compiler_destination(
+            &instruction[1].operands[0], OPERAND_TYPE_TEMP, value, HLSL_XYZW_MASK) ||
+        !compiler_vector4_source(&instruction[1].operands[1], OPERAND_TYPE_TEMP, value, identity) ||
+        !compiler_ones_vector(&instruction[1].operands[3]) ||
+        !compiler_destination(
+            &instruction[2].operands[0], OPERAND_TYPE_TEMP, value, HLSL_XYZW_MASK) ||
+        !compiler_ones_vector(&instruction[2].operands[1]) ||
+        !compiler_vector4_source(&instruction[2].operands[2], OPERAND_TYPE_TEMP, value, identity)) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        for (int operand = 0; operand < instruction[item].operand_count; ++operand) {
+            const DXBCOperand *source = &instruction[item].operands[operand];
+            if (source->extended_token_count || source->extended_tokens) {
+                return false;
+            }
+        }
+    }
+    for (int item = 0; item < 2; ++item) {
+        const DXBCOperand *source = &instruction[item].operands[2];
+        if (!compiler_static_cbuffer_row4(source, buffer, row, identity) ||
+            source->index_values[0] != (uint32_t)buffer ||
+            source->index_values[1] != (uint32_t)row || source->index_representations[0] != 0 ||
+            source->index_representations[1] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool is_saturated_cubic_mul(const USILProgram *program, int index) {
     const USILInstruction *inst = &program->instructions[index];
     if (!inst->saturate || index < 1 || inst->operand_count < 3 ||
@@ -3027,6 +3097,9 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
                 inst->operand_count >= 2 &&
                 inst->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER;
             swap = alpha_order ? !operand1_is_cb : operand1_is_cb;
+        }
+        if (hlsl_compiler_shared_cbuffer_product_preserves_source(ctx->program, index)) {
+            swap = false;
         }
         ctx->compiler_model.swap_binary_operands[index] = swap ? 1 : 0;
         ctx->compiler_model.preserve_vector_output[index] =

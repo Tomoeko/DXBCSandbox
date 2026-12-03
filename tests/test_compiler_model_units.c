@@ -1514,8 +1514,101 @@ static int verify_vector_cubic_order(void) {
     return 0;
 }
 
+static int verify_shared_cbuffer_product_order(void) {
+    for (int mutation = 0; mutation < 18; ++mutation) {
+        USILInstruction instructions[4] = {0};
+        init_instruction(&instructions[0], USIL_OP_MUL, 3);
+        init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 1);
+        instructions[0].operands[0].destination_mask = MASK_XYZW;
+        init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 0);
+        init_cbuffer_operand(&instructions[0].operands[2], 2, 6);
+        init_instruction(&instructions[1], USIL_OP_MAD, 4);
+        init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 0);
+        instructions[1].operands[0].destination_mask = MASK_XYZW;
+        instructions[1].operands[1] = instructions[0].operands[1];
+        instructions[1].operands[2] = instructions[0].operands[2];
+        init_half_vector(&instructions[1].operands[3], true);
+        for (int lane = 0; lane < 4; ++lane) {
+            instructions[1].operands[3].imm_values[lane] = 0x3f800000u;
+            instructions[1].operands[3].immediate_words[lane] = 0x3f800000u;
+        }
+        init_instruction(&instructions[2], USIL_OP_DIV, 3);
+        instructions[2].operands[0] = instructions[1].operands[0];
+        instructions[2].operands[1] = instructions[1].operands[3];
+        instructions[2].operands[2] = instructions[1].operands[1];
+        init_instruction(&instructions[3], USIL_OP_RET, 0);
+        USILProgram program;
+        init_program(&program, instructions, 4, 2);
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 5;
+        if (mutation == 1) {
+            instructions[0].saturate = true;
+        }
+        if (mutation == 2) {
+            instructions[1].precise_mask = MASK_X;
+        }
+        if (mutation == 3) {
+            instructions[0].operands[1].has_abs = true;
+        }
+        if (mutation == 4) {
+            instructions[1].operands[2].rel_offset0++;
+            instructions[1].operands[2].index_values[1]++;
+        }
+        if (mutation == 5) {
+            instructions[1].operands[3].immediate_words[2] ^= 1u;
+        }
+        if (mutation == 6) {
+            instructions[2].operands[1].imm_values[0] ^= 1u;
+        }
+        if (mutation == 7) {
+            instructions[0].operands[0].destination_mask = MASK_XY;
+        }
+        if (mutation == 8) {
+            instructions[1].operands[1].swizzle[0] = 1;
+        }
+        if (mutation == 9) {
+            instructions[0].operands[0].register_index = 0;
+            instructions[0].operands[0].index_values[0] = 0;
+        }
+        if (mutation == 10) {
+            instructions[2].operands[2].register_index = 1;
+            instructions[2].operands[2].index_values[0] = 1;
+        }
+        if (mutation == 11) {
+            instructions[1].opcode = USIL_OP_ADD;
+            instructions[1].operand_count = 3;
+        }
+        if (mutation == 12) {
+            instructions[0].operands[2].index_values[1]++;
+        }
+        if (mutation == 13) {
+            instructions[0].operands[2].min_precision = 1;
+        }
+        if (mutation == 14) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 15) {
+            program.shader_model_major = 4;
+        }
+        if (mutation == 16) {
+            program.instruction_count = 2;
+        }
+        if (mutation == 17) {
+            instructions[2].operands[2].has_neg = true;
+        }
+        CHECK(
+            hlsl_compiler_shared_cbuffer_product_preserves_source(&program, 0) == (mutation == 0));
+        if (mutation == 0) {
+            CHECK(model_swaps_binary(&program, 0, false) == 0);
+            CHECK(model_swaps_binary(&program, 1, false) == 0);
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     CHECK(verify_derivative_product_order() == 0);
+    CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);
     CHECK(verify_float_truthiness_comparison() == 0);
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
