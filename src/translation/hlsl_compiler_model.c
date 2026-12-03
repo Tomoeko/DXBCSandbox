@@ -5160,12 +5160,12 @@ bool emit_compiler_lobe_response(HLSLEmitterContext *ctx, int instruction) {
         DXBCOperand coefficient_operand = source[coefficient_instructions[channel]].operands[1];
         coefficient_operand.swizzle_mode = 1;
         for (int lane = 0; lane < 4; ++lane) {
-            coefficient_operand.swizzle[lane] = lane == 3 ? 0 : lane;
+            coefficient_operand.swizzle[lane] = (uint8_t)(lane == 3 ? 0 : lane);
         }
         DXBCOperand strength_operand = source[14 + channel].operands[0];
         strength_operand.swizzle_mode = 2;
         for (int lane = 0; lane < 4; ++lane) {
-            strength_operand.swizzle[lane] = channel;
+            strength_operand.swizzle[lane] = (uint8_t)channel;
         }
         char coefficient[512];
         char strength[512];
@@ -5306,8 +5306,8 @@ static void emit_stereo_screen_position(
     DXBCOperand scale_operand = instruction[tail + 2].operands[2];
     DXBCOperand output_operand = instruction[tail + 2].operands[0];
     for (int lane = 0; lane < 4; ++lane) {
-        clip_operand.swizzle[lane] = lane;
-        scale_operand.swizzle[lane] = lane;
+        clip_operand.swizzle[lane] = (uint8_t)lane;
+        scale_operand.swizzle[lane] = (uint8_t)lane;
     }
     /* The removed MOV copies raw index bits. Reuse the ordinary operand
      * formatter so integer and float cbuffer shells retain that distinction. */
@@ -5356,7 +5356,7 @@ static void emit_paired_screen_position(
             : instruction + 2;
     DXBCOperand clip_operand = instruction[0].operands[1];
     for (int lane = 0; lane < 4; ++lane) {
-        clip_operand.swizzle[lane] = lane;
+        clip_operand.swizzle[lane] = (uint8_t)lane;
     }
     char clip[128];
     char projection[256];
@@ -5413,8 +5413,8 @@ static void emit_paired_stereo_screen_position(
     DXBCOperand scale_operand = instruction[scale_instruction].operands[2];
     DXBCOperand eye_operand = instruction[2].operands[1];
     for (int lane = 0; lane < 4; ++lane) {
-        clip_operand.swizzle[lane] = lane;
-        scale_operand.swizzle[lane] = lane;
+        clip_operand.swizzle[lane] = (uint8_t)lane;
+        scale_operand.swizzle[lane] = (uint8_t)lane;
     }
     scale_operand.rel_op1 = &eye_operand;
     char clip[128];
