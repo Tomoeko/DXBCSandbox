@@ -139,6 +139,11 @@ typedef struct {
     SerializedTagMap tags;
     int serialized_keyword_state_mask_count;
     uint16_t* serialized_keyword_state_mask;
+    /* Unity 2022.3.6f1 owns masks per SerializedProgram. Preserve that scope;
+     * never merge them into a pass mask or certify through the 2021 path. */
+    bool has_stage_keyword_state_masks;
+    int stage_keyword_state_mask_count[6];
+    uint16_t *stage_keyword_state_masks[6];
 } SerializedPass;
 
 typedef struct {
@@ -183,7 +188,10 @@ typedef enum {
     SERIALIZED_SHADER_PROFILE_UNITY_2021_3_35F1 = 1,
     /* Exact player-resource schema retained by Unity 2021.3.35f1 players.
      * This is not a generic 2021.3 patch-compatibility rule. */
-    SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES = 2
+    SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES = 2,
+    /* Embedded player TypeTrees observed in Unity 2022.3.6f1 avatar bundles.
+     * Projection admission does not certify a compiler or player-blob dialect. */
+    SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 = 3
 } SerializedShaderSchemaProfile;
 
 /* Maps only an exactly supported SerializedFile Unity version. Compatibility

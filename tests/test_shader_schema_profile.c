@@ -250,8 +250,103 @@ typedef struct {
     bool pass;
     bool render_state;
     bool subprogram;
+    bool stage_masks;
     size_t shaders;
 } MutationCoverage;
+
+typedef struct {
+    TypeTreeValue *pass;
+    TypeTreeValue *original_program_members[6];
+} StageMaskRelocation;
+
+static TypeTreeValue *mutable_child(TypeTreeValue *value, const char *name) {
+    if (!value || value->type != VAL_TYPE_STRUCT) {
+        return NULL;
+    }
+    for (int index = 0; index < value->struct_val.count; ++index) {
+        TypeTreeValue *child = &value->struct_val.members[index];
+        if (child->name && strcmp(child->name, name) == 0) {
+            return child;
+        }
+    }
+    return NULL;
+}
+
+/* Change only the two schema ownership points: the 2021 pass owns one mask,
+ * while each 2022 program owns its own mask. All borrowed values are restored
+ * before the original tree is disposed. This also checks failure transactionality. */
+static bool verify_stage_mask_profile(TypeTreeValue *root) {
+    TypeTreeValue *subshaders = mutable_child(mutable_child(root, "m_ParsedForm"), "m_SubShaders");
+    CHECK(subshaders && subshaders->type == VAL_TYPE_ARRAY);
+    size_t pass_count = 0;
+    for (int subshader = 0; subshader < subshaders->array_val.count; ++subshader) {
+        TypeTreeValue *passes =
+            mutable_child(&subshaders->array_val.elements[subshader], "m_Passes");
+        CHECK(passes && passes->type == VAL_TYPE_ARRAY);
+        CHECK((size_t)passes->array_val.count <= SIZE_MAX - pass_count);
+        pass_count += (size_t)passes->array_val.count;
+    }
+    CHECK(pass_count > 0 && pass_count <= SIZE_MAX / sizeof(StageMaskRelocation));
+    StageMaskRelocation *relocations = mem_alloc(pass_count * sizeof(*relocations));
+    CHECK(relocations != NULL);
+    size_t relocated = 0;
+    for (int subshader = 0; subshader < subshaders->array_val.count; ++subshader) {
+        TypeTreeValue *passes =
+            mutable_child(&subshaders->array_val.elements[subshader], "m_Passes");
+        for (int index = 0; index < passes->array_val.count; ++index) {
+            TypeTreeValue *pass = &passes->array_val.elements[index];
+            CHECK(pass->struct_val.count == 19);
+            StageMaskRelocation *relocation = &relocations[relocated++];
+            relocation->pass = pass;
+            for (int stage = 0; stage < 6; ++stage) {
+                TypeTreeValue *program = &pass->struct_val.members[6 + stage];
+                CHECK(program->struct_val.count == 4);
+                TypeTreeValue *members = mem_alloc(5U * sizeof(*members));
+                CHECK(members != NULL);
+                memcpy(members, program->struct_val.members, 4U * sizeof(*members));
+                members[4] = pass->struct_val.members[18];
+                relocation->original_program_members[stage] = program->struct_val.members;
+                program->struct_val.members = members;
+                program->struct_val.count = 5;
+            }
+            pass->struct_val.count = 18;
+        }
+    }
+    SerializedShader shader;
+    serialized_shader_init(&shader);
+    CHECK(serialized_shader_parse_with_profile(
+        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+    CHECK(shader.subshader_count > 0 && shader.subshaders[0].pass_count > 0);
+    CHECK(shader.subshaders[0].passes[0].has_stage_keyword_state_masks);
+    CHECK(shader.subshaders[0].passes[0].serialized_keyword_state_mask_count == 0);
+    const char *retained_name = shader.name;
+    CHECK(rejection_preserves_destination(&shader, root));
+    TypeTreeValue *pass = relocations[0].pass;
+    TypeTreeValue *program = &pass->struct_val.members[6];
+    program->struct_val.count = 4;
+    CHECK(!serialized_shader_parse_with_profile(
+        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+    CHECK(shader.name == retained_name);
+    program->struct_val.count = 5;
+    pass->struct_val.count = 19;
+    CHECK(!serialized_shader_parse_with_profile(
+        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+    CHECK(shader.name == retained_name);
+    pass->struct_val.count = 18;
+    serialized_shader_free(&shader);
+    for (size_t index = 0; index < relocated; ++index) {
+        StageMaskRelocation *relocation = &relocations[index];
+        relocation->pass->struct_val.count = 19;
+        for (int stage = 0; stage < 6; ++stage) {
+            program = &relocation->pass->struct_val.members[6 + stage];
+            mem_free(program->struct_val.members, 5U * sizeof(TypeTreeValue));
+            program->struct_val.members = relocation->original_program_members[stage];
+            program->struct_val.count = 4;
+        }
+    }
+    mem_free(relocations, pass_count * sizeof(*relocations));
+    return true;
+}
 
 static bool mutate_shader_value(TypeTreeValue* root,
                                 MutationCoverage* coverage) {
@@ -350,6 +445,10 @@ static bool mutate_shader_value(TypeTreeValue* root,
                 coverage->subprogram = true;
             }
         }
+    }
+    if (!coverage->stage_masks && coverage->pass) {
+        CHECK(verify_stage_mask_profile(root));
+        coverage->stage_masks = true;
     }
     serialized_shader_free(&shader);
     return true;

@@ -267,20 +267,30 @@ static bool validate_shader_authority(
     return true;
 }
 
-static bool validate_pass_mask(const SerializedShader* shader,
-                               const SerializedPass* pass,
-                               ShaderLabVariantState* out_mask,
-                               ShaderLabVariantPlanDiagnostic* diagnostic) {
-    if (!pass || pass->serialized_keyword_state_mask_count < 0 ||
-        (pass->serialized_keyword_state_mask_count != 0 &&
-         !pass->serialized_keyword_state_mask)) {
+static bool validate_pass_mask(const SerializedShader *shader,
+    const SerializedPass *pass,
+    int stage_index,
+    ShaderLabVariantState *out_mask,
+    ShaderLabVariantPlanDiagnostic *diagnostic) {
+    if (!pass || stage_index < 0 || stage_index >= 6 ||
+        (pass->has_stage_keyword_state_masks && pass->serialized_keyword_state_mask_count != 0)) {
+        set_diagnostic(
+            diagnostic, SHADERLAB_VARIANT_PLAN_INVALID_PASS_MASK, stage_index, -1, -1, -1);
+        return false;
+    }
+    const int count = pass->has_stage_keyword_state_masks
+                          ? pass->stage_keyword_state_mask_count[stage_index]
+                          : pass->serialized_keyword_state_mask_count;
+    const uint16_t *indices = pass->has_stage_keyword_state_masks
+                                  ? pass->stage_keyword_state_masks[stage_index]
+                                  : pass->serialized_keyword_state_mask;
+    if (count < 0 || (count != 0 && !indices)) {
         set_diagnostic(diagnostic, SHADERLAB_VARIANT_PLAN_INVALID_PASS_MASK,
                        -1, -1, -1, -1);
         return false;
     }
-    out_mask->keyword_indices = pass->serialized_keyword_state_mask;
-    out_mask->keyword_count =
-        (size_t)pass->serialized_keyword_state_mask_count;
+    out_mask->keyword_indices = indices;
+    out_mask->keyword_count = (size_t)count;
     if (!shaderlab_variant_state_is_canonical(out_mask)) {
         set_diagnostic(diagnostic, SHADERLAB_VARIANT_PLAN_INVALID_PASS_MASK,
                        -1, -1, -1, -1);
@@ -1870,13 +1880,13 @@ ShaderLabVariantPlanStatus shaderlab_variant_plan_build(
     }
     temporary.shader = shader;
     temporary.pass = pass;
-    ShaderLabVariantState pass_mask;
-    if (!validate_pass_mask(shader, pass, &pass_mask, active_diagnostic))
-        goto fail;
-
     size_t active_stage_count = 0;
     bool tier_mode_set = false;
     for (int stage_index = 0; stage_index < 5; ++stage_index) {
+        ShaderLabVariantState pass_mask;
+        if (!validate_pass_mask(shader, pass, stage_index, &pass_mask, active_diagnostic)) {
+            goto fail;
+        }
         if (!stage_collect_variants(shader, pass, &pass_mask, stage_index,
                                     &temporary.stages[stage_index],
                                     active_diagnostic)) goto fail;

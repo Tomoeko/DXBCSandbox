@@ -28,8 +28,8 @@ typedef enum {
 
 static bool profile_is_supported(SerializedShaderSchemaProfile profile) {
     return profile == SERIALIZED_SHADER_PROFILE_UNITY_2021_3_35F1 ||
-           profile ==
-               SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES;
+           profile == SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES ||
+           profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
 }
 
 bool serialized_shader_profile_from_unity_version(
@@ -42,6 +42,10 @@ bool serialized_shader_profile_from_unity_version(
     if (strcmp(unity_version, "2021.3.29f1") == 0) {
         *out_profile =
             SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES;
+        return true;
+    }
+    if (strcmp(unity_version, "2022.3.6f1") == 0) {
+        *out_profile = SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
         return true;
     }
     return false;
@@ -1616,17 +1620,18 @@ static bool serialized_shader_parse_with_profile_impl(
                         serialized_shader_free(shader);
                         return false;
                     }
-                    if (!copy_u16_array(
-                            typetree_find_child(
-                                pass_val,
-                                "m_SerializedKeywordStateMask"),
+                    pass->has_stage_keyword_state_masks =
+                        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+                    if (!pass->has_stage_keyword_state_masks &&
+                        !copy_u16_array(
+                            typetree_find_child(pass_val, "m_SerializedKeywordStateMask"),
                             &pass->serialized_keyword_state_mask_count,
                             &pass->serialized_keyword_state_mask,
                             profile)) {
                         serialized_shader_free(shader);
                         return false;
                     }
-                    
+
                     const char* use_name = NULL;
                     const char* pass_name = NULL;
                     const char* texture_name = NULL;
@@ -1702,6 +1707,15 @@ static bool serialized_shader_parse_with_profile_impl(
                         const TypeTreeValue* prog_struct = typetree_find_child(pass_val, prog_names[s]);
                         if (prog_struct) {
                             if (prog_struct->type != VAL_TYPE_STRUCT) {
+                                serialized_shader_free(shader);
+                                return false;
+                            }
+                            if (pass->has_stage_keyword_state_masks &&
+                                !copy_u16_array(typetree_find_child(
+                                                    prog_struct, "m_SerializedKeywordStateMask"),
+                                    &pass->stage_keyword_state_mask_count[s],
+                                    &pass->stage_keyword_state_masks[s],
+                                    profile)) {
                                 serialized_shader_free(shader);
                                 return false;
                             }
@@ -1896,6 +1910,10 @@ void serialized_shader_free(SerializedShader* shader) {
                                      sizeof(uint16_t));
                     }
                     for (int s = 0; s < 6; s++) {
+                        if (pass->stage_keyword_state_masks[s]) {
+                            mem_free(pass->stage_keyword_state_masks[s],
+                                (size_t)pass->stage_keyword_state_mask_count[s] * sizeof(uint16_t));
+                        }
                         serialized_program_parameters_free(
                             &pass->common_parameters[s]);
                         if (pass->subprograms[s]) {

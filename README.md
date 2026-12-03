@@ -10,6 +10,11 @@ ShaderLab and HLSL. Targets supported Unity 2021.3 formats.
 Default extraction emits low-level HLSL. High-level shader and compute
 reconstruction is experimental; unsupported forms are reported explicitly.
 
+The library also projects the exact embedded `2022.3.6f1` player Shader value
+shape, retaining keyword masks separately for each stage. This does not enable
+2022 file discovery, compiler certification, or source-quality certification
+through the Unity 2021 paths.
+
 ## Build
 
 Requires CMake 3.10+ and a C11 compiler.

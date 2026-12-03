@@ -1416,6 +1416,10 @@ int main(void) {
         "2021.3.34f1", &schema_profile));
     CHECK(!serialized_shader_profile_from_unity_version(
         "2021.3.35f1-extra", &schema_profile));
+    CHECK(serialized_shader_profile_from_unity_version("2022.3.6f1", &schema_profile));
+    CHECK(schema_profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1);
+    CHECK(!serialized_shader_profile_from_unity_version("2022.3.6f1-extra", &schema_profile));
+    CHECK(!serialized_shader_profile_from_unity_version("2022.3.7f1", &schema_profile));
     CHECK(!serialized_shader_profile_from_unity_version(
         NULL, &schema_profile));
     CHECK(!serialized_shader_profile_from_unity_version(

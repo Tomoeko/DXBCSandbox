@@ -116,12 +116,12 @@ static bool tags_bounded(const SerializedTagMap *tags) {
 }
 
 static bool pass_scope_available(const SerializedPass *pass) {
-    if (pass->pass_type || (pass->use_name && pass->use_name[0]) ||
-        pass->has_instancing_variant || pass->has_procedural_instancing_variant ||
-        !tags_bounded(&pass->tags) || !bounded_text(pass->state.name, 1024) ||
-        !bounded_text(pass->name, 1024) || !bounded_text(pass->texture_name, 1024) ||
-        pass->platform_count < 0 || pass->platform_count > 32 ||
-        (pass->platform_count && !pass->platforms) ||
+    if (pass->has_stage_keyword_state_masks || pass->pass_type ||
+        (pass->use_name && pass->use_name[0]) || pass->has_instancing_variant ||
+        pass->has_procedural_instancing_variant || !tags_bounded(&pass->tags) ||
+        !bounded_text(pass->state.name, 1024) || !bounded_text(pass->name, 1024) ||
+        !bounded_text(pass->texture_name, 1024) || pass->platform_count < 0 ||
+        pass->platform_count > 32 || (pass->platform_count && !pass->platforms) ||
         pass->serialized_keyword_state_mask_count < 0 ||
         pass->serialized_keyword_state_mask_count > 8 ||
         (pass->serialized_keyword_state_mask_count && !pass->serialized_keyword_state_mask))

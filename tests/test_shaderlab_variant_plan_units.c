@@ -932,7 +932,47 @@ static int test_cross_stage_option_order_mismatch_fails_closed(void) {
     return 0;
 }
 
+static int test_stage_scoped_keyword_masks(void) {
+    char *names[] = {"CUSTOM"};
+    uint8_t flags[] = {0};
+    uint16_t mask[] = {0};
+    const uint16_t enabled[] = {0};
+    Fixture fixture;
+    fixture_init(&fixture, names, flags, 1, INT_MIN, 2);
+    fixture_set_legacy_state(&fixture, 0, NULL, 0);
+    fixture_set_legacy_state(&fixture, 1, enabled, 1);
+    fixture.pass.has_stage_keyword_state_masks = true;
+    fixture.pass.stage_keyword_state_masks[0] = mask;
+    fixture.pass.stage_keyword_state_mask_count[0] = 1;
+
+    ShaderLabVariantPlan plan;
+    ShaderLabVariantPlanDiagnostic diagnostic;
+    shaderlab_variant_plan_init(&plan);
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_OK);
+    CHECK(plan.stages[0].state_count == 2);
+    shaderlab_variant_plan_free(&plan);
+
+    /* A mask owned by another stage cannot authorize this vertex keyword. */
+    fixture.pass.stage_keyword_state_mask_count[0] = 0;
+    fixture.pass.stage_keyword_state_masks[1] = mask;
+    fixture.pass.stage_keyword_state_mask_count[1] = 1;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_CANDIDATE_OUTSIDE_PASS_MASK);
+    CHECK(plan.shader == NULL);
+
+    fixture.pass.stage_keyword_state_mask_count[0] = 1;
+    fixture.pass.serialized_keyword_state_mask_count = 1;
+    fixture.pass.serialized_keyword_state_mask = mask;
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_INVALID_PASS_MASK);
+    CHECK(plan.shader == NULL);
+    fixture_free(&fixture);
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_stage_scoped_keyword_masks() == 0);
     CHECK(test_sparse_shape_and_legacy_combined_authority() == 0);
     CHECK(test_shadowcollector_pinned_domain_without_pass_type() == 0);
     CHECK(test_sparse_and_reordered_domains_use_proven_boolean_fallback() ==

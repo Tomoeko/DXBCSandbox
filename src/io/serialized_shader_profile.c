@@ -15,7 +15,7 @@ typedef struct {
 #define ARRAY_COUNT(values_) \
     (sizeof(values_) / sizeof((values_)[0]))
 
-static bool validate_program(const TypeTreeValue* value);
+static bool validate_program(const TypeTreeValue *value, SerializedShaderSchemaProfile profile);
 static bool validate_parameters(const TypeTreeValue* value);
 
 static bool value_has_shape(const TypeTreeValue* value,
@@ -461,20 +461,23 @@ static bool validate_player_groups(const TypeTreeValue* value,
     return true;
 }
 
-static bool validate_program(const TypeTreeValue* value) {
+static bool validate_program(const TypeTreeValue *value, SerializedShaderSchemaProfile profile) {
     static const ValueFieldShape fields[] = {
         FIELD("m_SubPrograms", VAL_TYPE_ARRAY, "vector"),
         FIELD("m_PlayerSubPrograms", VAL_TYPE_ARRAY, "vector"),
         FIELD("m_ParameterBlobIndices", VAL_TYPE_ARRAY, "vector"),
-        FIELD("m_CommonParameters", VAL_TYPE_STRUCT,
-              "SerializedProgramParameters"),
+        FIELD("m_CommonParameters", VAL_TYPE_STRUCT, "SerializedProgramParameters"),
+        FIELD("m_SerializedKeywordStateMask", VAL_TYPE_ARRAY, "vector"),
     };
-    if (!validate_exact_struct(value, "SerializedProgram", fields,
-                               ARRAY_COUNT(fields)) ||
+    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+    if (!validate_exact_struct(value,
+            "SerializedProgram",
+            fields,
+            stage_mask ? ARRAY_COUNT(fields) : ARRAY_COUNT(fields) - 1U) ||
         !array_values_are_valid(struct_member(value, 0U)) ||
-        !validate_player_groups(struct_member(value, 1U),
-                                struct_member(value, 2U)) ||
-        !validate_parameters(struct_member(value, 3U))) {
+        !validate_player_groups(struct_member(value, 1U), struct_member(value, 2U)) ||
+        !validate_parameters(struct_member(value, 3U)) ||
+        (stage_mask && !array_values_are_valid(struct_member(value, 4U)))) {
         return false;
     }
     return true;
@@ -497,7 +500,7 @@ static bool validate_name_indices(const TypeTreeValue* value) {
     return true;
 }
 
-static bool validate_pass(const TypeTreeValue* value) {
+static bool validate_pass(const TypeTreeValue *value, SerializedShaderSchemaProfile profile) {
     static const ValueFieldShape fields[] = {
         FIELD("m_EditorDataHash", VAL_TYPE_ARRAY, "vector"),
         FIELD("m_Platforms", VAL_TYPE_ARRAY, "vector"),
@@ -519,8 +522,11 @@ static bool validate_pass(const TypeTreeValue* value) {
         FIELD("m_Tags", VAL_TYPE_STRUCT, "SerializedTagMap"),
         FIELD("m_SerializedKeywordStateMask", VAL_TYPE_ARRAY, "vector"),
     };
-    if (!validate_exact_struct(value, "SerializedPass", fields,
-                               ARRAY_COUNT(fields)) ||
+    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+    if (!validate_exact_struct(value,
+            "SerializedPass",
+            fields,
+            stage_mask ? ARRAY_COUNT(fields) - 1U : ARRAY_COUNT(fields)) ||
         !array_values_are_valid(struct_member(value, 0U)) ||
         !array_is_valid(struct_member(value, 1U)) ||
         !validate_name_indices(struct_member(value, 2U)) ||
@@ -528,13 +534,14 @@ static bool validate_pass(const TypeTreeValue* value) {
         return false;
     }
     for (size_t index = 6U; index <= 11U; ++index) {
-        if (!validate_program(struct_member(value, index))) return false;
+        if (!validate_program(struct_member(value, index), profile))
+            return false;
     }
     return validate_tags(struct_member(value, 17U)) &&
-           array_values_are_valid(struct_member(value, 18U));
+           (stage_mask || array_values_are_valid(struct_member(value, 18U)));
 }
 
-static bool validate_subshader(const TypeTreeValue* value) {
+static bool validate_subshader(const TypeTreeValue *value, SerializedShaderSchemaProfile profile) {
     static const ValueFieldShape fields[] = {
         FIELD("m_Passes", VAL_TYPE_ARRAY, "vector"),
         FIELD("m_Tags", VAL_TYPE_STRUCT, "SerializedTagMap"),
@@ -550,7 +557,8 @@ static bool validate_subshader(const TypeTreeValue* value) {
         return false;
     }
     for (int index = 0; index < passes->array_val.count; ++index) {
-        if (!validate_pass(&passes->array_val.elements[index])) return false;
+        if (!validate_pass(&passes->array_val.elements[index], profile))
+            return false;
     }
     return true;
 }
@@ -628,7 +636,8 @@ static bool validate_custom_editors(const TypeTreeValue* value) {
     return true;
 }
 
-static bool validate_parsed_form(const TypeTreeValue* value) {
+static bool validate_parsed_form(
+    const TypeTreeValue *value, SerializedShaderSchemaProfile profile) {
     static const ValueFieldShape fields[] = {
         FIELD("m_PropInfo", VAL_TYPE_STRUCT, "SerializedProperties"),
         FIELD("m_SubShaders", VAL_TYPE_ARRAY, "vector"),
@@ -673,7 +682,7 @@ static bool validate_parsed_form(const TypeTreeValue* value) {
         }
     }
     for (int index = 0; index < subshaders->array_val.count; ++index) {
-        if (!validate_subshader(&subshaders->array_val.elements[index])) {
+        if (!validate_subshader(&subshaders->array_val.elements[index], profile)) {
             return false;
         }
     }
@@ -705,14 +714,12 @@ bool serialized_shader_profile_validate_value(
         FIELD("m_ShaderIsBaked", VAL_TYPE_INT, "bool"),
     };
     if ((profile != SERIALIZED_SHADER_PROFILE_UNITY_2021_3_35F1 &&
-         profile !=
-             SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES) ||
+            profile != SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES &&
+            profile != SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1) ||
         !value || !value->name || strcmp(value->name, "Base") != 0 ||
-        !validate_exact_struct(value, "Shader", fields,
-                               ARRAY_COUNT(fields)) ||
-        !validate_parsed_form(struct_member(value, 1U))) {
-        LOG_ERROR("Unity 2021.3 player Shader value does not match the pinned "
-                  "ordered TypeTree shape");
+        !validate_exact_struct(value, "Shader", fields, ARRAY_COUNT(fields)) ||
+        !validate_parsed_form(struct_member(value, 1U), profile)) {
+        LOG_ERROR("Shader value does not match the selected ordered player TypeTree profile");
         return false;
     }
 
