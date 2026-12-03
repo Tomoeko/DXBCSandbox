@@ -1492,6 +1492,18 @@ static int test_high_level_shaderlab_candidate(int shape) {
       CHECK(repeated.len == 0u);
   }
   CHECK(strcmp(low.buf, high.buf) != 0);
+  if (shape == 0) {
+      StringBuilder standalone;
+      sb_init(&standalone);
+      passes[0].has_stage_keyword_state_masks = true;
+      CHECK(shaderlab_emit_candidate_with_diagnostic(
+          &shader, entries, 2, segments, segment_lengths, 2, &standalone, &diagnostic));
+      CHECK(strstr(standalone.buf, "HLSLPROGRAM") != NULL);
+      CHECK(strstr(standalone.buf, "UnityShaderVariables.cginc") == NULL);
+      CHECK(strstr(standalone.buf, "UnityCG.cginc") == NULL);
+      passes[0].has_stage_keyword_state_masks = false;
+      sb_free(&standalone);
+  }
   sb_append(&repeated, prefix);
   CHECK(emit_test_high_level_candidate(unity_uv, &shader, entries, 2, segments, segment_lengths, 2, &repeated, NULL, &diagnostic));
   CHECK(strcmp(high.buf, repeated.buf) == 0);
@@ -1969,7 +1981,62 @@ static int test_target_authority_is_strict_and_typed(void) {
   return 0;
 }
 
+static int test_stage_scoped_player_uses_standalone_declarations(void) {
+    size_t fixture_size = 0;
+    uint8_t *fixture = read_fixture(&fixture_size);
+    CHECK(fixture != NULL);
+    size_t dxbc_size = 0;
+    const uint8_t *dxbc = find_first_dxbc(fixture, fixture_size, &dxbc_size);
+    CHECK(dxbc != NULL);
+    size_t blob_size = 0;
+    uint8_t *blob = test_shaderlab_variant_blob(dxbc, dxbc_size, 15, NULL, &blob_size);
+    CHECK(blob != NULL && blob_size <= INT32_MAX);
+    SerializedPass pass;
+    SerializedSubProgram program;
+    SerializedSubProgramIdentity identity;
+    int platform;
+    initialize_pass(&pass, &program, &identity, 1, &platform);
+    SerializedVariable variable = {0};
+    variable.name = "_ProjectionParams";
+    variable.layout[3] = 4;
+    SerializedConstantBuffer buffer = {0};
+    buffer.name = "UnityPerCamera";
+    buffer.var_count = 1;
+    buffer.variables = &variable;
+    SerializedResourceParam resource = {0};
+    resource.name = buffer.name;
+    resource.bind_type = SERIALIZED_RESOURCE_CONSTANT_BUFFER;
+    SerializedProgramParameters *parameters = &pass.common_parameters[0];
+    parameters->cb_count = 1;
+    parameters->constant_buffers = &buffer;
+    parameters->res_count = 1;
+    parameters->resources = &resource;
+    BlobEntry entry = {0, (int32_t)blob_size, 0};
+    uint8_t *segments[] = {blob};
+    int lengths[] = {(int)blob_size};
+    ShaderLabStageDiagnostic diagnostic;
+    StringBuilder source;
+    sb_init(&source);
+    /* This controlled buffer layout does not match the pinned include ABI. */
+    CHECK(!emit_stage_hlsl(&pass, 0, &entry, 1, segments, lengths, 1, &source, &diagnostic));
+    CHECK(source.len == 0);
+    pass.has_stage_keyword_state_masks = true;
+    CHECK(emit_stage_hlsl(&pass, 0, &entry, 1, segments, lengths, 1, &source, &diagnostic));
+    CHECK(strstr(source.buf, "cbuffer UnityPerCamera") != NULL);
+    CHECK(strstr(source.buf, "UnityCG.cginc") == NULL);
+    sb_free(&source);
+    sb_init(&source);
+    variable.layout[3] = 5;
+    CHECK(!emit_stage_hlsl(&pass, 0, &entry, 1, segments, lengths, 1, &source, &diagnostic));
+    CHECK(source.len == 0);
+    sb_free(&source);
+    free(blob);
+    free(fixture);
+    return 0;
+}
+
 int main(void) {
+  CHECK(test_stage_scoped_player_uses_standalone_declarations() == 0);
   CHECK(test_dynamic_keyword_universe() == 0);
   CHECK(test_duplicate_and_ambiguous_predicates() == 0);
   CHECK(test_hardware_tier_predicate_authority() == 0);

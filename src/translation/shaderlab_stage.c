@@ -872,10 +872,14 @@ static bool translate_stage_to_hlsl(
     }
     emit_options.global_declarations = global_declarations;
   }
-  if (unity_uv_helpers && hlsl_unity_uv_lift_matches(&usil)) {
-    emit_options.unity_uv_helper = HLSL_UNITY_UV_EXTERNAL_INCLUDE;
-    if (unity_uv_used)
-      *unity_uv_used = true;
+  /* The 2022 player projection carries physical builtin layouts. Emit those
+   * declarations directly instead of borrowing the pinned 2021 include ABI. */
+  const bool use_unity_include_layout = !pass->has_stage_keyword_state_masks;
+  if (unity_uv_helpers && use_unity_include_layout && hlsl_unity_uv_lift_matches(&usil)) {
+      emit_options.unity_uv_helper = HLSL_UNITY_UV_EXTERNAL_INCLUDE;
+      if (unity_uv_used) {
+          *unity_uv_used = true;
+      }
   }
   if (record) {
     emit_options.expression_source_map = &record->instructions;
@@ -883,7 +887,7 @@ static bool translate_stage_to_hlsl(
     emit_options.source_quality_pass_index = (uint32_t)record->pass_index;
     emit_options.source_quality_entry_point_index = (uint32_t)subprogram_index;
   }
-  emit_options.omit_unity_builtin_declarations = true;
+  emit_options.omit_unity_builtin_declarations = use_unity_include_layout;
   emit_options.reserved_preprocessor_identifiers =
       reserved_preprocessor_identifiers;
   emit_options.reserved_preprocessor_identifier_count =

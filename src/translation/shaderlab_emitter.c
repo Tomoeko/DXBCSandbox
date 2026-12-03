@@ -833,10 +833,10 @@ static bool shaderlab_emit_internal(const SerializedShader *shader,
                   "#pragma instancing_options procedural:dxbc_procedural_setup\n");
       }
 
-      sb_append(sb,
-                "            #define UNIVERSAL_SHADER_VARIABLES_INCLUDED\n");
-      sb_append(sb,
-                "            #include \"UnityShaderVariables.cginc\"\n\n");
+      if (!pass->has_stage_keyword_state_masks) {
+          sb_append(sb, "            #define UNIVERSAL_SHADER_VARIABLES_INCLUDED\n");
+          sb_append(sb, "            #include \"UnityShaderVariables.cginc\"\n\n");
+      }
       const size_t unity_uv_include_position = sb->len;
       if (pass->has_procedural_instancing_variant) {
         append_indent(sb, 3);
