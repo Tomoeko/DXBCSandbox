@@ -2296,6 +2296,15 @@ void emit_instructions(HLSLEmitterContext* ctx) {
         return;
     }
 
+    const bool dot_triplet_lowered = emit_compiler_dot_sum_triplet(ctx, i);
+    if (!sb_ok(sb)) {
+        hlsl_emit_fail_instruction(
+            ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+        return;
+    }
+    if (dot_triplet_lowered) {
+        continue;
+    }
     const bool split_transform_lowered =
         emit_compiler_split_matrix_transform(ctx, i);
     if (!sb_ok(sb)) {

@@ -2844,6 +2844,94 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
+/* Three scalar sums share one four-lane input. The final DOT overwrites
+ * input.x only after all three reads, and its scalar result is consumed before
+ * the next instruction. Reconstruct the logical float3 directly, preserving
+ * each DOT/ADD operand order and every value that remains live afterward. */
+bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start) {
+    static const int identity[4] = {0, 1, 2, 3};
+    static const int dot_indices[3] = {0, 2, 3};
+    static const int add_indices[3] = {1, 5, 4};
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        (program->shader_model_major != 4 && program->shader_model_major != 5) ||
+        program->shader_model_minor != 0 || start < 0 || program->instruction_count < 6 ||
+        start > program->instruction_count - 6) {
+        return false;
+    }
+    const USILInstruction *instructions = program->instructions + start;
+    for (int item = 0; item < 3; ++item) {
+        if (!compiler_instruction_shape(instructions + dot_indices[item], USIL_OP_DP4, 3) ||
+            !compiler_instruction_shape(instructions + add_indices[item], USIL_OP_ADD, 3)) {
+            return false;
+        }
+    }
+    const int scratch = instructions[0].operands[0].register_index;
+    const int input = instructions[0].operands[2].register_index;
+    const int result = instructions[1].operands[0].register_index;
+    const DXBCOperand *first_dot = &instructions[0].operands[1];
+    const DXBCOperand *first_add = &instructions[1].operands[2];
+    const int buffer = first_dot->register_index;
+    const int dot_row = first_dot->rel_offset0;
+    const int add_row = first_add->rel_offset0;
+    if (scratch < 0 || input < 0 || result < 0 || scratch == input || scratch == result ||
+        input == result || buffer < 0 || dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 ||
+        add_row > INT_MAX - 2) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        const USILInstruction *dot = instructions + dot_indices[item];
+        const USILInstruction *add = instructions + add_indices[item];
+        const DXBCOperand *row = &dot->operands[1];
+        const DXBCOperand *offset = &add->operands[2];
+        const int temporary = item == 2 ? input : scratch;
+        const int lane = item == 2 ? 0 : 3;
+        if (!compiler_destination(&dot->operands[0], OPERAND_TYPE_TEMP, temporary, 16 << lane) ||
+            !compiler_static_cbuffer_row4(row, buffer, dot_row + item, identity) ||
+            row->index_representations[0] != 0 || row->index_representations[1] != 0 ||
+            row->index_values[0] != (uint32_t)buffer ||
+            row->index_values[1] != (uint32_t)(dot_row + item) || row->extended_token_count ||
+            row->extended_tokens ||
+            !compiler_vector4_source(&dot->operands[2], OPERAND_TYPE_TEMP, input, identity) ||
+            !compiler_destination(&add->operands[0], OPERAND_TYPE_TEMP, result, 16 << item) ||
+            !compiler_scalar_source(&add->operands[1], OPERAND_TYPE_TEMP, temporary, lane) ||
+            !compiler_static_screen_scalar(offset) || offset->register_index != buffer ||
+            offset->rel_offset0 != add_row + item || offset->swizzle[0] != 3) {
+            return false;
+        }
+    }
+    return compiler_temp_value_is_dead_in_linear_tail(program, start + 6, scratch, 0x08u) &&
+           compiler_temp_value_is_dead_in_linear_tail(program, start + 6, input, 0x01u);
+}
+
+static void register_dot_sum_triplet_replacements(HLSLEmitterContext *ctx) {
+    if (!ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
+        !ctx->has_write_redirect) {
+        return;
+    }
+    for (int start = 0; start < ctx->program->instruction_count; ++start) {
+        if (!hlsl_compiler_dot_sum_triplet_matches(ctx->program, start)) {
+            continue;
+        }
+        DXBCOperand destination = ctx->program->instructions[start + 1].operands[0];
+        destination.destination_mask = HLSL_XYZ_MASK;
+        const HLSLBackingStorage storage =
+            hlsl_operand_backing_storage(ctx, &destination, HLSL_XYZ_MASK, true);
+        if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+            continue;
+        }
+        int claimed[6];
+        for (int item = 0; item < 6; ++item) {
+            claimed[item] = start + item;
+        }
+        if (!replacement_instructions_available(ctx, claimed, 6) ||
+            !claim_replacement(ctx, start, claimed, 6, true)) {
+            continue;
+        }
+        ctx->compiler_model.dot_sum_triplets[start] = 1;
+        start += 5;
+    }
+}
+
 static void register_screen_projection_replacements(HLSLEmitterContext *ctx) {
     const int count = ctx->program->instruction_count;
     for (int start = 0; start < count; ++start) {
@@ -2962,6 +3050,7 @@ static void register_interleaved_projection_pack_replacements(
 
 static void register_instruction_replacements(HLSLEmitterContext *ctx) {
     int count = ctx->program->instruction_count;
+    register_dot_sum_triplet_replacements(ctx);
     register_split_matrix_transform_replacements(ctx);
     register_tangent_frame_replacements(ctx);
     register_screen_position_replacements(ctx);
@@ -3676,13 +3765,15 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.split_matrix_transforms =
         (HLSLCompilerSplitMatrixTransform *)calloc(
             (size_t)count, sizeof(HLSLCompilerSplitMatrixTransform));
+    ctx->compiler_model.dot_sum_triplets = calloc((size_t)count, sizeof(unsigned char));
     ctx->compiler_model.claim_owner =
         (int *)malloc((size_t)count * sizeof(int));
     if (!ctx->compiler_model.swap_binary_operands || !ctx->compiler_model.preserve_vector_output ||
         !ctx->compiler_model.tangent_frames || !ctx->compiler_model.screen_positions ||
         !ctx->compiler_model.screen_projections ||
         !ctx->compiler_model.interleaved_projection_packs ||
-        !ctx->compiler_model.split_matrix_transforms || !ctx->compiler_model.claim_owner) {
+        !ctx->compiler_model.split_matrix_transforms || !ctx->compiler_model.dot_sum_triplets ||
+        !ctx->compiler_model.claim_owner) {
         free_d3dcompiler_model(ctx);
         return false;
     }
@@ -3973,6 +4064,72 @@ bool emit_compiler_tangent_frame_lowering(HLSLEmitterContext *ctx,
                    "xyz"[component], instruction_index,
                    "xyz"[component]);
     }
+    return true;
+}
+
+bool emit_compiler_dot_sum_triplet(HLSLEmitterContext *ctx, int instruction) {
+    if (!ctx || !ctx->program || instruction < 0 ||
+        instruction >= ctx->program->instruction_count || !ctx->compiler_model.dot_sum_triplets ||
+        !ctx->compiler_model.dot_sum_triplets[instruction]) {
+        return false;
+    }
+    const USILInstruction *source = ctx->program->instructions + instruction;
+    static const int dot_indices[3] = {0, 2, 3};
+    static const int add_indices[3] = {1, 5, 4};
+    char input[256];
+    char rows[3][256];
+    char offsets[3][256];
+    char result[256];
+    format_operand_hlsl(
+        ctx, &source[0].operands[2], false, false, HLSL_XYZW_MASK, false, input, sizeof(input));
+    for (int item = 0; item < 3; ++item) {
+        format_operand_hlsl(ctx,
+            &source[dot_indices[item]].operands[1],
+            false,
+            false,
+            HLSL_XYZW_MASK,
+            false,
+            rows[item],
+            sizeof(rows[item]));
+        format_operand_hlsl(ctx,
+            &source[add_indices[item]].operands[2],
+            false,
+            false,
+            16,
+            false,
+            offsets[item],
+            sizeof(offsets[item]));
+    }
+    DXBCOperand destination = source[1].operands[0];
+    destination.destination_mask = HLSL_XYZ_MASK;
+    format_native_dest_operand_hlsl(
+        ctx, &destination, HLSL_XYZ_MASK, false, result, sizeof(result));
+    const HLSLBackingStorage storage =
+        hlsl_operand_backing_storage(ctx, &destination, HLSL_XYZ_MASK, true);
+    if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+        ctx->sb->failed = true;
+    }
+    if (ctx->sb->failed) {
+        return true;
+    }
+    const char *cast = storage == HLSL_BACKING_STORAGE_UINT
+                           ? "asuint("
+                           : (storage == HLSL_BACKING_STORAGE_SINT ? "asint(" : "");
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb,
+        "%s = %sfloat3(dot(%s, %s), dot(%s, %s), dot(%s, %s)) + float3(%s, %s, %s)%s;\n",
+        result,
+        cast,
+        rows[0],
+        input,
+        rows[1],
+        input,
+        rows[2],
+        input,
+        offsets[0],
+        offsets[1],
+        offsets[2],
+        cast[0] ? ")" : "");
     return true;
 }
 
@@ -4367,6 +4524,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     free(ctx->compiler_model.screen_projections);
     free(ctx->compiler_model.interleaved_projection_packs);
     free(ctx->compiler_model.split_matrix_transforms);
+    free(ctx->compiler_model.dot_sum_triplets);
     free(ctx->compiler_model.claim_owner);
     ctx->compiler_model.swap_binary_operands = NULL;
     ctx->compiler_model.preserve_vector_output = NULL;
@@ -4375,6 +4533,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.screen_projections = NULL;
     ctx->compiler_model.interleaved_projection_packs = NULL;
     ctx->compiler_model.split_matrix_transforms = NULL;
+    ctx->compiler_model.dot_sum_triplets = NULL;
     ctx->compiler_model.claim_owner = NULL;
     ctx->compiler_model.replacement_count = 0;
     ctx->compiler_model.conflict_count = 0;

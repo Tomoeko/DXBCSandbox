@@ -80,6 +80,7 @@ typedef struct HLSLCompilerModelProgram {
     int *claim_owner;
     int replacement_count;
     int conflict_count;
+    unsigned char *dot_sum_triplets;
 } HLSLCompilerModelProgram;
 
 #endif

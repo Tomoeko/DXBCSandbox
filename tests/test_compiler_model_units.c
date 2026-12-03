@@ -3250,7 +3250,194 @@ static int verify_shared_cbuffer_product_order(void) {
     return 0;
 }
 
+static void init_dot_sum_triplet_program(USILProgram *program, USILInstruction instructions[9]) {
+    static const int dots[3] = {0, 2, 3};
+    static const int adds[3] = {1, 5, 4};
+    memset(instructions, 0, 9 * sizeof(*instructions));
+    for (int item = 0; item < 3; ++item) {
+        USILInstruction *dot = instructions + dots[item];
+        USILInstruction *add = instructions + adds[item];
+        const int temporary = item == 2 ? 1 : 0;
+        const int lane = item == 2 ? 0 : 3;
+        init_instruction(dot, USIL_OP_DP4, 3);
+        init_register_operand(&dot->operands[0], OPERAND_TYPE_TEMP, temporary);
+        dot->operands[0].destination_mask = 16 << lane;
+        init_cbuffer_operand(&dot->operands[1], 0, 10 + item);
+        set_swizzle(&dot->operands[1], 0, 1, 2, 3);
+        init_register_operand(&dot->operands[2], OPERAND_TYPE_TEMP, 1);
+        set_swizzle(&dot->operands[2], 0, 1, 2, 3);
+        init_instruction(add, USIL_OP_ADD, 3);
+        init_register_operand(&add->operands[0], OPERAND_TYPE_TEMP, 2);
+        add->operands[0].destination_mask = 16 << item;
+        init_register_operand(&add->operands[1], OPERAND_TYPE_TEMP, temporary);
+        set_replicate(&add->operands[1], lane);
+        init_cbuffer_operand(&add->operands[2], 0, item);
+        set_replicate(&add->operands[2], 3);
+    }
+    init_instruction(&instructions[6], USIL_OP_RET, 0);
+    init_program(program, instructions, 7, 3);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+}
+
+static int verify_dot_sum_triplet_inverse(void) {
+    for (int mutation = 0; mutation < 17; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        init_dot_sum_triplet_program(&program, instructions);
+        if (mutation == 1) {
+            instructions[2].operands[1].rel_offset0++;
+            instructions[2].operands[1].index_values[1]++;
+        }
+        if (mutation == 2) {
+            instructions[3].operands[2].swizzle[0] = 1;
+        }
+        if (mutation == 3) {
+            instructions[5].operands[0].destination_mask = MASK_Z;
+        }
+        if (mutation == 4) {
+            instructions[4].operands[1].register_index = 0;
+        }
+        if (mutation == 5) {
+            instructions[5].operands[2].swizzle[0] = 2;
+        }
+        if (mutation == 6) {
+            instructions[1].operands[0].register_index = 1;
+        }
+        if (mutation == 7) {
+            instructions[0].operands[1].index_values[1]++;
+        }
+        if (mutation == 8) {
+            instructions[4].operands[2].index_values[0]++;
+        }
+        if (mutation == 9) {
+            instructions[0].operands[1].rel_offset0 = INT_MAX;
+        }
+        if (mutation == 10) {
+            instructions[1].operands[2].rel_offset0 = INT_MAX;
+        }
+        if (mutation == 11) {
+            program.instruction_count = 5;
+        }
+        if (mutation == 12) {
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        }
+        if (mutation == 13) {
+            program.shader_model_major = 3;
+        }
+        if (mutation == 14) {
+            program.shader_model_minor = 1;
+        }
+        if (mutation == 15 || mutation == 16) {
+            init_instruction(&instructions[6], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[6].operands[0], OPERAND_TYPE_OUTPUT, 0);
+            instructions[6].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[6].operands[1], OPERAND_TYPE_TEMP, mutation - 15);
+            set_replicate(&instructions[6].operands[1], mutation == 15 ? 3 : 0);
+            init_instruction(&instructions[7], USIL_OP_RET, 0);
+            program.instruction_count = 8;
+        }
+        CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == (mutation == 0));
+    }
+    for (int item = 0; item < 6; ++item) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        init_dot_sum_triplet_program(&program, instructions);
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+        instructions[item].saturate = false;
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+        instructions[item].precise_mask = 0;
+        for (int operand = 0; operand < 3; ++operand) {
+            instructions[item].operands[operand].min_precision = 1;
+            CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+            instructions[item].operands[operand].min_precision = 0;
+            instructions[item].operands[operand].has_neg = true;
+            CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+            instructions[item].operands[operand].has_neg = false;
+        }
+    }
+    for (int raw = 0; raw < 2; ++raw) {
+        for (int collision = 0; collision < 3; ++collision) {
+            USILProgram program;
+            USILInstruction instructions[9];
+            init_dot_sum_triplet_program(&program, instructions);
+            HLSLEmitterContext context = {0};
+            bool skipped[9] = {false};
+            LoopOptimizationInfo loops[9] = {0};
+            int semantic_claims[9];
+            HLSLTempLaneFlags zero[3] = {{false}};
+            HLSLTempLaneFlags floats[3] = {{false}};
+            if (collision == 2) {
+                floats[2][0] = true;
+            }
+            for (int item = 0; item < 9; ++item) {
+                semantic_claims[item] = -1;
+            }
+            if (collision == 1) {
+                semantic_claims[4] = 0;
+            }
+            context.program = &program;
+            context.skip_instruction = skipped;
+            context.loop_info = loops;
+            context.cbuffer_layouts_built = true;
+            context.semantic_program.claim_owner = semantic_claims;
+            context.temp_state_count = 3;
+            context.has_int_temp = zero;
+            context.has_ftoi_temp = floats;
+            context.has_deferred_float = zero;
+            context.has_write_redirect = zero;
+            context.use_uint_temps = raw != 0;
+            CHECK(analyze_d3dcompiler_model(&context));
+            const bool accepted = collision == 0 || (collision == 2 && raw == 0);
+            CHECK((context.compiler_model.dot_sum_triplets[0] != 0) == accepted);
+            for (int item = 0; item < 7; ++item) {
+                CHECK(skipped[item] == (accepted && item > 0 && item < 6));
+            }
+            free_d3dcompiler_model(&context);
+            CHECK(context.compiler_model.dot_sum_triplets == NULL);
+        }
+    }
+    /* Minimal analysis clients may not have a backing-storage plan yet. */
+    {
+        USILProgram program;
+        USILInstruction instructions[9];
+        init_dot_sum_triplet_program(&program, instructions);
+        HLSLEmitterContext context = {0};
+        bool skipped[9] = {false};
+        context.program = &program;
+        context.skip_instruction = skipped;
+        context.cbuffer_layouts_built = true;
+        context.temp_state_count = 3;
+        CHECK(analyze_d3dcompiler_model(&context));
+        CHECK(!context.compiler_model.dot_sum_triplets[0]);
+        free_d3dcompiler_model(&context);
+    }
+    USILProgram program;
+    USILInstruction instructions[9];
+    init_dot_sum_triplet_program(&program, instructions);
+    program.shader_model_major = 4;
+    CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+    CHECK(!hlsl_compiler_dot_sum_triplet_matches(NULL, 0));
+    CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, -1));
+    CHECK(!hlsl_compiler_dot_sum_triplet_matches(&program, INT_MAX));
+    /* Only the overwritten scratch W and input X require a dead tail. */
+    for (int reg = 0; reg < 3; ++reg) {
+        init_instruction(&instructions[6], USIL_OP_MOV, 2);
+        init_register_operand(&instructions[6].operands[0], OPERAND_TYPE_OUTPUT, 0);
+        instructions[6].operands[0].destination_mask = MASK_X;
+        init_register_operand(&instructions[6].operands[1], OPERAND_TYPE_TEMP, reg);
+        set_replicate(&instructions[6].operands[1], reg == 1 ? 1 : 0);
+        init_instruction(&instructions[7], USIL_OP_RET, 0);
+        program.instruction_count = 8;
+        CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0));
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_dot_sum_triplet_inverse() == 0);
     CHECK(verify_derivative_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);
