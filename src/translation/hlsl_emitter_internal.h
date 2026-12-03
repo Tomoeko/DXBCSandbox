@@ -1170,6 +1170,7 @@ bool hlsl_compiler_screen_position_matches(const USILProgram* program,
                                            int clip_instruction,
                                            int* out_screen_instruction);
 bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, int instruction);
+bool hlsl_compiler_scratch_stereo_screen_position_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_paired_screen_position_matches(const USILProgram *program, int instruction);
 /* On success, the optional output receives the later projection MUL index.
  * A rejected candidate leaves it unchanged. */
