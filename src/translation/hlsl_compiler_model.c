@@ -2137,21 +2137,35 @@ static bool compiler_screen_array_row(
 
 /* Paired output coordinates can share the same indexed homogeneous offset.
  * The eye-index MOV copies raw cbuffer bits, not a numeric float conversion. */
-bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *program, int start) {
+static bool compiler_paired_stereo_screen_position_matches(
+    const USILProgram *program, int start, int gap_count, bool packed_in_clip) {
     static const int clip_xxwx[4] = {0, 0, 3, 0};
     static const int xyxx[4] = {0, 1, 0, 0};
     static const int zzzw[4] = {2, 2, 2, 3};
     static const int zwzz[4] = {2, 3, 2, 2};
+    static const int xxwx[4] = {0, 0, 3, 0};
+    static const int yzyy[4] = {1, 2, 1, 1};
     static const int xwxx[4] = {0, 3, 0, 0};
     static const uint32_t half_words[4] = {0x3f000000u, 0u, 0x3f000000u, 0u};
     static const uint32_t shadow_words[4] = {0x3f000000u, 0xbf000000u, 0u, 0u};
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_VERTEX ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
-        program->shader_model_minor != 0 || start < 0 || program->instruction_count < 9 ||
-        start > program->instruction_count - 9) {
+        program->shader_model_minor != 0 || start < 0 || gap_count < 0 || gap_count > 8 ||
+        program->instruction_count < 9 + gap_count ||
+        start > program->instruction_count - 9 - gap_count) {
         return false;
     }
     const USILInstruction *instruction = program->instructions + start;
+    const USILInstruction *projection = instruction + 5 + gap_count;
+    const USILInstruction *nodes[9] = {instruction,
+        instruction + 1,
+        instruction + 2,
+        instruction + 3,
+        instruction + 4,
+        projection,
+        projection + 1,
+        projection + 2,
+        projection + 3};
     const USILOpcode opcodes[9] = {USIL_OP_MUL,
         USIL_OP_MAD,
         USIL_OP_MOV,
@@ -2163,7 +2177,7 @@ bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *prog
         USIL_OP_MAD};
     const int counts[9] = {3, 4, 2, 3, 4, 3, 3, 3, 4};
     for (int item = 0; item < 9; ++item) {
-        if (!compiler_instruction_shape(&instruction[item], opcodes[item], counts[item])) {
+        if (!compiler_instruction_shape(nodes[item], opcodes[item], counts[item])) {
             return false;
         }
     }
@@ -2171,7 +2185,11 @@ bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *prog
     const int work = instruction[0].operands[0].register_index;
     const int shadow = instruction[1].operands[0].register_index;
     const int shadow_output = instruction[4].operands[0].register_index;
-    const int screen_output = instruction[8].operands[0].register_index;
+    const int screen_output = projection[3].operands[0].register_index;
+    const int projected = packed_in_clip ? clip : work;
+    const int projected_mask = packed_in_clip ? (32 | 64) : (16 | 32);
+    const int *pack_components = packed_in_clip ? xxwx : xwxx;
+    const int *result_components = packed_in_clip ? yzyy : xyxx;
     if (clip < 0 || work < 0 || shadow < 0 || clip == work || clip == shadow || work == shadow ||
         shadow_output < 0 || screen_output < 0 || shadow_output == screen_output ||
         !compiler_destination(&instruction[0].operands[0], OPERAND_TYPE_TEMP, work, 16 | 64) ||
@@ -2191,33 +2209,88 @@ bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *prog
         !compiler_vector4_source(&instruction[4].operands[1], OPERAND_TYPE_TEMP, shadow, xyxx) ||
         !compiler_screen_array_row(&instruction[4].operands[2], clip, 0, xyxx) ||
         !compiler_vector4_source(&instruction[4].operands[3], OPERAND_TYPE_TEMP, shadow, zwzz) ||
-        !compiler_destination(&instruction[5].operands[0], OPERAND_TYPE_TEMP, clip, 32) ||
-        !compiler_scalar_source(&instruction[5].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
-        !compiler_static_screen_scalar(&instruction[5].operands[2]) ||
-        !compiler_destination(&instruction[6].operands[0], OPERAND_TYPE_TEMP, work, 128) ||
-        !compiler_scalar_source(&instruction[6].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
-        !compiler_half_scalar(&instruction[6].operands[2]) ||
-        instruction[6].operands[2].imm_values[0] != 0x3f000000u ||
-        !compiler_destination(&instruction[7].operands[0], OPERAND_TYPE_TEMP, work, 16 | 32) ||
-        !compiler_scalar_source(&instruction[7].operands[1], OPERAND_TYPE_TEMP, work, 2) ||
-        !compiler_vector4_source(&instruction[7].operands[2], OPERAND_TYPE_TEMP, work, xwxx) ||
+        !compiler_destination(&projection[0].operands[0], OPERAND_TYPE_TEMP, clip, 32) ||
+        !compiler_scalar_source(&projection[0].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
+        !compiler_static_screen_scalar(&projection[0].operands[2]) ||
+        !compiler_destination(&projection[1].operands[0], OPERAND_TYPE_TEMP, work, 128) ||
+        !compiler_scalar_source(&projection[1].operands[1], OPERAND_TYPE_TEMP, clip, 1) ||
+        !compiler_half_scalar(&projection[1].operands[2]) ||
+        projection[1].operands[2].imm_values[0] != 0x3f000000u ||
         !compiler_destination(
-            &instruction[8].operands[0], OPERAND_TYPE_OUTPUT, screen_output, 16 | 32) ||
-        !compiler_vector4_source(&instruction[8].operands[1], OPERAND_TYPE_TEMP, work, xyxx) ||
-        !compiler_screen_array_row(&instruction[8].operands[2], clip, 0, xyxx) ||
-        !compiler_vector4_source(&instruction[8].operands[3], OPERAND_TYPE_TEMP, shadow, zwzz)) {
+            &projection[2].operands[0], OPERAND_TYPE_TEMP, projected, projected_mask) ||
+        !compiler_scalar_source(&projection[2].operands[1], OPERAND_TYPE_TEMP, work, 2) ||
+        !compiler_vector4_source(
+            &projection[2].operands[2], OPERAND_TYPE_TEMP, work, pack_components) ||
+        !compiler_destination(
+            &projection[3].operands[0], OPERAND_TYPE_OUTPUT, screen_output, 16 | 32) ||
+        !compiler_vector4_source(
+            &projection[3].operands[1], OPERAND_TYPE_TEMP, projected, result_components) ||
+        !compiler_screen_array_row(&projection[3].operands[2], clip, 0, xyxx) ||
+        !compiler_vector4_source(&projection[3].operands[3], OPERAND_TYPE_TEMP, shadow, zwzz)) {
         return false;
     }
     const DXBCOperand *offset = &instruction[3].operands[2];
     const DXBCOperand *shadow_scale = &instruction[4].operands[2];
-    const DXBCOperand *screen_scale = &instruction[8].operands[2];
+    const DXBCOperand *screen_scale = &projection[3].operands[2];
     return offset->register_index == shadow_scale->register_index &&
            offset->register_index == screen_scale->register_index &&
            offset->rel_offset0 == shadow_scale->rel_offset0 &&
            offset->rel_offset0 == screen_scale->rel_offset0 &&
-           compiler_temp_value_is_dead_in_linear_tail(program, start + 9, clip, 0x03u) &&
-           compiler_temp_value_is_dead_in_linear_tail(program, start + 9, work, 0x0fu) &&
-           compiler_temp_value_is_dead_in_linear_tail(program, start + 9, shadow, 0x0fu);
+           compiler_temp_value_is_dead_in_linear_tail(
+               program, start + 9 + gap_count, clip, packed_in_clip ? 0x07u : 0x03u) &&
+           compiler_temp_value_is_dead_in_linear_tail(
+               program, start + 9 + gap_count, work, packed_in_clip ? 0x0du : 0x0fu) &&
+           compiler_temp_value_is_dead_in_linear_tail(
+               program, start + 9 + gap_count, shadow, 0x0fu);
+}
+
+bool hlsl_compiler_paired_stereo_screen_position_matches(const USILProgram *program, int start) {
+    return compiler_paired_stereo_screen_position_matches(program, start, 0, false);
+}
+
+bool hlsl_compiler_interleaved_stereo_screen_position_matches(
+    const USILProgram *program, int start, int *out_projection) {
+    if (!program || !program->instructions || start < 0 || program->instruction_count < 10 ||
+        start > program->instruction_count - 10) {
+        return false;
+    }
+    const USILInstruction *first = program->instructions + start;
+    if (!compiler_instruction_shape(first, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(first + 4, USIL_OP_MAD, 4)) {
+        return false;
+    }
+    const int clip = first[0].operands[1].register_index;
+    for (int gap_count = 1; gap_count <= 8; ++gap_count) {
+        if (program->instruction_count < 9 + gap_count ||
+            start > program->instruction_count - 9 - gap_count) {
+            return false;
+        }
+        const int projection = start + 5 + gap_count;
+        const USILInstruction *copy = &program->instructions[projection - 1];
+        unsigned int reads = 0u;
+        unsigned int writes = 0u;
+        if (!compiler_paired_screen_output_copy(copy, clip) ||
+            !compiler_instruction_temp_access_masks(program, copy, clip, &reads, &writes) ||
+            (reads & 0x01u) != 0u) {
+            return false;
+        }
+        if (!compiler_paired_stereo_screen_position_matches(program, start, gap_count, true)) {
+            continue;
+        }
+        const int output = program->instructions[projection + 3].operands[0].register_index;
+        for (int index = start + 5; index < projection; ++index) {
+            const DXBCOperand *destination = &program->instructions[index].operands[0];
+            if (destination->register_index == output &&
+                (destination->destination_mask & (16 | 32))) {
+                return false;
+            }
+        }
+        if (out_projection) {
+            *out_projection = projection;
+        }
+        return true;
+    }
+    return false;
 }
 
 /* Fog packing may reuse clip.xz for shadow coordinates and clip.w for
@@ -2697,29 +2770,44 @@ static void register_screen_projection_replacements(HLSLEmitterContext *ctx) {
 static void register_interleaved_paired_screen_replacements(HLSLEmitterContext *ctx) {
     for (int start = 0; start < ctx->program->instruction_count; ++start) {
         int projection = -1;
+        int prefix_count = 2;
+        int projection_count = 3;
+        const char *prefix = "dxbc_paired_projection_split_";
+        HLSLCompilerScreenProjectionKind kind = HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_INTERLEAVED;
         if (!hlsl_compiler_interleaved_paired_screen_position_matches(
                 ctx->program, start, &projection)) {
-            continue;
+            if (!hlsl_compiler_interleaved_stereo_screen_position_matches(
+                    ctx->program, start, &projection)) {
+                continue;
+            }
+            prefix_count = 5;
+            projection_count = 4;
+            prefix = "dxbc_paired_stereo_split_";
+            kind = HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_INTERLEAVED;
         }
         HLSLCompilerScreenProjection position = {
-            .kind = HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_INTERLEAVED,
-            .projection_instruction = projection};
-        const int written = snprintf(position.local_name,
-            sizeof(position.local_name),
-            "dxbc_paired_projection_split_%d",
-            start);
+            .kind = kind, .projection_instruction = projection};
+        const int written =
+            snprintf(position.local_name, sizeof(position.local_name), "%s%d", prefix, start);
         if (written < 0 || (size_t)written >= sizeof(position.local_name) ||
             hlsl_local_identifier_conflicts(ctx, position.local_name)) {
             continue;
         }
-        int claimed[5] = {start, start + 1, projection, projection + 1, projection + 2};
-        if (!replacement_instructions_available(ctx, claimed, 5) ||
-            !claim_replacement(ctx, start, claimed, 5, true)) {
+        int claimed[9];
+        for (int item = 0; item < prefix_count; ++item) {
+            claimed[item] = start + item;
+        }
+        for (int item = 0; item < projection_count; ++item) {
+            claimed[prefix_count + item] = projection + item;
+        }
+        const int claimed_count = prefix_count + projection_count;
+        if (!replacement_instructions_available(ctx, claimed, claimed_count) ||
+            !claim_replacement(ctx, start, claimed, claimed_count, true)) {
             continue;
         }
         position.valid = true;
         ctx->compiler_model.screen_projections[start] = position;
-        start = projection + 2;
+        start = projection + projection_count - 1;
     }
 }
 
@@ -3861,9 +3949,12 @@ static void emit_paired_stereo_screen_position(
     const USILInstruction *instruction = ctx->program->instructions + start;
     const bool aliased = position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_ALIASED;
     const int scale_instruction = aliased ? 7 : 4;
-    const int projection_instruction = aliased ? 4 : 5;
+    const bool interleaved =
+        position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_INTERLEAVED;
+    const int projection_instruction =
+        interleaved ? position->projection_instruction - start : (aliased ? 4 : 5);
     const int shadow_instruction = aliased ? 8 : 4;
-    const int screen_instruction = aliased ? 7 : 8;
+    const int screen_instruction = interleaved ? projection_instruction + 3 : (aliased ? 7 : 8);
     DXBCOperand clip_operand = instruction[0].operands[1];
     DXBCOperand scale_operand = instruction[scale_instruction].operands[2];
     DXBCOperand eye_operand = instruction[2].operands[1];
@@ -3956,7 +4047,8 @@ bool emit_compiler_screen_position_lowering(HLSLEmitterContext *ctx,
                 position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_INTERLEAVED) {
                 emit_paired_screen_position(ctx, instruction_index, position);
             } else if (position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO ||
-                       position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_ALIASED) {
+                       position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_ALIASED ||
+                       position->kind == HLSL_COMPILER_SCREEN_PROJECTION_PAIRED_STEREO_INTERLEAVED) {
                 emit_paired_stereo_screen_position(ctx, instruction_index, position);
             } else {
                 emit_stereo_screen_position(ctx, instruction_index, position);
