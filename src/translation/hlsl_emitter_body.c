@@ -2198,6 +2198,26 @@ static int emit_row_struct_index_capture(HLSLEmitterContext *ctx,
   return sb_ok(ctx->sb) ? 1 : -1;
 }
 
+static bool emit_matrix_index_capture(HLSLEmitterContext *ctx, int index) {
+    if (!ctx->matrix_index_captures || !ctx->matrix_index_captures[index].source) {
+        return true;
+    }
+    const HLSLMatrixIndexCapture *capture = &ctx->matrix_index_captures[index];
+    StringBuilder source;
+    sb_init(&source);
+    bool success = format_operand_hlsl_sb(ctx, capture->source, true, false, 0, false, &source);
+    if (success) {
+        sb_append_spaces(ctx->sb, ctx->indent);
+        sb_appendf(ctx->sb, "uint %s = asuint(%s)", capture->name, source.buf);
+        if (capture->mask != UINT32_MAX) {
+            sb_appendf(ctx->sb, " & %uu", capture->mask);
+        }
+        sb_append(ctx->sb, ";\n");
+    }
+    sb_free(&source);
+    return success && sb_ok(ctx->sb);
+}
+
 void emit_instructions(HLSLEmitterContext* ctx) {
   const USILProgram* program = ctx->program;
   StringBuilder* sb = ctx->sb;
@@ -2261,8 +2281,20 @@ void emit_instructions(HLSLEmitterContext* ctx) {
     }
   }
 
+  if (!hlsl_prepare_matrix_index_captures(ctx)) {
+      hlsl_emit_fail(ctx,
+          HLSL_EMIT_STATUS_ALLOCATION_FAILED,
+          HLSL_EMIT_PHASE_INSTRUCTION_EMISSION,
+          HLSL_EMIT_REASON_ALLOCATION_FAILED);
+      return;
+  }
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
+    if (!emit_matrix_index_capture(ctx, i)) {
+        hlsl_emit_fail_instruction(
+            ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+        return;
+    }
 
     const bool split_transform_lowered =
         emit_compiler_split_matrix_transform(ctx, i);

@@ -639,16 +639,26 @@ static bool dynamic_matrix_temp_scalar(const DXBCOperand *operand,
     return true;
 }
 
-static bool dynamic_matrix_writes_temp_lane(
-    const USILInstruction *instruction, int register_index, int component) {
-    if (!instruction || instruction->operand_count < 1 ||
-        !inst_writes_to_dest(instruction)) {
-        return false;
+static bool dynamic_matrix_writes_temp_lane(const USILProgram *program,
+    const USILInstruction *instruction,
+    int register_index,
+    int component) {
+    if (!instruction) {
+        return true;
     }
-    const DXBCOperand *destination = &instruction->operands[0];
-    return destination->type == OPERAND_TYPE_TEMP &&
-           destination->register_index == register_index &&
-           (destination->destination_mask & (16 << component)) != 0;
+    for (int index = 0; index < instruction->operand_count; ++index) {
+        USILOperandUseInfo use;
+        if (!usil_instruction_operand_use(program, instruction, index, &use)) {
+            return true;
+        }
+        const DXBCOperand *destination = &instruction->operands[index];
+        if (use.use == USIL_OPERAND_USE_DESTINATION && destination->type == OPERAND_TYPE_TEMP &&
+            destination->register_index == register_index &&
+            (destination->destination_mask & (16 << component)) != 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool dynamic_matrix_flow_boundary(const USILInstruction *instruction) {
@@ -675,89 +685,205 @@ static bool dynamic_matrix_flow_boundary(const USILInstruction *instruction) {
     }
 }
 
-/* A source matrix array is flattened by D3DCompiler into 16-byte rows.  The
- * array index therefore appears in DXBC as an in-place left shift by
- * log2(matrix_rows), followed by row-relative cbuffer operands.  Recover the
- * pre-shift operand only when the nearest reaching definition is exactly that
- * shift and both it and its source remain in one straight-line region. */
-static const DXBCOperand *dynamic_matrix_array_index_source(
-    const HLSLEmitterContext *ctx, const DXBCOperand *relative,
-    uint32_t matrix_rows) {
-    if (!ctx || !ctx->program || ctx->current_instruction_index <= 0 ||
-        matrix_rows < 2 || matrix_rows > 4 ||
+typedef struct {
+    const DXBCOperand *source;
+    int definition;
+    uint32_t mask;
+    bool capture;
+} DynamicMatrixIndex;
+
+static bool dynamic_matrix_immediate(const DXBCOperand *operand, uint32_t *value) {
+    if (!operand || operand->type != OPERAND_TYPE_IMMEDIATE32 || operand->imm_value_count != 1 ||
+        operand->immediate_word_count != 1 ||
+        operand->imm_values[0] != operand->immediate_words[0] || operand->register_index_dim != 0 ||
+        operand->has_abs || operand->has_neg || operand->min_precision != 0 ||
+        operand->extended_tokens || operand->extended_token_count != 0 || operand->rel_op0 ||
+        operand->rel_op1 || operand->rel_op2) {
+        return false;
+    }
+    *value = operand->immediate_words[0];
+    return true;
+}
+
+static bool dynamic_matrix_index_source(const DXBCOperand *operand) {
+    if (!operand || operand->swizzle_mode != 2 || operand->swizzle[0] > 3 ||
+        operand->min_precision != 0 || operand->has_abs || operand->has_neg ||
+        operand->extended_tokens || operand->extended_token_count != 0 || operand->rel_op0 ||
+        operand->rel_op1 || operand->rel_op2) {
+        return false;
+    }
+    const int dimensions = operand->type == OPERAND_TYPE_CONSTANT_BUFFER ? 2 : 1;
+    if ((operand->type != OPERAND_TYPE_TEMP && operand->type != OPERAND_TYPE_INPUT &&
+            operand->type != OPERAND_TYPE_CONSTANT_BUFFER) ||
+        operand->register_index_dim != dimensions ||
+        operand->index_values[0] != (uint32_t)operand->register_index) {
+        return false;
+    }
+    for (int index = 0; index < dimensions; ++index) {
+        if (!operand->index_has_immediate[index] || operand->index_value_exceeds_int[index] ||
+            operand->index_representations[index] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Matrix arrays flatten to 16-byte rows. Recover only the nearest scalar
+ * ISHL, or BFI(width, log2(rows), source, 0), in the same straight-line region.
+ * BFI contributes the low width bits of source. Capture at the definition
+ * when re-reading source later would see an overwritten value. Keep the
+ * original scale: its other consumers must retain their original row bits. */
+static bool dynamic_matrix_array_index(const HLSLEmitterContext *ctx,
+    const DXBCOperand *relative,
+    uint32_t matrix_rows,
+    int use_instruction,
+    DynamicMatrixIndex *result) {
+    if (!ctx || !ctx->program || !result || use_instruction <= 0 ||
+        use_instruction >= ctx->program->instruction_count || matrix_rows < 2 || matrix_rows > 4 ||
         (matrix_rows & (matrix_rows - 1u)) != 0u) {
-        return NULL;
+        return false;
     }
     int relative_register = -1;
     int relative_component = -1;
-    if (!dynamic_matrix_temp_scalar(relative, &relative_register,
-                                    &relative_component)) {
-        return NULL;
+    if (!dynamic_matrix_temp_scalar(relative, &relative_register, &relative_component)) {
+        return false;
     }
-    uint32_t shift_amount = matrix_rows == 4 ? 2u : 1u;
-    for (int instruction_index = ctx->current_instruction_index - 1;
-         instruction_index >= 0; --instruction_index) {
-        const USILInstruction *instruction =
-            &ctx->program->instructions[instruction_index];
-        if (dynamic_matrix_flow_boundary(instruction)) return NULL;
+    const uint32_t shift = matrix_rows == 4 ? 2u : 1u;
+    for (int index = use_instruction - 1; index >= 0; --index) {
+        const USILInstruction *instruction = &ctx->program->instructions[index];
+        if (dynamic_matrix_flow_boundary(instruction)) {
+            return false;
+        }
         if (!dynamic_matrix_writes_temp_lane(
-                instruction, relative_register, relative_component)) {
+                ctx->program, instruction, relative_register, relative_component)) {
             continue;
         }
         const DXBCOperand *destination = &instruction->operands[0];
-        const DXBCOperand *amount = instruction->operand_count == 3
-                                        ? &instruction->operands[2]
-                                        : NULL;
-        if (instruction->opcode != USIL_OP_ISHL ||
-            instruction->operand_count != 3 || instruction->saturate ||
-            instruction->precise_mask != 0 ||
-            destination->register_index_dim != 1 ||
-            destination->index_representations[0] != 0 ||
-            !destination->index_has_immediate[0] ||
-            destination->index_value_exceeds_int[0] ||
+        if (instruction->saturate || instruction->precise_mask != 0 ||
+            destination->register_index_dim != 1 || destination->index_representations[0] != 0 ||
+            !destination->index_has_immediate[0] || destination->index_value_exceeds_int[0] ||
             destination->index_values[0] != (uint32_t)relative_register ||
             destination->swizzle_mode != 0 ||
-            destination->destination_mask !=
-                (uint8_t)(16 << relative_component) ||
-            destination->has_abs || destination->has_neg ||
-            destination->extended_tokens ||
-            destination->extended_token_count != 0 || destination->rel_op0 ||
-            destination->rel_op1 || destination->rel_op2 || !amount ||
-            amount->type != OPERAND_TYPE_IMMEDIATE32 ||
-            amount->imm_value_count != 1 ||
-            amount->immediate_word_count != 1 ||
-            amount->imm_values[0] != shift_amount ||
-            amount->immediate_words[0] != shift_amount ||
-            amount->register_index_dim != 0 || amount->has_abs ||
-            amount->has_neg || amount->extended_tokens ||
-            amount->extended_token_count != 0 || amount->rel_op0 ||
-            amount->rel_op1 || amount->rel_op2) {
-            return NULL;
+            destination->destination_mask != (uint8_t)(16 << relative_component) ||
+            destination->has_abs || destination->has_neg || destination->min_precision != 0 ||
+            destination->extended_tokens || destination->extended_token_count != 0 ||
+            destination->rel_op0 || destination->rel_op1 || destination->rel_op2) {
+            return false;
         }
-
-        const DXBCOperand *source = &instruction->operands[1];
+        DynamicMatrixIndex candidate = {0};
+        candidate.definition = index;
+        candidate.mask = UINT32_MAX;
+        uint32_t amount = 0;
+        if (instruction->opcode == USIL_OP_ISHL && instruction->operand_count == 3 &&
+            dynamic_matrix_immediate(&instruction->operands[2], &amount) && amount == shift) {
+            candidate.source = &instruction->operands[1];
+        } else if (instruction->opcode == USIL_OP_BFI && instruction->operand_count == 5) {
+            uint32_t width = 0;
+            uint32_t base = 0;
+            if (!dynamic_matrix_immediate(&instruction->operands[1], &width) || width == 0 ||
+                width > 32u - shift ||
+                !dynamic_matrix_immediate(&instruction->operands[2], &amount) || amount != shift ||
+                !dynamic_matrix_immediate(&instruction->operands[4], &base) || base != 0) {
+                return false;
+            }
+            candidate.source = &instruction->operands[3];
+            candidate.mask = (UINT32_C(1) << width) - 1u;
+            candidate.capture = true;
+        } else {
+            return false;
+        }
         int source_register = -1;
         int source_component = -1;
-        if (dynamic_matrix_temp_scalar(source, &source_register,
-                                       &source_component)) {
-            if (source_register == relative_register &&
-                source_component == relative_component) {
-                return NULL;
-            }
-            for (int later = instruction_index + 1;
-                 later < ctx->current_instruction_index; ++later) {
-                const USILInstruction *candidate =
-                    &ctx->program->instructions[later];
-                if (dynamic_matrix_flow_boundary(candidate) ||
-                    dynamic_matrix_writes_temp_lane(
-                        candidate, source_register, source_component)) {
-                    return NULL;
+        if (dynamic_matrix_temp_scalar(candidate.source, &source_register, &source_component)) {
+            candidate.capture = candidate.capture || (source_register == relative_register &&
+                                                         source_component == relative_component);
+            for (int later = index + 1; later < use_instruction; ++later) {
+                if (dynamic_matrix_writes_temp_lane(ctx->program,
+                        &ctx->program->instructions[later],
+                        source_register,
+                        source_component)) {
+                    candidate.capture = true;
                 }
             }
         }
-        return source;
+        if (!dynamic_matrix_index_source(candidate.source)) {
+            return false;
+        }
+        *result = candidate;
+        return true;
     }
-    return NULL;
+    return false;
+}
+
+bool hlsl_prepare_matrix_index_captures(HLSLEmitterContext *ctx) {
+    if (!ctx || !ctx->program || ctx->matrix_index_captures) {
+        return false;
+    }
+    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+        const USILInstruction *instruction = &ctx->program->instructions[index];
+        for (int operand_index = 0; operand_index < instruction->operand_count; ++operand_index) {
+            const DXBCOperand *operand = &instruction->operands[operand_index];
+            if (operand->type != OPERAND_TYPE_CONSTANT_BUFFER || !operand->rel_op1) {
+                continue;
+            }
+            const HLSLCBufferLayout *buffer =
+                get_cbuffer_emission_layout(ctx, operand->register_index);
+            if (!buffer || buffer->row_struct_storage) {
+                continue;
+            }
+            int offset = 0;
+            const char *name = resolve_cb_variable_ctx(
+                ctx, operand->register_index, operand->rel_offset0, -1, &offset);
+            DecodedVariableLayout layout = {0};
+            DynamicMatrixIndex candidate = {0};
+            if (!name || !resolve_variable_layout_ctx(ctx, name, &layout) || !layout.is_matrix ||
+                layout.array_size == 0 ||
+                !dynamic_matrix_array_index(
+                    ctx, operand->rel_op1, layout.rows, index, &candidate) ||
+                !candidate.capture) {
+                continue;
+            }
+            if (!ctx->matrix_index_captures) {
+                ctx->matrix_index_captures = calloc(
+                    (size_t)ctx->program->instruction_count, sizeof(*ctx->matrix_index_captures));
+                if (!ctx->matrix_index_captures) {
+                    return false;
+                }
+            }
+            HLSLMatrixIndexCapture *capture = &ctx->matrix_index_captures[candidate.definition];
+            if (capture->source &&
+                (capture->source != candidate.source || capture->mask != candidate.mask)) {
+                return false;
+            }
+            if (!capture->source) {
+                bool named = false;
+                for (unsigned attempt = 0; attempt < 1024; ++attempt) {
+                    const int written = attempt == 0 ? snprintf(capture->name,
+                                                           sizeof(capture->name),
+                                                           "dxbc_matrix_index_i%d",
+                                                           candidate.definition)
+                                                     : snprintf(capture->name,
+                                                           sizeof(capture->name),
+                                                           "dxbc_matrix_index_i%d_dxbc_%u",
+                                                           candidate.definition,
+                                                           attempt);
+                    if (written < 0 || (size_t)written >= sizeof(capture->name)) {
+                        return false;
+                    }
+                    if (!hlsl_local_identifier_conflicts(ctx, capture->name)) {
+                        named = true;
+                        break;
+                    }
+                }
+                if (!named) {
+                    return false;
+                }
+            }
+            capture->source = candidate.source;
+            capture->mask = candidate.mask;
+        }
+    }
+    return true;
 }
 
 static bool format_serialized_row_struct_row(
@@ -1299,19 +1425,27 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
                  * layout.  Vector arrays remain a direct one-row mapping. */
                 DecodedVariableLayout dynamic_layout;
                 memset(&dynamic_layout, 0, sizeof(dynamic_layout));
-                const DXBCOperand *matrix_index_source = NULL;
+                DynamicMatrixIndex matrix_index_plan = {0};
+                bool has_matrix_index = false;
                 if (var_name) {
                     if (!resolve_variable_layout_ctx(
                             ctx, var_name, &dynamic_layout)) {
                         var_name = NULL;
                     } else if (dynamic_layout.is_matrix) {
-                        matrix_index_source =
-                            dynamic_layout.array_size > 0
-                                ? dynamic_matrix_array_index_source(
-                                      ctx, op->rel_op1,
-                                      dynamic_layout.rows)
-                                : NULL;
-                        if (!matrix_index_source) var_name = NULL;
+                        has_matrix_index =
+                            dynamic_layout.array_size > 0 && dynamic_matrix_array_index(ctx,
+                                                                 op->rel_op1,
+                                                                 dynamic_layout.rows,
+                                                                 ctx->current_instruction_index,
+                                                                 &matrix_index_plan);
+                        if (has_matrix_index && matrix_index_plan.capture) {
+                            has_matrix_index =
+                                ctx->matrix_index_captures &&
+                                ctx->matrix_index_captures[matrix_index_plan.definition].source;
+                        }
+                        if (!has_matrix_index) {
+                            var_name = NULL;
+                        }
                     }
                 }
                 StringBuilder relative;
@@ -1344,11 +1478,19 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
                     }
                     sb_clear(&idx);
                     var_name = NULL;
-                } else if (var_name && matrix_index_source) {
+                } else if (var_name && has_matrix_index) {
                     StringBuilder matrix_index;
                     sb_init(&matrix_index);
-                    bool matrix_index_ok = format_relative_operand_hlsl_sb(
-                        ctx, matrix_index_source, &matrix_index);
+                    bool matrix_index_ok = true;
+                    if (matrix_index_plan.capture) {
+                        matrix_index_ok = hlsl_builder_format_checked(ctx,
+                            &matrix_index,
+                            "%s",
+                            ctx->matrix_index_captures[matrix_index_plan.definition].name);
+                    } else {
+                        matrix_index_ok = format_relative_operand_hlsl_sb(
+                            ctx, matrix_index_plan.source, &matrix_index);
+                    }
                     formatting_ok = formatting_ok && matrix_index_ok;
                     uint32_t first_row = dynamic_layout.byte_offset / 16u;
                     uint32_t fixed_row = (uint32_t)op->rel_offset0;
@@ -1399,8 +1541,7 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
                         hlsl_builder_format_checked(
                             ctx, &idx, "[asint(%s)]",
                             hlsl_builder_text(&relative));
-                } else if (builtin_cb &&
-                           ctx->omit_unity_builtin_declarations) {
+                } else if (builtin_cb && ctx->omit_unity_builtin_declarations) {
                     if (relative_ok)
                         hlsl_builder_format_checked(
                             ctx, &reg, "get_cb%d(asint(%s) + %d)",

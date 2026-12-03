@@ -230,6 +230,14 @@ typedef enum HLSLExpressionKind {
     HLSL_EXPRESSION_INTEGER_BITS_AS_FLOAT
 } HLSLExpressionKind;
 
+/* A pre-scale scalar captured at its reaching definition. The program owns
+ * source; one emission owns the instruction-count-sized capture table. */
+typedef struct {
+    const DXBCOperand *source;
+    uint32_t mask;
+    char name[96];
+} HLSLMatrixIndexCapture;
+
 typedef struct {
     int stride;
     int field_count;
@@ -369,6 +377,7 @@ typedef struct HLSLEmitterContext {
     bool is_formatting_dest;
     int indent;
     bool* skip_instruction;
+    HLSLMatrixIndexCapture *matrix_index_captures;
 
     // Deterministic cbuffer register → metadata name mapping
     CBufferRegMapEntry* cb_reg_map;
@@ -767,6 +776,8 @@ bool hlsl_ray_box_intersection_lift_matches(const USILProgram* program);
  * deliberately outside the contract. */
 bool hlsl_volume_slice_sampling_lift_matches(const USILProgram* program);
 void emit_exact_structural_helpers(HLSLEmitterContext* ctx);
+bool hlsl_local_identifier_conflicts(const HLSLEmitterContext *ctx, const char *candidate);
+bool hlsl_prepare_matrix_index_captures(HLSLEmitterContext *ctx);
 void emit_instructions(HLSLEmitterContext* ctx);
 /* Private pure phase scope over the original validated stage program. The
  * destination callbacks validate and format actual stage-owned writes; omitted

@@ -781,8 +781,7 @@ static bool compiler_identifier_conflicts_with_generated_locals(
     return false;
 }
 
-static bool compiler_typed_loop_alias_conflicts(
-    const HLSLEmitterContext *ctx, const char *candidate) {
+bool hlsl_local_identifier_conflicts(const HLSLEmitterContext *ctx, const char *candidate) {
     static const char *const hlsl_keywords[] = {
         "asm", "bool", "break", "buffer", "cbuffer", "case", "catch",
         "class", "const", "continue", "default", "discard", "do",
@@ -802,6 +801,14 @@ static bool compiler_typed_loop_alias_conflicts(
         if (strcmp(candidate,
                    ctx->reserved_preprocessor_identifiers[identifier]) == 0) {
             return true;
+        }
+    }
+    if (ctx->matrix_index_captures) {
+        for (int index = 0; index < ctx->program->instruction_count; ++index) {
+            const HLSLMatrixIndexCapture *capture = &ctx->matrix_index_captures[index];
+            if (capture->source && strcmp(candidate, capture->name) == 0) {
+                return true;
+            }
         }
     }
     return compiler_identifier_conflicts_with_cbuffer(ctx, candidate) ||
@@ -827,7 +834,8 @@ static bool compiler_allocate_typed_loop_alias(
             alias[0] = '\0';
             return false;
         }
-        if (!compiler_typed_loop_alias_conflicts(ctx, alias)) return true;
+        if (!hlsl_local_identifier_conflicts(ctx, alias))
+            return true;
     }
     alias[0] = '\0';
     return false;

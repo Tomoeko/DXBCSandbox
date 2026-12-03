@@ -2027,6 +2027,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   free_cbuffer_emission_layouts(ctx);
   free_hlsl_generation_state(ctx);
   free(ctx->skip_instruction);
+  free(ctx->matrix_index_captures);
   free(ctx->modulo_divisor);
   free(ctx->inst_reg_permutation);
   free(ctx->inst_reg_is_scrambled);

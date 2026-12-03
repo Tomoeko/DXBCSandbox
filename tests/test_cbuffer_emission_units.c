@@ -1610,6 +1610,178 @@ static int verify_dynamic_matrix_array_recovers_shift_source(void) {
   return 0;
 }
 
+static int verify_dynamic_matrix_index_capture(void) {
+    for (int overwritten = 0; overwritten < 4; ++overwritten) {
+        USILProgram program;
+        USILInstruction instructions[3];
+        USILConstantBuffer cbuffer;
+        DXBCOperand relative;
+        DXBCSignatureElement output_signature;
+        init_row_struct_candidate(
+            &program, instructions, &cbuffer, &relative, &output_signature, 8, 2, 1);
+        if (overwritten) {
+            instructions[2] = instructions[1];
+            instructions[1] = instructions[0];
+            instructions[0].operands[1].swizzle[0] = 1;
+            instructions[1].opcode = USIL_OP_MOV;
+            instructions[1].operand_count = 2;
+            instructions[1].operands[0].destination_mask = 0x20;
+            instructions[1].operands[1] = instructions[0].operands[2];
+            if (overwritten == 3) {
+                instructions[1].opcode = USIL_OP_IMUL;
+                instructions[1].operand_count = 4;
+                instructions[1].operands[3] = instructions[1].operands[1];
+                instructions[1].operands[2] = instructions[1].operands[1];
+                instructions[1].operands[1] = instructions[1].operands[0];
+                memset(&instructions[1].operands[0], 0, sizeof(DXBCOperand));
+                instructions[1].operands[0].type = OPERAND_TYPE_NULL;
+            }
+            program.instruction_count = 3;
+            program.instruction_alloc = 3;
+        }
+        SerializedProgramParameters stage;
+        SerializedConstantBuffer stage_buffer;
+        SerializedResourceParam stage_resource;
+        SerializedVariable matrix;
+        init_matrix(&matrix, "matrixValues", 0, 4, 2);
+        if (overwritten == 2) {
+            matrix.name = "dxbc_matrix_index_i0";
+        }
+        init_params(&stage, &stage_buffer, &stage_resource, &matrix, 1, "$Globals");
+        StringBuilder output;
+        sb_init(&output);
+        CHECK(hlsl_emit(&program, &output, &stage, NULL, NULL));
+        if (overwritten == 2) {
+            CHECK(strstr(output.buf, "uint dxbc_matrix_index_i0_dxbc_1 = asuint(asint(r0.y))") !=
+                  NULL);
+            CHECK(strstr(output.buf,
+                      "transpose(dxbc_matrix_index_i0[asint(dxbc_matrix_index_i0_dxbc_1)])[1]") !=
+                  NULL);
+        } else {
+            CHECK(strstr(output.buf, "uint dxbc_matrix_index_i0 = asuint(asint(r0.") != NULL);
+            CHECK(strstr(output.buf, "transpose(matrixValues[asint(dxbc_matrix_index_i0)])[1]") !=
+                  NULL);
+        }
+        CHECK(strstr(output.buf, "get_cb0(asint(asint(r0.x)) + 1)") == NULL);
+        const char *capture = strstr(output.buf, "uint dxbc_matrix_index_i0");
+        const char *scale = strstr(capture, "r0.x =");
+        CHECK(scale != NULL && capture < scale);
+        sb_free(&output);
+    }
+    return 0;
+}
+
+static int verify_dynamic_matrix_bfi_index(void) {
+    for (int mutation = 0; mutation < 10; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[3];
+        USILConstantBuffer cbuffer;
+        DXBCOperand relative;
+        DXBCSignatureElement output_signature;
+        init_row_struct_candidate(
+            &program, instructions, &cbuffer, &relative, &output_signature, 8, 2, 1);
+        program.shader_model_major = 5;
+        instructions[0].opcode = USIL_OP_BFI;
+        instructions[0].operand_count = 5;
+        instructions[0].operands[3] = instructions[0].operands[1];
+        instructions[0].operands[3].swizzle[0] = 1;
+        instructions[0].operands[1] = instructions[0].operands[2];
+        instructions[0].operands[1].imm_values[0] = 1;
+        instructions[0].operands[1].immediate_words[0] = 1;
+        instructions[0].operands[4] = instructions[0].operands[1];
+        instructions[0].operands[4].imm_values[0] = 0;
+        instructions[0].operands[4].immediate_words[0] = 0;
+        if (mutation == 1 || mutation == 2) {
+            instructions[0].operands[1].imm_values[0] = mutation == 1 ? 0 : 31;
+            instructions[0].operands[1].immediate_words[0] = mutation == 1 ? 0 : 31;
+        }
+        if (mutation == 3) {
+            instructions[0].operands[2].imm_values[0] = 1;
+            instructions[0].operands[2].immediate_words[0] = 1;
+        }
+        if (mutation == 4) {
+            instructions[0].operands[4].imm_values[0] = 1;
+            instructions[0].operands[4].immediate_words[0] = 1;
+        }
+        if (mutation == 5)
+            instructions[0].operands[3].has_abs = true;
+        if (mutation == 6)
+            instructions[0].precise_mask = 0x10;
+        if (mutation == 7)
+            instructions[0].operands[0].destination_mask = 0x30;
+        if (mutation == 8) {
+            instructions[2] = instructions[1];
+            memset(&instructions[1], 0, sizeof(instructions[1]));
+            instructions[1].opcode = USIL_OP_DISCARD;
+            instructions[1].operand_count = 1;
+            instructions[1].operands[0] = instructions[0].operands[3];
+            instructions[1].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+            program.instruction_count = 3;
+            program.instruction_alloc = 3;
+        }
+        if (mutation == 9) {
+            instructions[2] = instructions[1];
+            instructions[1] = instructions[0];
+            instructions[1].opcode = USIL_OP_IMUL;
+            instructions[1].operand_count = 4;
+            instructions[1].operands[3] = instructions[0].operands[1];
+            instructions[1].operands[2] = instructions[0].operands[1];
+            instructions[1].operands[1] = instructions[0].operands[0];
+            memset(&instructions[1].operands[0], 0, sizeof(DXBCOperand));
+            instructions[1].operands[0].type = OPERAND_TYPE_NULL;
+            program.instruction_count = 3;
+            program.instruction_alloc = 3;
+        }
+        SerializedProgramParameters stage;
+        SerializedConstantBuffer stage_buffer;
+        SerializedResourceParam stage_resource;
+        SerializedVariable matrix;
+        init_matrix(&matrix, "matrixValues", 0, 4, 2);
+        init_params(&stage, &stage_buffer, &stage_resource, &matrix, 1, "$Globals");
+        StringBuilder output;
+        sb_init(&output);
+        const bool emitted = hlsl_emit(&program, &output, &stage, NULL, NULL);
+        if (mutation == 0) {
+            CHECK(emitted);
+            CHECK(strstr(output.buf, "uint dxbc_matrix_index_i0 = asuint(asint(r0.y)) & 1u;") !=
+                  NULL);
+            CHECK(strstr(output.buf, "transpose(matrixValues[asint(dxbc_matrix_index_i0)])[1]") !=
+                  NULL);
+        } else if (emitted) {
+            CHECK(strstr(output.buf, "dxbc_matrix_index_i") == NULL);
+            CHECK(strstr(output.buf, "get_cb0(asint(asint(r0.x)) + 1)") != NULL);
+        }
+        sb_free(&output);
+    }
+    return 0;
+}
+
+static int verify_dynamic_matrix_constant_index_source(void) {
+    USILProgram program;
+    USILInstruction instructions[2];
+    USILConstantBuffer cbuffer;
+    DXBCOperand relative;
+    DXBCSignatureElement output_signature;
+    init_row_struct_candidate(
+        &program, instructions, &cbuffer, &relative, &output_signature, 9, 2, 1);
+    init_cbuffer_operand(&instructions[0].operands[1], 0, 8);
+    instructions[0].operands[1].swizzle_mode = 2;
+    SerializedProgramParameters stage;
+    SerializedConstantBuffer stage_buffer;
+    SerializedResourceParam stage_resource;
+    SerializedVariable variables[2];
+    init_matrix(&variables[0], "matrixValues", 0, 4, 2);
+    init_vector(&variables[1], "matrixIndex", 128, 1, 0);
+    init_params(&stage, &stage_buffer, &stage_resource, variables, 2, "$Globals");
+    StringBuilder output;
+    sb_init(&output);
+    CHECK(hlsl_emit(&program, &output, &stage, NULL, NULL));
+    CHECK(strstr(output.buf, "transpose(matrixValues[asint(asint(matrixIndex))])[1]") != NULL);
+    CHECK(strstr(output.buf, "dxbc_matrix_index_i") == NULL);
+    sb_free(&output);
+    return 0;
+}
+
 static int verify_pruned_tail_keeps_full_declaration(void) {
   USILProgram program;
   USILInstruction instruction;
@@ -1947,6 +2119,9 @@ int main(void) {
   CHECK(verify_row_struct_near_misses_keep_raw_rows() == 0);
   CHECK(verify_dynamic_matrix_array_uses_row_exact_helper() == 0);
   CHECK(verify_dynamic_matrix_array_recovers_shift_source() == 0);
+  CHECK(verify_dynamic_matrix_index_capture() == 0);
+  CHECK(verify_dynamic_matrix_bfi_index() == 0);
+  CHECK(verify_dynamic_matrix_constant_index_source() == 0);
   CHECK(verify_pruned_tail_keeps_full_declaration() == 0);
   CHECK(verify_serialized_shell_tail_does_not_expand_active_rows() == 0);
   CHECK(verify_vector_array_tail_and_bool_layout() == 0);
