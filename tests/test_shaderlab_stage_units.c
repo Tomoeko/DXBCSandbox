@@ -1501,7 +1501,20 @@ static int test_high_level_shaderlab_candidate(int shape) {
       CHECK(strstr(standalone.buf, "HLSLPROGRAM") != NULL);
       CHECK(strstr(standalone.buf, "UnityShaderVariables.cginc") == NULL);
       CHECK(strstr(standalone.buf, "UnityCG.cginc") == NULL);
+      CHECK(strstr(standalone.buf, "#pragma multi_compile_instancing") == NULL);
+      sb_free(&standalone);
+      sb_init(&standalone);
+      passes[0].has_instancing_variant = true;
+      CHECK(shaderlab_emit_candidate_with_diagnostic(
+          &shader, entries, 2, segments, segment_lengths, 2, &standalone, &diagnostic));
+      CHECK(count_text(standalone.buf, "#pragma multi_compile_instancing") == 1u);
+      sb_free(&standalone);
+      sb_init(&standalone);
       passes[0].has_stage_keyword_state_masks = false;
+      CHECK(shaderlab_emit_candidate_with_diagnostic(
+          &shader, entries, 2, segments, segment_lengths, 2, &standalone, &diagnostic));
+      CHECK(strstr(standalone.buf, "#pragma multi_compile_instancing") == NULL);
+      passes[0].has_instancing_variant = false;
       sb_free(&standalone);
   }
   sb_append(&repeated, prefix);

@@ -816,9 +816,13 @@ static bool shaderlab_emit_internal(const SerializedShader *shader,
         }
       }
       CAPTURE(KEYWORD_PRAGMAS, -1, i, j, -1);
-      if (!require_complete_stages && pass->has_instancing_variant) {
-        append_indent(sb, 3);
-        sb_append(sb, "#pragma multi_compile_instancing\n");
+      /* Stage-scoped player shaders still need the pragma that preserves
+       * Unity's serialized instancing flag. Their variant plan and the build
+       * filter independently retain the requested keyword domain. */
+      if (pass->has_instancing_variant &&
+          (!require_complete_stages || pass->has_stage_keyword_state_masks)) {
+          append_indent(sb, 3);
+          sb_append(sb, "#pragma multi_compile_instancing\n");
       }
       if (pass->has_procedural_instancing_variant) {
         append_indent(sb, 3);

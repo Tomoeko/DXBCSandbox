@@ -1625,6 +1625,36 @@ int main(void) {
                  "sampler_dxbc_s7_point_clampu_clampv_clampw") == 0);
     free_sampler_name_map(&sample_context);
 
+    /* A sampler shared with a lower t-register still belongs to the texture
+     * named by the unique serialized sampler association. The owner need not
+     * itself be sampled by this variant. */
+    params.res_count = 2;
+    params.resources[0].sampler_index = UINT32_MAX;
+    params.resources[1].sampler_index = 7;
+    CHECK(build_sampler_name_map(&sample_context));
+    CHECK(strcmp(sample_context.sampler_names[7], "sampler_DetailTex") == 0);
+    program.instruction_count = 1;
+    CHECK(build_sampler_name_map(&sample_context));
+    CHECK(strcmp(sample_context.sampler_names[7], "sampler_DetailTex") == 0);
+
+    sample_context.params = NULL;
+    sample_context.common_params = &params;
+    CHECK(build_sampler_name_map(&sample_context));
+    CHECK(strcmp(sample_context.sampler_names[7], "sampler_DetailTex") == 0);
+    sample_context.params = &params;
+    sample_context.common_params = NULL;
+
+    /* Unavailable and ambiguous associations retain the existing fallback. */
+    params.resources[1].sampler_index = UINT32_MAX;
+    CHECK(build_sampler_name_map(&sample_context));
+    CHECK(strcmp(sample_context.sampler_names[7], "sampler_MainTex") == 0);
+    params.resources[0].sampler_index = 7;
+    params.resources[1].sampler_index = 7;
+    CHECK(build_sampler_name_map(&sample_context));
+    CHECK(strcmp(sample_context.sampler_names[7], "sampler_MainTex") == 0);
+    free_sampler_name_map(&sample_context);
+    params.res_count = 3;
+
     static USILInstruction structured_instruction;
     memset(&structured_instruction, 0, sizeof(structured_instruction));
     memset(&program, 0, sizeof(program));

@@ -1002,9 +1002,9 @@ bool build_sampler_name_map(HLSLEmitterContext *ctx) {
       continue;
     }
     if (inline_sampler[sampler_reg]) continue;
-    /* A sampler register may be shared by several texture bindings.  Any
-     * paired texture gives Unity the same serialized sampler register; use
-     * the lowest binding as the canonical, source-independent spelling. */
+    /* A shared register does not identify which texture owns its filtering
+     * and wrap state. Keep a unique serialized owner; use the lowest sampled
+     * texture only when that owner was unavailable or ambiguous. */
     if (paired_texture[sampler_reg] == -1 ||
         texture_reg < paired_texture[sampler_reg]) {
       paired_texture[sampler_reg] = texture_reg;
@@ -1013,7 +1013,7 @@ bool build_sampler_name_map(HLSLEmitterContext *ctx) {
 
   for (int sampler_reg = 0;
        sampler_reg < HLSL_SM5_SAMPLER_REGISTER_COUNT; sampler_reg++) {
-    if (paired_texture[sampler_reg] < 0) {
+    if (paired_texture[sampler_reg] < 0 || ctx->sampler_names[sampler_reg]) {
       continue;
     }
     const char *texture_name = NULL;
