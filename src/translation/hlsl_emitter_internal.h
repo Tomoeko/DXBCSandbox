@@ -1174,6 +1174,7 @@ bool emit_compiler_lobe_response(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_blend_difference_preserves_product(const USILProgram *program, int instruction);
 bool hlsl_compiler_half_color_boundary_matches(const USILProgram *program, int instruction);
+bool hlsl_compiler_half_gradient_boundary_matches(const USILProgram *program, int instruction);
 /* True only when the original scalar-temp lanes have no read before their
  * overwrite on any path from start, using a current full-program CFG. */
 bool hlsl_compiler_temp_lanes_dead_in_cfg(

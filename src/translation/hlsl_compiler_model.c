@@ -4152,6 +4152,115 @@ static int compiler_nearest_temp_write(const USILProgram *program, int before, i
     return -1;
 }
 
+static bool compiler_static_register_operand(
+    const USILProgram *program, const DXBCOperand *operand) {
+    const int limit = operand->type == OPERAND_TYPE_TEMP ? program->temp_count : 32;
+    return (operand->type == OPERAND_TYPE_TEMP || operand->type == OPERAND_TYPE_OUTPUT) &&
+           operand->register_index >= 0 && operand->register_index < limit &&
+           operand->register_index_dim == 1 && operand->index_has_immediate[0] &&
+           !operand->index_value_exceeds_int[0] && operand->index_representations[0] == 0 &&
+           operand->index_values[0] == (uint32_t)operand->register_index && !operand->rel_op0 &&
+           !operand->rel_op1 && !operand->rel_op2 && !operand->min_precision;
+}
+
+/* A scalar source type boundary can keep the half scale ahead of a shared
+ * coarse-gradient product. Retain every decoded operation and destination;
+ * this spelling is a candidate, not evidence of the original source precision. */
+bool hlsl_compiler_half_gradient_boundary_matches(const USILProgram *program, int index) {
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        program->shader_model_major != 5 || program->shader_model_minor != 0 ||
+        program->instruction_count < 5 || program->instruction_count > program->instruction_alloc ||
+        index < 0 || index > program->instruction_count - 5) {
+        return false;
+    }
+    const USILInstruction *scale = &program->instructions[index];
+    const DXBCOperand *destination = &scale->operands[0];
+    if (!compiler_instruction_shape(scale, USIL_OP_MUL, 3) ||
+        !compiler_static_register_operand(program, destination) ||
+        destination->type != OPERAND_TYPE_TEMP || !compiler_plain_operand(destination) ||
+        (destination->destination_mask & ~HLSL_XYZW_MASK) ||
+        get_mask_component_count(destination->destination_mask) != 1 ||
+        !compiler_half_scalar(&scale->operands[2]) ||
+        scale->operands[2].imm_values[0] != 0x3f000000u ||
+        scale->operands[2].extended_token_count || scale->operands[2].extended_tokens) {
+        return false;
+    }
+    const int reg = destination->register_index;
+    int lane = 0;
+    while (!(destination->destination_mask & (16 << lane))) {
+        ++lane;
+    }
+    if (!compiler_scalar_source(&scale->operands[1], OPERAND_TYPE_TEMP, reg, lane)) {
+        return false;
+    }
+    for (int operand = 0; operand < 2; ++operand) {
+        const DXBCOperand *value = &scale->operands[operand];
+        if (!compiler_static_register_operand(program, value) || value->extended_token_count ||
+            value->extended_tokens) {
+            return false;
+        }
+    }
+    int product_index = index + 1;
+    if (!compiler_derivative_product_reverses_source(program, product_index)) {
+        /* Permit one independent, effect-free color multiplication between the
+         * scale and gradient. Its inputs may share the register's other lanes. */
+        const USILInstruction *gap = &program->instructions[product_index];
+        unsigned int reads = 0;
+        unsigned int writes = 0;
+        if (product_index > program->instruction_count - 5 ||
+            !compiler_instruction_shape(gap, USIL_OP_MUL, 3) ||
+            !compiler_instruction_temp_access_masks(program, gap, reg, &reads, &writes) ||
+            ((reads | writes) & (1u << lane))) {
+            return false;
+        }
+        for (int operand = 0; operand < 3; ++operand) {
+            const DXBCOperand *value = &gap->operands[operand];
+            if (operand && compiler_screen_literal4(value, value->imm_values) &&
+                !value->extended_token_count && !value->extended_tokens) {
+                continue;
+            }
+            if (!compiler_plain_operand(value) || value->type != OPERAND_TYPE_TEMP ||
+                !compiler_static_register_operand(program, value) || value->extended_token_count ||
+                value->extended_tokens) {
+                return false;
+            }
+        }
+        ++product_index;
+        if (!compiler_derivative_product_reverses_source(program, product_index)) {
+            return false;
+        }
+    }
+    const USILInstruction *product = &program->instructions[product_index];
+    bool consumes_scale = false;
+    for (int operand = 1; operand < 3; ++operand) {
+        consumes_scale |=
+            compiler_scalar_source(&product->operands[operand], OPERAND_TYPE_TEMP, reg, lane);
+    }
+    if (!consumes_scale ||
+        compiler_nearest_temp_write(program, product_index, reg, lane) != index) {
+        return false;
+    }
+    for (int item = 0; item < 4; ++item) {
+        for (int operand = 0; operand < product[item].operand_count; ++operand) {
+            const DXBCOperand *value = &product[item].operands[operand];
+            const bool absolute = item == 3 && operand > 0;
+            if (value->type != OPERAND_TYPE_TEMP ||
+                !compiler_static_register_operand(program, value) || value->has_abs != absolute ||
+                value->has_neg ||
+                (!operand &&
+                    ((value->destination_mask & ~HLSL_XYZW_MASK) || !value->destination_mask))) {
+                return false;
+            }
+            if ((value->extended_token_count || value->extended_tokens) &&
+                (!absolute || value->extended_token_count != 1 || !value->extended_tokens ||
+                    value->extended_tokens[0] != 0x81u)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /* Packed smoothstep tails can have independent arithmetic scheduled between
  * their square, linear factor and product. Prove each selected lane's nearest
  * definitions, including that both factors consume the same pre-square value. */
@@ -4516,8 +4625,8 @@ static bool is_vector_output_mad_lowering(const USILInstruction *inst) {
            inst->operands[3].swizzle[2] == 2;
 }
 
-/* A saturated three-lane accumulation followed by a distinct source residual
- * must remain a vector output expression. Scalar assignments give FXC separate
+/* A three-lane accumulation followed by a distinct source residual must
+ * remain a vector output expression. Scalar assignments give FXC separate
  * channel value identities and can also change earlier sample scheduling.
  * No arithmetic or temporary ownership changes; complete recompilation remains
  * the authority for this candidate spelling. */
@@ -4526,35 +4635,62 @@ bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 || index < 2 || program->instruction_count < 4 ||
+        program->instruction_count > program->instruction_alloc ||
         index > program->instruction_count - 2) {
         return false;
     }
     const USILInstruction *mul = &program->instructions[index - 2];
-    const USILInstruction *saturated = mul + 1;
+    const USILInstruction *accumulation = mul + 1;
     const USILInstruction *output = mul + 2;
     const USILInstruction *alpha = mul + 3;
-    USILInstruction plain_mad = *saturated;
+    USILInstruction plain_mad = *accumulation;
     plain_mad.saturate = false;
-    if (!compiler_instruction_shape(mul, USIL_OP_MUL, 3) || !saturated->saturate ||
+    if (!compiler_instruction_shape(mul, USIL_OP_MUL, 3) ||
         !compiler_instruction_shape(&plain_mad, USIL_OP_MAD, 4) ||
         !compiler_instruction_shape(output, USIL_OP_MAD, 4) ||
         !compiler_instruction_shape(alpha, USIL_OP_MOV, 2)) {
         return false;
     }
     const int scratch = mul->operands[0].register_index;
-    const int bias = saturated->operands[0].register_index;
+    const int bias = accumulation->operands[0].register_index;
+    const int base = mul->operands[2].register_index;
     const int color = output->operands[1].register_index;
     const int mask = mul->operands[1].register_index;
     const int result = output->operands[0].register_index;
-    if (scratch < 0 || bias < 0 || color < 0 || mask < 0 || result < 0 || scratch == bias ||
-        scratch == color || scratch == mask || bias == color || bias == mask || color == mask ||
+    if (accumulation->saturate) {
+        if (base != bias || scratch == bias || scratch == color || scratch == mask ||
+            bias == color || bias == mask || color == mask) {
+            return false;
+        }
+    } else if (program->shader_model_major != 5 || scratch != bias || scratch != mask ||
+               scratch == base || scratch == color || base == color ||
+               index > program->instruction_count - 3 ||
+               !compiler_instruction_shape(alpha + 1, USIL_OP_RET, 0)) {
+        /* The nonsaturated form overwrites the mask in place. Keep this
+         * candidate confined to a complete terminal color/alpha tail. */
+        return false;
+    }
+    for (int item = 0; item < 4; ++item) {
+        for (int operand = 0; operand < mul[item].operand_count; ++operand) {
+            const DXBCOperand *value = &mul[item].operands[operand];
+            if (value->type != OPERAND_TYPE_IMMEDIATE32 &&
+                !compiler_static_register_operand(program, value)) {
+                return false;
+            }
+            if (value->extended_token_count || value->extended_tokens) {
+                return false;
+            }
+        }
+    }
+    if (scratch < 0 || bias < 0 || color < 0 || mask < 0 || result < 0 ||
         !compiler_destination(&mul->operands[0], OPERAND_TYPE_TEMP, scratch, HLSL_XYZ_MASK) ||
         !compiler_scalar_source(&mul->operands[1], OPERAND_TYPE_TEMP, mask, 0) ||
-        !compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, bias, xyzx) ||
-        !compiler_destination(&saturated->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
-        !compiler_vector4_source(&saturated->operands[1], OPERAND_TYPE_TEMP, scratch, xyzx) ||
-        !compiler_screen_literal4(&saturated->operands[2], saturated->operands[2].imm_values) ||
-        !compiler_vector4_source(&saturated->operands[3], OPERAND_TYPE_TEMP, bias, xyzx) ||
+        !compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, base, xyzx) ||
+        !compiler_destination(&accumulation->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
+        !compiler_vector4_source(&accumulation->operands[1], OPERAND_TYPE_TEMP, scratch, xyzx) ||
+        !compiler_screen_literal4(
+            &accumulation->operands[2], accumulation->operands[2].imm_values) ||
+        !compiler_vector4_source(&accumulation->operands[3], OPERAND_TYPE_TEMP, base, xyzx) ||
         !compiler_destination(&output->operands[0], OPERAND_TYPE_OUTPUT, result, HLSL_XYZ_MASK) ||
         !compiler_vector4_source(&output->operands[1], OPERAND_TYPE_TEMP, color, xyzx) ||
         !compiler_screen_literal4(&output->operands[2], output->operands[2].imm_values) ||
@@ -4738,7 +4874,9 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         ctx->compiler_model.swap_binary_operands[index] = swap ? 1 : 0;
         ctx->compiler_model.preserve_vector_output[index] =
             (is_vector_output_mad_lowering(inst) ||
-                hlsl_compiler_literal_vector_output_matches(ctx->program, index) ||
+                (hlsl_compiler_literal_vector_output_matches(ctx->program, index) &&
+                    (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE ||
+                        ctx->program->instructions[index - 1].saturate)) ||
                 is_quadratic_sh_vector_output_mad_lowering(ctx->program, index))
                 ? 1u
                 : 0u;

@@ -2,6 +2,7 @@
 #include "translation/hlsl_emitter_ops_internal.h"
 #include "fixtures/compiler_lobe_fixture.h"
 #include "fixtures/compiler_tent_fixture.h"
+#include "fixtures/compiler_gradient_fixture.h"
 #include "dxbc/dxbc_document.h"
 
 #include <limits.h>
@@ -2993,36 +2994,40 @@ static int verify_float_truthiness_comparison(void) {
     return 0;
 }
 
+static void init_derivative_product_program(USILProgram *program, USILInstruction instructions[4]) {
+    init_program(program, instructions, 4, 3);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+    snprintf(program->shader_type_model, sizeof(program->shader_type_model), "ps_5_0");
+    for (int index = 0; index < 4; ++index) {
+        init_instruction(&instructions[index],
+            index == 0   ? USIL_OP_MUL
+            : index == 1 ? USIL_OP_DERIV_RTX_COARSE
+            : index == 2 ? USIL_OP_DERIV_RTY_COARSE
+                         : USIL_OP_ADD,
+            index == 1 || index == 2 ? 2 : 3);
+        init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, 0);
+        instructions[index].operands[0].destination_mask = index == 1 ? MASK_Z : MASK_Y;
+    }
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 1);
+    set_replicate(&instructions[0].operands[1], 3);
+    init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 0);
+    set_replicate(&instructions[0].operands[2], 0);
+    for (int index = 1; index < 4; ++index) {
+        init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[index].operands[1], 1);
+    }
+    init_register_operand(&instructions[3].operands[2], OPERAND_TYPE_TEMP, 0);
+    set_replicate(&instructions[3].operands[2], 2);
+    instructions[3].operands[1].has_abs = true;
+    instructions[3].operands[2].has_abs = true;
+}
+
 static int verify_derivative_product_order(void) {
     for (int mutation = 0; mutation < 13; ++mutation) {
         USILProgram program;
         USILInstruction instructions[4];
-        init_program(&program, instructions, 4, 3);
-        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
-        program.shader_model_major = 5;
-        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_5_0");
-        for (int index = 0; index < 4; ++index) {
-            init_instruction(&instructions[index],
-                index == 0   ? USIL_OP_MUL
-                : index == 1 ? USIL_OP_DERIV_RTX_COARSE
-                : index == 2 ? USIL_OP_DERIV_RTY_COARSE
-                             : USIL_OP_ADD,
-                index == 1 || index == 2 ? 2 : 3);
-            init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, 0);
-            instructions[index].operands[0].destination_mask = index == 1 ? MASK_Z : MASK_Y;
-        }
-        init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 1);
-        set_replicate(&instructions[0].operands[1], 3);
-        init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 0);
-        set_replicate(&instructions[0].operands[2], 0);
-        for (int index = 1; index < 4; ++index) {
-            init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_TEMP, 0);
-            set_replicate(&instructions[index].operands[1], 1);
-        }
-        init_register_operand(&instructions[3].operands[2], OPERAND_TYPE_TEMP, 0);
-        set_replicate(&instructions[3].operands[2], 2);
-        instructions[3].operands[1].has_abs = true;
-        instructions[3].operands[2].has_abs = true;
+        init_derivative_product_program(&program, instructions);
         if (mutation == 1) {
             instructions[0].saturate = true;
         }
@@ -3064,6 +3069,230 @@ static int verify_derivative_product_order(void) {
             CHECK(model_swaps_binary(&program, 0, true) == 0);
         }
     }
+    return 0;
+}
+
+static void init_half_gradient_program(
+    USILProgram *program, USILInstruction instructions[6], bool gap) {
+    USILInstruction derivatives[4];
+    init_derivative_product_program(program, derivatives);
+    memset(instructions, 0, 6 * sizeof(*instructions));
+    init_instruction(&instructions[0], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[0].operands[0].destination_mask = MASK_W;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 1);
+    set_replicate(&instructions[0].operands[1], 3);
+    init_half_scalar(&instructions[0].operands[2]);
+    if (gap) {
+        init_instruction(&instructions[1], USIL_OP_MUL, 3);
+        init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 2);
+        instructions[1].operands[0].destination_mask = MASK_XYZ;
+        init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, 1);
+        set_swizzle(&instructions[1].operands[1], 0, 1, 2, 0);
+        init_half_vector(&instructions[1].operands[2], false);
+    }
+    memcpy(instructions + 1 + gap, derivatives, sizeof(derivatives));
+    init_program(program, instructions, 5 + gap, 3);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+}
+
+static int verify_half_gradient_boundary(void) {
+    for (int gap = 0; gap < 2; ++gap) {
+        USILProgram program;
+        USILInstruction instructions[6];
+        init_half_gradient_program(&program, instructions, gap != 0);
+        CHECK(hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+        CHECK(!hlsl_compiler_half_gradient_boundary_matches(NULL, 0));
+        CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, -1));
+        CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, INT_MAX));
+        for (int item = 0; item < program.instruction_count; ++item) {
+            const USILInstruction saved = instructions[item];
+            instructions[item].opcode = USIL_OP_NOP;
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+            instructions[item] = saved;
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+            instructions[item] = saved;
+            instructions[item].precise_mask = MASK_X;
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+            instructions[item] = saved;
+            --instructions[item].operand_count;
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+            instructions[item] = saved;
+            for (int operand = 0; operand < saved.operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                value->min_precision = 1;
+                CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                *value = saved.operands[operand];
+                uint32_t extension = 0x1234u;
+                value->extended_token_count = 1;
+                value->extended_tokens = &extension;
+                CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                *value = saved.operands[operand];
+                value->has_neg = true;
+                CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                *value = saved.operands[operand];
+                value->rel_op0 = &instructions[0].operands[0];
+                CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                *value = saved.operands[operand];
+                if (value->type == OPERAND_TYPE_TEMP) {
+                    value->index_values[0] ^= 1u;
+                    CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                    *value = saved.operands[operand];
+                    value->register_index = program.temp_count;
+                    CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+                    *value = saved.operands[operand];
+                }
+            }
+        }
+        for (int mutation = 0; mutation < 13; ++mutation) {
+            init_half_gradient_program(&program, instructions, gap != 0);
+            switch (mutation) {
+                case 0:
+                    --program.instruction_alloc;
+                    break;
+                case 1:
+                    program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+                    break;
+                case 2:
+                    program.shader_model_major = 4;
+                    break;
+                case 3:
+                    program.shader_model_minor = 1;
+                    break;
+                case 4:
+                    instructions[0].operands[0].destination_mask = MASK_XY;
+                    break;
+                case 5:
+                    instructions[0].operands[2].imm_values[0] ^= 1u;
+                    break;
+                case 6:
+                    instructions[0].operands[2].immediate_words[0] ^= 1u;
+                    break;
+                case 7:
+                    set_replicate(&instructions[0].operands[1], 2);
+                    break;
+                case 8:
+                    set_replicate(&instructions[1 + gap].operands[1], 2);
+                    break;
+                case 9:
+                    instructions[2 + gap].operands[0].destination_mask = MASK_Y;
+                    break;
+                case 10:
+                    instructions[3 + gap].opcode = USIL_OP_DERIV_RTY_FINE;
+                    break;
+                case 11:
+                    instructions[4 + gap].operands[1].has_abs = false;
+                    break;
+                case 12:
+                    program.instructions = NULL;
+                    break;
+            }
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+        }
+        if (gap) {
+            init_half_gradient_program(&program, instructions, true);
+            set_replicate(&instructions[1].operands[1], 3);
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+            init_half_gradient_program(&program, instructions, true);
+            instructions[1].operands[0] = instructions[0].operands[0];
+            CHECK(!hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+        }
+        init_half_gradient_program(&program, instructions, gap != 0);
+        uint32_t absolute = 0x81u;
+        for (int operand = 1; operand < 3; ++operand) {
+            instructions[4 + gap].operands[operand].extended_token_count = 1;
+            instructions[4 + gap].operands[operand].extended_tokens = &absolute;
+        }
+        CHECK(hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+        /* Register identities are roles, not fixed physical numbers. */
+        static const int registers[3] = {6, 3, 5};
+        for (int item = 0; item < program.instruction_count; ++item) {
+            for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                if (value->type == OPERAND_TYPE_TEMP) {
+                    value->register_index = registers[value->register_index];
+                    value->index_values[0] = (uint32_t)value->register_index;
+                }
+            }
+        }
+        program.temp_count = 7;
+        CHECK(hlsl_compiler_half_gradient_boundary_matches(&program, 0));
+        HLSLEmitterContext context = {0};
+        StringBuilder output;
+        sb_init(&output);
+        int saved_products[6] = {0};
+        bool saved_definitions[6] = {false};
+        context.sb = &output;
+        context.program = &program;
+        context.saved_mul_id = saved_products;
+        context.saved_mul_is_definition = saved_definitions;
+        for (int mode = HLSL_EMIT_MODE_RECOMPILE; mode <= HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE;
+            ++mode) {
+            context.emit_mode = (HLSLEmitMode)mode;
+            char line[128] = {0};
+            char rhs[128] = {0};
+            bool custom = false;
+            bool wrap = false;
+            emit_arithmetic_op(&context,
+                &instructions[0],
+                false,
+                false,
+                0,
+                0,
+                0,
+                0,
+                "scale.w",
+                "scale.w",
+                "0.5f",
+                "0.5f",
+                "",
+                "",
+                line,
+                sizeof(line),
+                rhs,
+                sizeof(rhs),
+                &custom,
+                &wrap);
+            CHECK(strcmp(rhs,
+                      mode == HLSL_EMIT_MODE_RECOMPILE ? "(half)(scale.w * 0.5f)"
+                                                       : "scale.w * 0.5f") == 0);
+        }
+        sb_free(&output);
+    }
+    return 0;
+}
+
+static int verify_controlled_gradient_boundary(void) {
+    DXBCDocument document;
+    DXBCDocumentDiagnostic diagnostic;
+    DXBCContainer container;
+    DXBCStageContract contract;
+    DXBCStageContractDiagnostic failure;
+    USILProgram program;
+    dxbc_document_init(&document);
+    dxbc_stage_contract_init(&contract);
+    CHECK(dxbc_document_parse(
+        &document, COMPILER_GRADIENT_FIXTURE, sizeof(COMPILER_GRADIENT_FIXTURE), &diagnostic));
+    CHECK(dxbc_document_decode_semantic(&document, &container));
+    CHECK(dxbc_stage_contract_decode(&document, &container, &contract, &failure));
+    CHECK(usil_translate_with_stage_contract(&program, &container, &contract));
+    CHECK(hlsl_compiler_half_gradient_boundary_matches(&program, 4));
+    StringBuilder source;
+    sb_init(&source);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    HLSLEmitDiagnostic emission;
+    CHECK(hlsl_emit_with_options_diagnostic(
+        &program, &source, NULL, NULL, NULL, &options, &emission));
+    CHECK(strstr(source.buf, "r0.x = (half)(r0.x * 0.5f);") != NULL);
+    CHECK(strstr(source.buf, "ddx_coarse") != NULL);
+    CHECK(strstr(source.buf, "ddy_coarse") != NULL);
+    sb_free(&source);
+    usil_free(&program);
+    dxbc_stage_contract_free(&contract);
+    dxbc_free(&container);
+    dxbc_document_free(&document);
     return 0;
 }
 
@@ -4138,6 +4367,123 @@ static int verify_literal_vector_output_inverse(void) {
     return 0;
 }
 
+static void init_inplace_literal_output_program(
+    USILProgram *program, USILInstruction instructions[5]) {
+    init_literal_vector_output_program(program, instructions);
+    instructions[1].saturate = false;
+    instructions[0].operands[1].register_index = 2;
+    instructions[0].operands[1].index_values[0] = 2;
+    instructions[1].operands[0].register_index = 2;
+    instructions[1].operands[0].index_values[0] = 2;
+    instructions[2].operands[3].register_index = 2;
+    instructions[2].operands[3].index_values[0] = 2;
+}
+
+static int verify_inplace_literal_vector_output(void) {
+    USILProgram program;
+    USILInstruction instructions[5];
+    init_inplace_literal_output_program(&program, instructions);
+    CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
+    for (int item = 0; item < 5; ++item) {
+        const USILInstruction saved = instructions[item];
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+        instructions[item].opcode = USIL_OP_NOP;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+        for (int operand = 0; operand < saved.operand_count; ++operand) {
+            DXBCOperand *value = &instructions[item].operands[operand];
+            value->min_precision = 1;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            *value = saved.operands[operand];
+            uint32_t extension = 0;
+            value->extended_token_count = 1;
+            value->extended_tokens = &extension;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            *value = saved.operands[operand];
+            value->has_abs = true;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            *value = saved.operands[operand];
+            value->rel_op0 = &instructions[0].operands[0];
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            *value = saved.operands[operand];
+            if (value->type != OPERAND_TYPE_IMMEDIATE32) {
+                value->index_values[0] ^= 1u;
+                CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+                *value = saved.operands[operand];
+            }
+        }
+    }
+    for (int mutation = 0; mutation < 11; ++mutation) {
+        init_inplace_literal_output_program(&program, instructions);
+        switch (mutation) {
+            case 0:
+                program.instruction_alloc = 4;
+                break;
+            case 1:
+                program.instruction_count = 4;
+                break;
+            case 2:
+                program.temp_count = 2;
+                break;
+            case 3:
+                program.shader_model_major = 4;
+                break;
+            case 4:
+                instructions[0].operands[1].register_index = 3;
+                break;
+            case 5:
+                instructions[1].operands[3].register_index = 2;
+                break;
+            case 6:
+                instructions[2].operands[1].register_index = 1;
+                break;
+            case 7:
+                instructions[2].operands[3].register_index = 1;
+                break;
+            case 8:
+                instructions[3].operands[0].destination_mask = MASK_Z;
+                break;
+            case 9:
+                instructions[2].operands[2].immediate_words[0] ^= 1u;
+                break;
+            case 10:
+                instructions[3].operands[1].immediate_words[0] ^= 1u;
+                break;
+        }
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+    }
+    init_inplace_literal_output_program(&program, instructions);
+    for (int mode = HLSL_EMIT_MODE_RECOMPILE; mode <= HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE; ++mode) {
+        HLSLEmitterContext context = {0};
+        context.program = &program;
+        context.emit_mode = (HLSLEmitMode)mode;
+        context.cbuffer_layouts_built = true;
+        CHECK(analyze_d3dcompiler_model(&context));
+        CHECK((context.compiler_model.preserve_vector_output[2] != 0) ==
+              (mode == HLSL_EMIT_MODE_RECOMPILE));
+        CHECK(context.compiler_model.replacement_count == 0);
+        free_d3dcompiler_model(&context);
+    }
+    static const int registers[4] = {3, 6, 4, 5};
+    for (int item = 0; item < 4; ++item) {
+        for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+            DXBCOperand *value = &instructions[item].operands[operand];
+            if (value->type == OPERAND_TYPE_TEMP) {
+                value->register_index = registers[value->register_index];
+                value->index_values[0] = (uint32_t)value->register_index;
+            }
+        }
+    }
+    program.temp_count = 7;
+    CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
+    return 0;
+}
+
 static int verify_lobe_response_inverse(void) {
     DXBCContainer container;
     USILProgram program;
@@ -4823,6 +5169,9 @@ int main(void) {
     CHECK(verify_tent_filter_inverse() == 0);
     CHECK(verify_lobe_response_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
+    CHECK(verify_inplace_literal_vector_output() == 0);
+    CHECK(verify_half_gradient_boundary() == 0);
+    CHECK(verify_controlled_gradient_boundary() == 0);
     CHECK(verify_blend_difference_inverse() == 0);
     CHECK(verify_half_color_boundary() == 0);
     CHECK(verify_dot_sum_triplet_inverse(false, false) == 0);
