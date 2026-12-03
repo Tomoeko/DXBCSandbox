@@ -202,7 +202,7 @@ static void init_tangent_frame_program(USILProgram *program,
         init_instruction(move, USIL_OP_MOV, 2);
         init_register_operand(&move->operands[0], OPERAND_TYPE_OUTPUT,
                               output_registers[item]);
-        move->operands[0].destination_mask = 16 << output_lanes[item];
+        move->operands[0].destination_mask = (uint8_t)(16 << output_lanes[item]);
         init_register_operand(&move->operands[1], OPERAND_TYPE_TEMP,
                               source_registers[item]);
         set_replicate(&move->operands[1], source_lanes[item]);
@@ -2434,7 +2434,7 @@ static void init_split_matrix_transform_program(
         USILInstruction *move = &instructions[8 + component];
         init_instruction(move, USIL_OP_MOV, 2);
         init_register_operand(&move->operands[0], OPERAND_TYPE_TEMP, 0);
-        move->operands[0].destination_mask = 16 << component;
+        move->operands[0].destination_mask = (uint8_t)(16 << component);
         init_register_operand(&move->operands[1], OPERAND_TYPE_INPUT, 1);
         set_replicate(&move->operands[1], component);
     }
@@ -2708,7 +2708,7 @@ static void init_quadratic_sh_program(USILProgram *program,
         USILInstruction *dot = &instructions[3 + component];
         init_instruction(dot, USIL_OP_DP4, 3);
         init_register_operand(&dot->operands[0], OPERAND_TYPE_TEMP, 3);
-        dot->operands[0].destination_mask = 16 << component;
+        dot->operands[0].destination_mask = (uint8_t)(16 << component);
         init_cbuffer_operand(&dot->operands[1], 0, 42 + component);
         init_register_operand(&dot->operands[2], OPERAND_TYPE_TEMP, 2);
     }
@@ -3498,14 +3498,14 @@ static void init_dot_sum_triplet_program(USILProgram *program,
             (item == 2 && !independent_third) || (item == 0 && first_in_result) ? 0 : 3;
         init_instruction(dot, USIL_OP_DP4, 3);
         init_register_operand(&dot->operands[0], OPERAND_TYPE_TEMP, temporary);
-        dot->operands[0].destination_mask = 16 << lane;
+        dot->operands[0].destination_mask = (uint8_t)(16 << lane);
         init_cbuffer_operand(&dot->operands[1], 0, 10 + item);
         set_swizzle(&dot->operands[1], 0, 1, 2, 3);
         init_register_operand(&dot->operands[2], OPERAND_TYPE_TEMP, 1);
         set_swizzle(&dot->operands[2], 0, 1, 2, 3);
         init_instruction(add, USIL_OP_ADD, 3);
         init_register_operand(&add->operands[0], OPERAND_TYPE_TEMP, 2);
-        add->operands[0].destination_mask = 16 << item;
+        add->operands[0].destination_mask = (uint8_t)(16 << item);
         init_register_operand(&add->operands[1], OPERAND_TYPE_TEMP, temporary);
         set_replicate(&add->operands[1], lane);
         init_cbuffer_operand(&add->operands[2], 0, item);
@@ -3783,7 +3783,7 @@ static void init_half_color_program(
         packed ? 1 : 0);
     init_instruction(&instructions[1], USIL_OP_MUL, 3);
     init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, color);
-    instructions[1].operands[0].destination_mask = mask;
+    instructions[1].operands[0].destination_mask = (uint8_t)mask;
     init_register_operand(&instructions[1].operands[1], OPERAND_TYPE_TEMP, color);
     set_swizzle(&instructions[1].operands[1], packed ? 1 : 0, 1, 2, packed ? 3 : 0);
     DXBCOperand *half = &instructions[1].operands[2];
@@ -3796,7 +3796,7 @@ static void init_half_color_program(
     }
     init_instruction(&instructions[2], USIL_OP_MAD, 4);
     init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, result);
-    instructions[2].operands[0].destination_mask = mask;
+    instructions[2].operands[0].destination_mask = (uint8_t)mask;
     instructions[2].operands[1] = instructions[1].operands[1];
     instructions[2].operands[2] = instructions[0].operands[1];
     init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, product);
