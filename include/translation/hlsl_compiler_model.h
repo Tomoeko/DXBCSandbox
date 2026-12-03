@@ -83,6 +83,7 @@ typedef struct HLSLCompilerModelProgram {
     unsigned char *dot_sum_triplets;
     /* Zero means absent; otherwise stores the matching start index plus one. */
     int *lobe_starts;
+    unsigned char *tent_starts;
 } HLSLCompilerModelProgram;
 
 #endif

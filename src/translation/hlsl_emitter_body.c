@@ -1900,6 +1900,7 @@ static bool prepare_volume_slice_emission(
 }
 
 void emit_exact_structural_helpers(HLSLEmitterContext* ctx) {
+  emit_compiler_tent_helpers(ctx);
   ExactRayBoxIntersectionLift lift;
   memset(&lift, 0, sizeof(lift));
   if (!ctx || !ctx->use_uint_temps ||
@@ -2296,6 +2297,15 @@ void emit_instructions(HLSLEmitterContext* ctx) {
         return;
     }
 
+    const bool tent_lowered = emit_compiler_tent_filter(ctx, i);
+    if (!sb_ok(sb)) {
+        hlsl_emit_fail_instruction(
+            ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+        return;
+    }
+    if (tent_lowered) {
+        continue;
+    }
     const bool lobe_lowered = emit_compiler_lobe_response(ctx, i);
     if (!sb_ok(sb)) {
         hlsl_emit_fail_instruction(

@@ -4,6 +4,7 @@
 #include "translation/usil_validation.h"
 #include "hlsl_matrix_lift.h"
 #include "hlsl_compiler_lobe_graph.h"
+#include "hlsl_compiler_tent_graph.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1219,6 +1220,105 @@ static bool compiler_temp_value_is_dead_in_linear_tail(
         if (live_mask == 0u) return true;
     }
     return false;
+}
+
+/* Follow the validated CFG instead of assuming lexical writes dominate reads.
+ * Each block receives at most four previously unseen lane bits. The initial
+ * partial block is separate, so a backedge still visits that block's prefix. */
+bool hlsl_compiler_temp_lanes_dead_in_cfg(
+    const HLSLEmitterContext *ctx, int start, int reg, unsigned int lanes) {
+    if (!ctx || !ctx->program || !ctx->program->instructions || reg < 0 ||
+        reg >= ctx->program->temp_count || start < 0 || start >= ctx->program->instruction_count ||
+        (lanes & ~0x0fu) || ctx->program->instruction_count > ctx->program->instruction_alloc ||
+        ctx->program->indexable_temp_count != 0) {
+        return false;
+    }
+    const HLSLControlFlowGraph *cfg = &ctx->cfg;
+    if (!cfg->blocks || !cfg->instruction_block || !cfg->instruction_flow || cfg->block_count < 1 ||
+        cfg->block_count > ctx->program->instruction_count ||
+        cfg->instruction_count != ctx->program->instruction_count) {
+        return false;
+    }
+    if (!lanes) {
+        return true;
+    }
+    const int first_block = cfg->instruction_block[start];
+    if (first_block < 0 || first_block >= cfg->block_count) {
+        return false;
+    }
+    typedef struct {
+        int block;
+        int first;
+        unsigned int lanes;
+    } PendingLanes;
+    const size_t blocks = (size_t)cfg->block_count;
+    if (blocks > (SIZE_MAX / sizeof(PendingLanes) - 1u) / 4u) {
+        return false;
+    }
+    const size_t capacity = blocks * 4u + 1u;
+    PendingLanes *pending = malloc(capacity * sizeof(*pending));
+    unsigned char *seen = calloc(blocks, sizeof(*seen));
+    if (!pending || !seen) {
+        free(pending);
+        free(seen);
+        return false;
+    }
+    size_t head = 0;
+    size_t count = 1;
+    pending[0] = (PendingLanes){first_block, start, lanes};
+    bool dead = false;
+    while (head < count) {
+        const PendingLanes state = pending[head++];
+        const HLSLBasicBlock *block = &cfg->blocks[state.block];
+        if (block->first_instruction < 0 || state.first < block->first_instruction ||
+            state.first > block->last_instruction ||
+            block->last_instruction >= ctx->program->instruction_count ||
+            block->successor_count < 0 || block->successor_count > cfg->block_count ||
+            (block->successor_count && !block->successors)) {
+            goto cleanup;
+        }
+        /* SWITCH markers retain the legacy single-path recognizer flag, but
+         * the shared CFG includes every dispatch and fallthrough edge. This
+         * all-path query can use those validated edges without guessing a case. */
+        const USILOpcode last = ctx->program->instructions[block->last_instruction].opcode;
+        const bool switch_boundary = last == USIL_OP_SWITCH || last == USIL_OP_CASE ||
+                                     last == USIL_OP_DEFAULT || last == USIL_OP_ENDSWITCH;
+        if (block->has_ambiguous_flow && !switch_boundary) {
+            goto cleanup;
+        }
+        unsigned int live = state.lanes;
+        for (int index = state.first; live && index <= block->last_instruction; ++index) {
+            unsigned int reads = 0;
+            unsigned int writes = 0;
+            if (cfg->instruction_block[index] != state.block ||
+                !compiler_instruction_temp_access_masks(
+                    ctx->program, &ctx->program->instructions[index], reg, &reads, &writes) ||
+                (reads & live)) {
+                goto cleanup;
+            }
+            live &= ~writes;
+        }
+        for (int edge = 0; live && edge < block->successor_count; ++edge) {
+            const int next = block->successors[edge];
+            if (next < 0 || next >= cfg->block_count) {
+                goto cleanup;
+            }
+            const unsigned int fresh = live & ~seen[next];
+            if (!fresh) {
+                continue;
+            }
+            if (count >= capacity) {
+                goto cleanup;
+            }
+            seen[next] |= (unsigned char)fresh;
+            pending[count++] = (PendingLanes){next, cfg->blocks[next].first_instruction, fresh};
+        }
+    }
+    dead = true;
+cleanup:
+    free(pending);
+    free(seen);
+    return dead;
 }
 
 static bool compiler_split_object_chain_matches(
@@ -2955,9 +3055,9 @@ static void register_dot_sum_triplet_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
-static bool compiler_lobe_source_matches(const DXBCOperand *operand,
-    const CompilerLobeSource *expected,
-    const int registers[5],
+static bool compiler_graph_source_matches(const DXBCOperand *operand,
+    const CompilerGraphSource *expected,
+    const int *registers,
     int buffer,
     int coefficient_row,
     int offset_row) {
@@ -2977,7 +3077,7 @@ static bool compiler_lobe_source_matches(const DXBCOperand *operand,
     if (!compiler_plain_operand(&positive)) {
         return false;
     }
-    if (expected->kind == COMPILER_LOBE_LITERAL) {
+    if (expected->kind == COMPILER_GRAPH_LITERAL) {
         if (expected->word_count == 4) {
             return compiler_screen_literal4(&positive, expected->words);
         }
@@ -2989,7 +3089,7 @@ static bool compiler_lobe_source_matches(const DXBCOperand *operand,
     const bool scalar = expected->components[0] == expected->components[1] &&
                         expected->components[0] == expected->components[2] &&
                         expected->components[0] == expected->components[3];
-    if (expected->kind == COMPILER_LOBE_TEMP) {
+    if (expected->kind == COMPILER_GRAPH_TEMP) {
         const int reg = registers[expected->role];
         if (positive.register_index_dim != 1 || !positive.index_has_immediate[0] ||
             positive.index_value_exceeds_int[0] || positive.index_representations[0] != 0 ||
@@ -3001,8 +3101,11 @@ static bool compiler_lobe_source_matches(const DXBCOperand *operand,
                       : compiler_vector4_source(
                             &positive, OPERAND_TYPE_TEMP, reg, expected->components);
     }
-    const int row = (expected->kind == COMPILER_LOBE_COEFFICIENT ? coefficient_row : offset_row) +
-                    expected->role;
+    if (expected->kind != COMPILER_GRAPH_BUFFER_A && expected->kind != COMPILER_GRAPH_BUFFER_B) {
+        return false;
+    }
+    const int row =
+        (expected->kind == COMPILER_GRAPH_BUFFER_A ? coefficient_row : offset_row) + expected->role;
     if (positive.register_index != buffer || positive.rel_offset0 != row ||
         positive.register_index_dim != 2 || !positive.index_has_immediate[0] ||
         !positive.index_has_immediate[1] || positive.index_value_exceeds_int[0] ||
@@ -3014,6 +3117,377 @@ static bool compiler_lobe_source_matches(const DXBCOperand *operand,
     return scalar ? compiler_static_screen_scalar(&positive) &&
                         positive.swizzle[0] == expected->components[0]
                   : compiler_static_cbuffer_row4(&positive, buffer, row, expected->components);
+}
+
+static bool compiler_named_temp_storage_ready(const HLSLEmitterContext *ctx) {
+    if (!ctx || !ctx->program || ctx->program->temp_count < 0 ||
+        ctx->temp_state_count < ctx->program->temp_count || !ctx->has_int_temp ||
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect) {
+        return false;
+    }
+    for (int reg = 0; reg < ctx->program->temp_count; ++reg) {
+        if (ctx->has_decomposition && ctx->has_decomposition[reg] && !ctx->decompositions) {
+            return false;
+        }
+        for (int lane = 0; lane < 4; ++lane) {
+            if ((ctx->has_ftoi_temp[reg][lane] && !ctx->ftoi_temps) ||
+                (ctx->has_int_temp[reg][lane] && !ctx->int_temps) ||
+                (ctx->has_write_redirect[reg][lane] &&
+                    (!ctx->write_redirects || !ctx->write_redirect_storage)) ||
+                (ctx->has_deferred_float[reg][lane] && !ctx->deferred_floats)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    int registers[COMPILER_TENT_REGISTER_COUNT];
+    int buffer;
+    int row;
+    int texture;
+    int sampler;
+    char texture_fallback[32];
+} CompilerTentBinding;
+
+static bool compiler_tent_binding_source_matches(
+    const DXBCOperand *operand, const CompilerGraphSource *expected, int reg) {
+    const DXBCOperandType type =
+        expected->kind == COMPILER_GRAPH_TEXTURE ? OPERAND_TYPE_RESOURCE : OPERAND_TYPE_SAMPLER;
+    if (!compiler_plain_operand(operand) || operand->type != type ||
+        operand->register_index != reg || operand->destination_mask ||
+        operand->register_index_dim != 1 || !operand->index_has_immediate[0] ||
+        operand->index_value_exceeds_int[0] || operand->index_representations[0] != 0 ||
+        operand->index_values[0] != (uint32_t)reg || operand->extended_token_count ||
+        operand->extended_tokens) {
+        return false;
+    }
+    if (type == OPERAND_TYPE_RESOURCE) {
+        return compiler_scalar_source(operand, type, reg, 0);
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (operand->swizzle[lane] != expected->components[lane]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A complete four-fetch comparison filter. The descriptor was generated from
+ * the controlled source fixture; binding identities are independently rebased.
+ * Resource reads stay explicit and ordered in the reconstructed function. */
+static bool compiler_tent_filter_matches(
+    const USILProgram *program, int start, CompilerTentBinding *out_binding) {
+    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+        program->shader_model_major != 5 || program->shader_model_minor != 0 ||
+        !program->has_stage_contract || !program->has_parsed_signature_authority ||
+        !program->has_global_flags || program->global_flags != 1u ||
+        program->instruction_count < COMPILER_TENT_INSTRUCTION_COUNT ||
+        program->instruction_count > program->instruction_alloc || start < 0 ||
+        start > program->instruction_count - COMPILER_TENT_INSTRUCTION_COUNT ||
+        program->indexable_temp_count != 0 || !program->cbuffers || program->cbuffer_count < 1 ||
+        program->cbuffer_count > program->cbuffer_alloc || !program->textures ||
+        program->texture_count < 1 || program->texture_count > program->texture_alloc ||
+        !program->samplers || program->sampler_count < 1 ||
+        program->sampler_count > program->sampler_alloc) {
+        return false;
+    }
+    const USILInstruction *instructions = program->instructions + start;
+    CompilerTentBinding binding = {
+        .registers = {instructions[0].operands[1].register_index,
+            instructions[0].operands[0].register_index,
+            instructions[3].operands[0].register_index,
+            instructions[4].operands[0].register_index,
+            instructions[7].operands[0].register_index,
+            instructions[21].operands[0].register_index},
+        .buffer = instructions[0].operands[2].register_index,
+        .row = instructions[0].operands[2].rel_offset0,
+        .texture = instructions[30].operands[2].register_index,
+        .sampler = instructions[30].operands[3].register_index,
+    };
+    for (int role = 0; role < COMPILER_TENT_REGISTER_COUNT; ++role) {
+        if (binding.registers[role] < 0 || binding.registers[role] >= program->temp_count) {
+            return false;
+        }
+        for (int previous = 0; previous < role; ++previous) {
+            if (binding.registers[role] == binding.registers[previous]) {
+                return false;
+            }
+        }
+    }
+    if (binding.buffer < 0 || binding.buffer >= HLSL_SM5_CBUFFER_REGISTER_COUNT ||
+        binding.row < 0 || binding.texture < 0 ||
+        binding.texture >= HLSL_SM5_RESOURCE_REGISTER_COUNT || binding.sampler < 0 ||
+        binding.sampler >= HLSL_SM5_SAMPLER_REGISTER_COUNT) {
+        return false;
+    }
+    const int length = snprintf(
+        binding.texture_fallback, sizeof(binding.texture_fallback), "t%d", binding.texture);
+    if (length < 0 || (size_t)length >= sizeof(binding.texture_fallback)) {
+        return false;
+    }
+    int buffers = 0;
+    for (int index = 0; index < program->cbuffer_count; ++index) {
+        const USILConstantBuffer *buffer = &program->cbuffers[index];
+        if (buffer->reg_idx == binding.buffer) {
+            if (buffer->size <= binding.row || buffer->dynamic_indexed) {
+                return false;
+            }
+            ++buffers;
+        }
+    }
+    int samplers = 0;
+    for (int index = 0; index < program->sampler_count; ++index) {
+        if (program->samplers[index].reg_idx == binding.sampler) {
+            if (program->samplers[index].mode != 1u) {
+                return false;
+            }
+            ++samplers;
+        }
+    }
+    if (buffers != 1 || samplers != 1) {
+        return false;
+    }
+    for (int index = 0; index < COMPILER_TENT_INSTRUCTION_COUNT; ++index) {
+        const USILInstruction *instruction = instructions + index;
+        const CompilerTentInstruction *expected = &COMPILER_TENT_GRAPH[index];
+        const bool sample = expected->opcode == USIL_OP_SAMPLE_C_LZ;
+        USILEffectFlags effects;
+        const DXBCOperand *destination = &instruction->operands[0];
+        const int result = binding.registers[expected->destination];
+        if (!compiler_instruction_shape(
+                instruction, expected->opcode, expected->source_count + 1) ||
+            !usil_instruction_shape_valid(program, instruction) ||
+            instruction->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+            instruction->geometry_effect != USIL_GEOMETRY_EFFECT_NONE ||
+            instruction->has_texel_offset || instruction->texel_offsets[0] ||
+            instruction->texel_offsets[1] || instruction->texel_offsets[2] ||
+            instruction->resource_stride || instruction->resource_info_return_type ||
+            instruction->sample_info_return_type || instruction->sync_flags ||
+            (!sample &&
+                (instruction->has_resource_dimension || instruction->resource_dimension[0] ||
+                    instruction->has_resource_return_types)) ||
+            !usil_instruction_effects(program, instruction, &effects) ||
+            effects != (sample ? USIL_EFFECT_RESOURCE_READ : USIL_EFFECT_NONE) ||
+            !compiler_destination(destination, OPERAND_TYPE_TEMP, result, expected->mask) ||
+            destination->register_index_dim != 1 || !destination->index_has_immediate[0] ||
+            destination->index_value_exceeds_int[0] || destination->index_representations[0] != 0 ||
+            destination->index_values[0] != (uint32_t)result || destination->extended_token_count ||
+            destination->extended_tokens) {
+            return false;
+        }
+        if (sample) {
+            const USILTexture *texture = hlsl_instruction_texture(program, instruction, 2);
+            if (!texture || strcmp(texture->dimension, "2d") || texture->sample_count ||
+                texture->stride) {
+                return false;
+            }
+            for (int lane = 0; lane < 4; ++lane) {
+                if (texture->return_types[lane] != 5u) {
+                    return false;
+                }
+            }
+        }
+        for (int operand = 0; operand < expected->source_count; ++operand) {
+            const CompilerGraphSource *source = &expected->sources[operand];
+            const DXBCOperand *actual = &instruction->operands[operand + 1];
+            if (source->kind == COMPILER_GRAPH_TEXTURE || source->kind == COMPILER_GRAPH_SAMPLER) {
+                const int reg =
+                    source->kind == COMPILER_GRAPH_TEXTURE ? binding.texture : binding.sampler;
+                if (!compiler_tent_binding_source_matches(actual, source, reg)) {
+                    return false;
+                }
+            } else if (!compiler_graph_source_matches(actual,
+                           source,
+                           binding.registers,
+                           binding.buffer,
+                           binding.row,
+                           binding.row)) {
+                return false;
+            }
+        }
+    }
+    if (out_binding) {
+        *out_binding = binding;
+    }
+    return true;
+}
+
+bool hlsl_compiler_tent_filter_matches(const USILProgram *program, int start) {
+    return compiler_tent_filter_matches(program, start, NULL);
+}
+
+static bool compiler_tent_names_available(const HLSLEmitterContext *ctx,
+    const CompilerTentBinding *binding,
+    const char **texture,
+    const char **sampler) {
+    if (hlsl_local_identifier_conflicts(ctx, "dxbc_tent_weights") ||
+        hlsl_local_identifier_conflicts(ctx, "dxbc_tent_filter") ||
+        !resolve_srv_name_ctx(ctx, binding->texture, SERIALIZED_RESOURCE_TEXTURE, texture) ||
+        !ctx->sampler_names[binding->sampler]) {
+        return false;
+    }
+    if (!*texture) {
+        *texture = binding->texture_fallback;
+    }
+    *sampler = ctx->sampler_names[binding->sampler];
+    return true;
+}
+
+static void register_tent_filter_replacements(HLSLEmitterContext *ctx) {
+    if (ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE || !ctx->skip_instruction || !ctx->loop_info ||
+        !compiler_named_temp_storage_ready(ctx)) {
+        return;
+    }
+    for (int start = 0; start <= ctx->program->instruction_count - COMPILER_TENT_INSTRUCTION_COUNT;
+        ++start) {
+        CompilerTentBinding binding;
+        if (!compiler_tent_filter_matches(ctx->program, start, &binding)) {
+            continue;
+        }
+        bool dead = true;
+        for (int role = 0; dead && role < COMPILER_TENT_REGISTER_COUNT; ++role) {
+            dead = hlsl_compiler_temp_lanes_dead_in_cfg(ctx,
+                start + COMPILER_TENT_INSTRUCTION_COUNT,
+                binding.registers[role],
+                role == 0 ? 4u : 15u);
+        }
+        const char *texture = NULL;
+        const char *sampler = NULL;
+        if (!dead || !compiler_tent_names_available(ctx, &binding, &texture, &sampler)) {
+            continue;
+        }
+        const DXBCOperand *destination = &ctx->program->instructions[start + 38].operands[0];
+        const HLSLBackingStorage storage = hlsl_operand_backing_storage(ctx, destination, 32, true);
+        if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+            continue;
+        }
+        int claimed[COMPILER_TENT_INSTRUCTION_COUNT];
+        for (int index = 0; index < COMPILER_TENT_INSTRUCTION_COUNT; ++index) {
+            claimed[index] = start + index;
+        }
+        if (!replacement_instructions_available(ctx, claimed, COMPILER_TENT_INSTRUCTION_COUNT) ||
+            !claim_replacement(ctx, start, claimed, COMPILER_TENT_INSTRUCTION_COUNT, true)) {
+            continue;
+        }
+        ctx->compiler_model.tent_starts[start] = 1;
+        start += COMPILER_TENT_INSTRUCTION_COUNT - 1;
+    }
+}
+
+void emit_compiler_tent_helpers(HLSLEmitterContext *ctx) {
+    if (!ctx || !ctx->program || !ctx->sb || !ctx->compiler_model.tent_starts) {
+        return;
+    }
+    bool needed = false;
+    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+        needed = needed || ctx->compiler_model.tent_starts[index] != 0;
+    }
+    if (!needed) {
+        return;
+    }
+    sb_append(ctx->sb,
+        "float4 dxbc_tent_weights(float offset) {\n"
+        "    float square = (offset + 0.5f) * (offset + 0.5f);\n"
+        "    float4 weights;\n"
+        "    weights.x = 0.5f * square - offset;\n"
+        "    weights.w = 0.5f * square;\n"
+        "    weights.y = 1.0f - offset;\n"
+        "    float left = min(offset, 0.0f);\n"
+        "    weights.y -= left * left;\n"
+        "    weights.z = 1.0f + offset;\n"
+        "    float right = max(offset, 0.0f);\n"
+        "    weights.z -= right * right;\n"
+        "    return weights * 0.44444f;\n"
+        "}\n"
+        "float dxbc_tent_filter(float3 coordinate, float4 dimensions, Texture2D<float4> depth_texture, SamplerComparisonState depth_sampler) {\n"
+        "    float2 texel = coordinate.xy * dimensions.zw;\n"
+        "    float2 center = floor(texel + 0.5f);\n"
+        "    float2 offset = texel - center;\n"
+        "    float4 horizontal = dxbc_tent_weights(offset.x);\n"
+        "    float4 vertical = dxbc_tent_weights(offset.y);\n"
+        "    float2 horizontal_sum = horizontal.xz + horizontal.yw;\n"
+        "    float2 vertical_sum = vertical.xz + vertical.yw;\n"
+        "    float2 horizontal_offset = horizontal.yw / horizontal_sum + float2(-1.5f, 0.5f);\n"
+        "    float2 vertical_offset = vertical.yw / vertical_sum + float2(-1.5f, 0.5f);\n"
+        "    horizontal_offset *= dimensions.xx;\n"
+        "    vertical_offset *= dimensions.yy;\n"
+        "    float2 origin = center * dimensions.xy;\n"
+        "    float result = horizontal_sum.x * vertical_sum.x * depth_texture.SampleCmpLevelZero(depth_sampler, origin + float2(horizontal_offset.x, vertical_offset.x), coordinate.z);\n"
+        "    result += horizontal_sum.y * vertical_sum.x * depth_texture.SampleCmpLevelZero(depth_sampler, origin + float2(horizontal_offset.y, vertical_offset.x), coordinate.z);\n"
+        "    result += horizontal_sum.x * vertical_sum.y * depth_texture.SampleCmpLevelZero(depth_sampler, origin + float2(horizontal_offset.x, vertical_offset.y), coordinate.z);\n"
+        "    result += horizontal_sum.y * vertical_sum.y * depth_texture.SampleCmpLevelZero(depth_sampler, origin + float2(horizontal_offset.y, vertical_offset.y), coordinate.z);\n"
+        "    return result;\n"
+        "}\n"
+        "\n");
+}
+
+bool emit_compiler_tent_filter(HLSLEmitterContext *ctx, int instruction) {
+    if (!ctx || !ctx->program || !ctx->sb || instruction < 0 ||
+        instruction >= ctx->program->instruction_count || !ctx->compiler_model.tent_starts ||
+        !ctx->compiler_model.tent_starts[instruction]) {
+        return false;
+    }
+    CompilerTentBinding binding;
+    const char *texture = NULL;
+    const char *sampler = NULL;
+    if (!compiler_tent_filter_matches(ctx->program, instruction, &binding) ||
+        !compiler_tent_names_available(ctx, &binding, &texture, &sampler)) {
+        ctx->sb->failed = true;
+        return true;
+    }
+    const USILInstruction *source = ctx->program->instructions + instruction;
+    DXBCOperand coordinate = source[0].operands[1];
+    coordinate.swizzle_mode = 1;
+    static const uint8_t components[4] = {1, 2, 3, 1};
+    memcpy(coordinate.swizzle, components, sizeof(components));
+    DXBCOperand dimensions = source[0].operands[2];
+    for (int lane = 0; lane < 4; ++lane) {
+        dimensions.swizzle[lane] = (uint8_t)lane;
+    }
+    char coordinate_text[256];
+    char dimensions_text[256];
+    char destination[256];
+    format_operand_hlsl(ctx,
+        &coordinate,
+        false,
+        false,
+        HLSL_XYZ_MASK,
+        false,
+        coordinate_text,
+        sizeof(coordinate_text));
+    format_operand_hlsl(ctx,
+        &dimensions,
+        false,
+        false,
+        HLSL_XYZW_MASK,
+        false,
+        dimensions_text,
+        sizeof(dimensions_text));
+    const DXBCOperand *result = &source[38].operands[0];
+    format_native_dest_operand_hlsl(ctx, result, 32, false, destination, sizeof(destination));
+    const HLSLBackingStorage storage = hlsl_operand_backing_storage(ctx, result, 32, true);
+    if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+        ctx->sb->failed = true;
+    }
+    if (ctx->sb->failed) {
+        return true;
+    }
+    const char *cast = storage == HLSL_BACKING_STORAGE_UINT   ? "asuint("
+                       : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
+                                                              : "";
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb,
+        "%s = %sdxbc_tent_filter(%s, %s, %s, %s)%s;\n",
+        destination,
+        cast,
+        coordinate_text,
+        dimensions_text,
+        texture,
+        sampler,
+        cast[0] ? ")" : "");
+    return true;
 }
 
 /* Complete normal form of three channels, each evaluated with the common
@@ -3086,7 +3560,7 @@ static bool compiler_lobe_response_matches(
             return false;
         }
         for (int operand = 0; operand < expected->source_count; ++operand) {
-            if (!compiler_lobe_source_matches(&plain.operands[operand + 1],
+            if (!compiler_graph_source_matches(&plain.operands[operand + 1],
                     &expected->sources[operand],
                     registers,
                     buffer,
@@ -3132,20 +3606,7 @@ static void register_lobe_response_replacements(HLSLEmitterContext *ctx) {
         if (!compiler_lobe_response_matches(ctx->program, start, NULL)) {
             continue;
         }
-        bool names_available = ctx->temp_state_count >= ctx->program->temp_count;
-        for (int reg = 0; names_available && reg < ctx->program->temp_count; ++reg) {
-            if (ctx->has_decomposition && ctx->has_decomposition[reg] && !ctx->decompositions) {
-                names_available = false;
-            }
-            for (int lane = 0; lane < 4; ++lane) {
-                if ((ctx->has_ftoi_temp[reg][lane] && !ctx->ftoi_temps) ||
-                    (ctx->has_int_temp[reg][lane] && !ctx->int_temps) ||
-                    (ctx->has_write_redirect[reg][lane] && !ctx->write_redirects) ||
-                    (ctx->has_deferred_float[reg][lane] && !ctx->deferred_floats)) {
-                    names_available = false;
-                }
-            }
-        }
+        bool names_available = compiler_named_temp_storage_ready(ctx);
         for (size_t item = 0; names_available && item < sizeof(names) / sizeof(names[0]); ++item) {
             if (hlsl_local_identifier_conflicts(ctx, names[item])) {
                 names_available = false;
@@ -3303,6 +3764,7 @@ static void register_interleaved_projection_pack_replacements(
 
 static void register_instruction_replacements(HLSLEmitterContext *ctx) {
     int count = ctx->program->instruction_count;
+    register_tent_filter_replacements(ctx);
     register_lobe_response_replacements(ctx);
     register_dot_sum_triplet_replacements(ctx);
     register_split_matrix_transform_replacements(ctx);
@@ -4235,6 +4697,7 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
             (size_t)count, sizeof(HLSLCompilerSplitMatrixTransform));
     ctx->compiler_model.dot_sum_triplets = calloc((size_t)count, sizeof(unsigned char));
     ctx->compiler_model.lobe_starts = calloc((size_t)count, sizeof(int));
+    ctx->compiler_model.tent_starts = calloc((size_t)count, sizeof(unsigned char));
     ctx->compiler_model.claim_owner =
         (int *)malloc((size_t)count * sizeof(int));
     if (!ctx->compiler_model.swap_binary_operands || !ctx->compiler_model.preserve_vector_output ||
@@ -4242,7 +4705,8 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         !ctx->compiler_model.screen_projections ||
         !ctx->compiler_model.interleaved_projection_packs ||
         !ctx->compiler_model.split_matrix_transforms || !ctx->compiler_model.dot_sum_triplets ||
-        !ctx->compiler_model.lobe_starts || !ctx->compiler_model.claim_owner) {
+        !ctx->compiler_model.lobe_starts || !ctx->compiler_model.tent_starts ||
+        !ctx->compiler_model.claim_owner) {
         free_d3dcompiler_model(ctx);
         return false;
     }
@@ -5088,6 +5552,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     free(ctx->compiler_model.interleaved_projection_packs);
     free(ctx->compiler_model.split_matrix_transforms);
     free(ctx->compiler_model.lobe_starts);
+    free(ctx->compiler_model.tent_starts);
     free(ctx->compiler_model.dot_sum_triplets);
     free(ctx->compiler_model.claim_owner);
     ctx->compiler_model.swap_binary_operands = NULL;
@@ -5098,6 +5563,7 @@ void free_d3dcompiler_model(HLSLEmitterContext *ctx) {
     ctx->compiler_model.interleaved_projection_packs = NULL;
     ctx->compiler_model.split_matrix_transforms = NULL;
     ctx->compiler_model.lobe_starts = NULL;
+    ctx->compiler_model.tent_starts = NULL;
     ctx->compiler_model.dot_sum_triplets = NULL;
     ctx->compiler_model.claim_owner = NULL;
     ctx->compiler_model.replacement_count = 0;

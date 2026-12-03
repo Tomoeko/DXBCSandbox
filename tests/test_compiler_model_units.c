@@ -1,6 +1,7 @@
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include "fixtures/compiler_lobe_fixture.h"
+#include "fixtures/compiler_tent_fixture.h"
 #include "dxbc/dxbc_document.h"
 
 #include <limits.h>
@@ -4352,7 +4353,474 @@ static int verify_lobe_response_inverse(void) {
     return 0;
 }
 
+static int verify_tent_registration(USILProgram *program, int conflict, bool raw, bool expected) {
+    const size_t count = (size_t)program->instruction_count;
+    bool *skipped = calloc(count, sizeof(*skipped));
+    int *claims = malloc(count * sizeof(*claims));
+    LoopOptimizationInfo *loops = calloc(count, sizeof(*loops));
+    CHECK(skipped && claims && loops);
+    for (size_t index = 0; index < count; ++index) {
+        claims[index] = -1;
+    }
+    HLSLTempLaneFlags zero[6] = {{false}};
+    HLSLTempLaneFlags typed[6] = {{false}};
+    HLSLTempLaneNames redirects[6] = {{{0}}};
+    HLSLTempLaneStorage storage[6] = {{0}};
+    bool decomposed[6] = {false};
+    HLSLEmitterContext ctx = {0};
+    ctx.program = program;
+    ctx.skip_instruction = skipped;
+    ctx.loop_info = conflict == 7 ? NULL : loops;
+    ctx.semantic_program.claim_owner = claims;
+    ctx.cbuffer_layouts_built = true;
+    ctx.temp_state_count = conflict == 9 ? 5 : 6;
+    ctx.has_int_temp = conflict == 12 ? NULL : zero;
+    ctx.has_ftoi_temp = conflict == 8 ? typed : zero;
+    ctx.has_write_redirect = conflict == 10 ? typed : zero;
+    ctx.has_deferred_float = zero;
+    ctx.write_redirects = redirects;
+    ctx.write_redirect_storage = storage;
+    ctx.has_decomposition = decomposed;
+    ctx.use_uint_temps = raw;
+    ctx.emit_mode = conflict == 4   ? HLSL_EMIT_MODE_READABLE
+                    : conflict == 5 ? HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE
+                                    : HLSL_EMIT_MODE_RECOMPILE;
+    ctx.sampler_names[0] = "s0";
+    if (conflict == 1)
+        claims[10] = 0;
+    if (conflict == 2)
+        ctx.readable_screen_pos_helper = "dxbc_tent_filter";
+    if (conflict == 3)
+        ctx.readable_screen_pos_helper = "dxbc_tent_weights";
+    if (conflict == 8 || conflict == 10)
+        typed[0][1] = true;
+    if (conflict == 10)
+        storage[0][1] = 255u;
+    if (conflict == 11)
+        decomposed[1] = true;
+    if (conflict != 6)
+        CHECK(build_control_flow_graph(&ctx));
+    CHECK(analyze_d3dcompiler_model(&ctx));
+    CHECK((ctx.compiler_model.tent_starts[4] != 0) == expected);
+    for (size_t index = 0; index < count; ++index) {
+        CHECK(skipped[index] == (expected && index > 4 && index < 43));
+        CHECK(
+            (ctx.compiler_model.claim_owner[index] >= 0) == (expected && index >= 4 && index < 43));
+    }
+    free_d3dcompiler_model(&ctx);
+    CHECK(!ctx.compiler_model.tent_starts);
+    free_control_flow_graph(&ctx);
+    free(skipped);
+    free(claims);
+    free(loops);
+    return 0;
+}
+
+static int verify_tent_filter_inverse(void) {
+    DXBCDocument document;
+    DXBCContainer container;
+    DXBCStageContract contract;
+    USILProgram program;
+    DXBCDocumentDiagnostic diagnostic = {0};
+    DXBCStageContractDiagnostic failure = {0};
+    dxbc_document_init(&document);
+    dxbc_stage_contract_init(&contract);
+    CHECK(dxbc_document_parse(
+        &document, COMPILER_TENT_FIXTURE, sizeof(COMPILER_TENT_FIXTURE), &diagnostic));
+    CHECK(dxbc_document_decode_semantic(&document, &container));
+    CHECK(dxbc_stage_contract_decode(&document, &container, &contract, &failure));
+    CHECK(usil_translate_with_stage_contract(&program, &container, &contract));
+    CHECK(hlsl_compiler_tent_filter_matches(&program, 4));
+    CHECK(!hlsl_compiler_tent_filter_matches(NULL, 4));
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, -1));
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, INT_MAX));
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 5));
+    for (int index = 4; index < 43; ++index) {
+        const USILInstruction saved_instruction = program.instructions[index];
+        for (int mutation = 0; mutation < 7; ++mutation) {
+            USILInstruction *instruction = &program.instructions[index];
+            if (mutation == 0)
+                instruction->opcode = USIL_OP_NOP;
+            if (mutation == 1)
+                --instruction->operand_count;
+            if (mutation == 2)
+                instruction->precise_mask = MASK_X;
+            if (mutation == 3)
+                instruction->saturate = true;
+            if (mutation == 4)
+                instruction->operands[0].destination_mask ^= MASK_X;
+            if (mutation == 5)
+                instruction->has_texel_offset = true;
+            if (mutation == 6)
+                instruction->sync_flags = 1u;
+            CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+            *instruction = saved_instruction;
+        }
+        for (int operand = 0; operand < saved_instruction.operand_count; ++operand) {
+            DXBCOperand *value = &program.instructions[index].operands[operand];
+            const DXBCOperand saved = *value;
+            uint32_t extension = 0x141u;
+            for (int mutation = 0; mutation < 9; ++mutation) {
+                if (mutation == 0)
+                    value->has_neg = !value->has_neg;
+                if (mutation == 1)
+                    value->has_abs = true;
+                if (mutation == 2)
+                    value->min_precision = 1;
+                if (mutation == 3)
+                    value->type = OPERAND_TYPE_INPUT;
+                if (mutation == 4)
+                    value->extended_tokens = &extension;
+                if (mutation == 5) {
+                    value->extended_tokens = &extension;
+                    value->extended_token_count = 1;
+                }
+                if (mutation == 6)
+                    value->rel_op0 = value;
+                if (mutation == 7)
+                    value->rel_op1 = value;
+                if (mutation == 8)
+                    value->rel_op2 = value;
+                CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+                *value = saved;
+            }
+            if (value->type == OPERAND_TYPE_IMMEDIATE32) {
+                for (int lane = 0; lane < 4; ++lane) {
+                    value->imm_values[lane] ^= 1u;
+                    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+                    *value = saved;
+                    value->immediate_words[lane] ^= 1u;
+                    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+                    *value = saved;
+                }
+            } else {
+                for (int mutation = 0; mutation < 5; ++mutation) {
+                    if (mutation == 0)
+                        value->register_index_dim = 3;
+                    if (mutation == 1)
+                        value->index_has_immediate[0] = false;
+                    if (mutation == 2)
+                        value->index_value_exceeds_int[0] = true;
+                    if (mutation == 3)
+                        value->index_representations[0] = 1;
+                    if (mutation == 4)
+                        value->index_values[0] ^= 1u;
+                    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+                    *value = saved;
+                }
+            }
+            if (operand > 0 && value->type != OPERAND_TYPE_IMMEDIATE32) {
+                const bool scalar = value->swizzle_mode == 2;
+                for (int lane = 0; lane < (scalar ? 1 : 4); ++lane) {
+                    value->swizzle[lane] ^= 1u;
+                    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+                    *value = saved;
+                }
+            }
+        }
+    }
+    const USILProgram saved_program = program;
+    for (int mutation = 0; mutation < 13; ++mutation) {
+        if (mutation == 0)
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        if (mutation == 1)
+            program.shader_model_major = 4;
+        if (mutation == 2)
+            program.shader_model_minor = 1;
+        if (mutation == 3)
+            program.has_stage_contract = false;
+        if (mutation == 4)
+            program.has_parsed_signature_authority = false;
+        if (mutation == 5)
+            program.global_flags |= 2u;
+        if (mutation == 6)
+            program.instruction_alloc = 42;
+        if (mutation == 7)
+            program.instruction_count = 42;
+        if (mutation == 8)
+            program.temp_count = 5;
+        if (mutation == 9)
+            program.texture_alloc = 0;
+        if (mutation == 10)
+            program.sampler_alloc = 0;
+        if (mutation == 11)
+            program.cbuffer_alloc = 0;
+        if (mutation == 12)
+            program.indexable_temp_count = 1;
+        CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+        program = saved_program;
+    }
+    USILConstantBuffer duplicate_buffers[2] = {program.cbuffers[0], program.cbuffers[0]};
+    USILTexture duplicate_textures[2] = {program.textures[0], program.textures[0]};
+    USILSampler duplicate_samplers[2] = {program.samplers[0], program.samplers[0]};
+    for (int duplicate = 0; duplicate < 3; ++duplicate) {
+        if (duplicate == 0) {
+            program.cbuffers = duplicate_buffers;
+            program.cbuffer_count = program.cbuffer_alloc = 2;
+        } else if (duplicate == 1) {
+            program.textures = duplicate_textures;
+            program.texture_count = program.texture_alloc = 2;
+        } else {
+            program.samplers = duplicate_samplers;
+            program.sampler_count = program.sampler_alloc = 2;
+        }
+        CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+        program = saved_program;
+    }
+    for (int alias = 1; alias < 6; ++alias) {
+        const size_t bytes = (size_t)program.instruction_count * sizeof(*program.instructions);
+        USILInstruction *aliased = malloc(bytes);
+        CHECK(aliased);
+        memcpy(aliased, program.instructions, bytes);
+        USILProgram candidate = program;
+        candidate.instructions = aliased;
+        for (int index = 4; index < 43; ++index) {
+            for (int operand = 0; operand < aliased[index].operand_count; ++operand) {
+                DXBCOperand *value = &aliased[index].operands[operand];
+                if (value->type == OPERAND_TYPE_TEMP && value->register_index == alias) {
+                    value->register_index = 0;
+                    value->index_values[0] = 0;
+                }
+            }
+        }
+        CHECK(!hlsl_compiler_tent_filter_matches(&candidate, 4));
+        free(aliased);
+    }
+    /* Independently rebase all six work registers and every static binding. */
+    USILProgram rebased = program;
+    const size_t rebased_count = (size_t)program.instruction_count + 1u;
+    USILInstruction *rebased_instructions = calloc(rebased_count, sizeof(*rebased_instructions));
+    CHECK(rebased_instructions);
+    memcpy(rebased_instructions + 1,
+        program.instructions,
+        (size_t)program.instruction_count * sizeof(*program.instructions));
+    init_instruction(&rebased_instructions[0], USIL_OP_NOP, 0);
+    static const int remapped[6] = {7, 9, 6, 5, 8, 4};
+    for (size_t index = 1; index < rebased_count; ++index) {
+        for (int operand = 0; operand < rebased_instructions[index].operand_count; ++operand) {
+            DXBCOperand *value = &rebased_instructions[index].operands[operand];
+            if (value->type == OPERAND_TYPE_TEMP) {
+                value->register_index = remapped[value->register_index];
+                value->index_values[0] = (uint32_t)value->register_index;
+            } else if (value->type == OPERAND_TYPE_CONSTANT_BUFFER) {
+                value->register_index = 2;
+                value->index_values[0] = 2;
+                value->rel_offset0 += 13;
+                value->index_values[1] += 13u;
+            } else if (value->type == OPERAND_TYPE_RESOURCE ||
+                       value->type == OPERAND_TYPE_SAMPLER) {
+                value->register_index = value->type == OPERAND_TYPE_RESOURCE ? 7 : 3;
+                value->index_values[0] = (uint32_t)value->register_index;
+            }
+        }
+    }
+    USILConstantBuffer rebased_buffer = program.cbuffers[0];
+    rebased_buffer.reg_idx = 2;
+    rebased_buffer.size += 13;
+    USILTexture rebased_texture = program.textures[0];
+    rebased_texture.reg_idx = 7;
+    USILSampler rebased_sampler = program.samplers[0];
+    rebased_sampler.reg_idx = 3;
+    rebased.cbuffers = &rebased_buffer;
+    rebased.textures = &rebased_texture;
+    rebased.samplers = &rebased_sampler;
+    rebased.cbuffer_count = rebased.cbuffer_alloc = 1;
+    rebased.texture_count = rebased.texture_alloc = 1;
+    rebased.sampler_count = rebased.sampler_alloc = 1;
+    rebased.instructions = rebased_instructions;
+    rebased.instruction_count = rebased.instruction_alloc = (int)rebased_count;
+    rebased.temp_count = 10;
+    CHECK(hlsl_compiler_tent_filter_matches(&rebased, 5));
+    free(rebased_instructions);
+    const USILTexture saved_texture = program.textures[0];
+    program.textures[0].return_types[0] = 4;
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+    program.textures[0] = saved_texture;
+    strcpy(program.textures[0].dimension, "3d");
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+    program.textures[0] = saved_texture;
+    program.textures[0].sample_count = 4;
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+    program.textures[0] = saved_texture;
+    program.samplers[0].mode = 0;
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+    program.samplers[0].mode = 1;
+    const int buffer_size = program.cbuffers[0].size;
+    program.cbuffers[0].size = 0;
+    CHECK(!hlsl_compiler_tent_filter_matches(&program, 4));
+    program.cbuffers[0].size = buffer_size;
+    for (int raw = 0; raw < 2; ++raw) {
+        for (int conflict = 0; conflict < 13; ++conflict) {
+            CHECK(verify_tent_registration(&program, conflict, raw != 0, conflict == 0) == 0);
+        }
+    }
+    /* An external consumer at the branch join rejects every removed work lane.
+     * The retained result and untouched coordinate lanes remain usable. */
+    const USILInstruction old_consumer = program.instructions[46];
+    for (int reg = 0; reg < 6; ++reg) {
+        for (int lane = 0; lane < 4; ++lane) {
+            init_instruction(&program.instructions[46], USIL_OP_MOV, 2);
+            init_register_operand(&program.instructions[46].operands[0], OPERAND_TYPE_OUTPUT, 0);
+            program.instructions[46].operands[0].destination_mask = MASK_X;
+            init_register_operand(&program.instructions[46].operands[1], OPERAND_TYPE_TEMP, reg);
+            set_replicate(&program.instructions[46].operands[1], lane);
+            CHECK(verify_tent_registration(&program, 0, false, reg == 0 && lane != 2) == 0);
+        }
+    }
+    program.instructions[46] = old_consumer;
+    StringBuilder output;
+    sb_init(&output);
+    CHECK(hlsl_emit(&program, &output, NULL, NULL, NULL));
+    CHECK(strstr(output.buf, "float dxbc_tent_filter(") != NULL);
+    CHECK(strstr(output.buf, "dxbc_tent_filter(r0.yzw,") != NULL);
+    sb_free(&output);
+    usil_free(&program);
+    dxbc_stage_contract_free(&contract);
+    dxbc_free(&container);
+    dxbc_document_free(&document);
+    return 0;
+}
+
+static int verify_cfg_lane_liveness(void) {
+    for (int mutation = 0; mutation < 4; ++mutation) {
+        USILInstruction instructions[7] = {0};
+        init_instruction(&instructions[0], USIL_OP_IF, 1);
+        init_register_operand(
+            &instructions[0].operands[0], OPERAND_TYPE_TEMP, mutation == 2 ? 0 : 1);
+        set_replicate(&instructions[0].operands[0], 0);
+        for (int index = 1; index <= 3; index += 2) {
+            init_instruction(&instructions[index], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, 0);
+            instructions[index].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_INPUT, 0);
+            set_replicate(&instructions[index].operands[1], 0);
+        }
+        init_instruction(&instructions[2], USIL_OP_ELSE, 0);
+        init_instruction(&instructions[4], USIL_OP_ENDIF, 0);
+        init_instruction(&instructions[5], USIL_OP_MOV, 2);
+        init_register_operand(&instructions[5].operands[0], OPERAND_TYPE_OUTPUT, 0);
+        instructions[5].operands[0].destination_mask = MASK_X;
+        init_register_operand(&instructions[5].operands[1], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[5].operands[1], mutation == 3 ? 1 : 0);
+        init_instruction(&instructions[6], USIL_OP_RET, 0);
+        if (mutation == 1) {
+            init_instruction(&instructions[3], USIL_OP_NOP, 0);
+        }
+        USILProgram program;
+        init_program(&program, instructions, 7, 2);
+        HLSLEmitterContext ctx = {0};
+        ctx.program = &program;
+        CHECK(build_control_flow_graph(&ctx));
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, mutation == 3 ? 3u : 1u) ==
+              (mutation == 0));
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 1, 0, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 5, 0, mutation == 3 ? 2u : 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(NULL, 0, 0, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, -1, 0, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, -1, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 2, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 7, 0, 1u));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 16u));
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 0u));
+        program.indexable_temp_count = 1;
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 1u));
+        program.indexable_temp_count = 0;
+        --ctx.cfg.instruction_count;
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 1u));
+        ++ctx.cfg.instruction_count;
+        const int entry = ctx.cfg.instruction_block[0];
+        ctx.cfg.blocks[entry].has_ambiguous_flow = true;
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 1u));
+        free_control_flow_graph(&ctx);
+    }
+    for (int overwrite = 0; overwrite < 2; ++overwrite) {
+        USILInstruction instructions[6] = {0};
+        init_instruction(&instructions[0], USIL_OP_LOOP, 0);
+        init_instruction(&instructions[1], USIL_OP_MOV, 2);
+        init_register_operand(
+            &instructions[1].operands[0], overwrite ? OPERAND_TYPE_TEMP : OPERAND_TYPE_OUTPUT, 0);
+        instructions[1].operands[0].destination_mask = MASK_X;
+        init_register_operand(
+            &instructions[1].operands[1], overwrite ? OPERAND_TYPE_INPUT : OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[1].operands[1], 0);
+        init_instruction(&instructions[2], USIL_OP_NOP, 0);
+        init_instruction(&instructions[3], USIL_OP_BREAKC, 1);
+        init_register_operand(&instructions[3].operands[0], OPERAND_TYPE_INPUT, 0);
+        set_replicate(&instructions[3].operands[0], 0);
+        init_instruction(&instructions[4], USIL_OP_ENDLOOP, 0);
+        init_instruction(&instructions[5], USIL_OP_RET, 0);
+        USILProgram program;
+        init_program(&program, instructions, 6, 1);
+        HLSLEmitterContext ctx = {0};
+        ctx.program = &program;
+        CHECK(build_control_flow_graph(&ctx));
+        CHECK(ctx.cfg.instruction_block[1] == ctx.cfg.instruction_block[2]);
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 2, 0, 1u) == (overwrite != 0));
+        free_control_flow_graph(&ctx);
+    }
+    for (int skip_write = 0; skip_write < 2; ++skip_write) {
+        USILInstruction instructions[10] = {0};
+        init_instruction(&instructions[0], USIL_OP_SWITCH, 1);
+        init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_INPUT, 0);
+        set_replicate(&instructions[0].operands[0], 0);
+        init_instruction(&instructions[1], USIL_OP_CASE, 1);
+        instructions[1].operands[0].type = OPERAND_TYPE_IMMEDIATE32;
+        instructions[1].operands[0].imm_value_count = 1;
+        instructions[1].operands[0].immediate_word_count = 1;
+        for (int index = 2; index <= 5; index += 3) {
+            init_instruction(&instructions[index], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, 0);
+            instructions[index].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_INPUT, 1);
+            set_replicate(&instructions[index].operands[1], 0);
+        }
+        init_instruction(&instructions[3], USIL_OP_BREAK, 0);
+        init_instruction(&instructions[4], USIL_OP_DEFAULT, 0);
+        init_instruction(&instructions[6], USIL_OP_BREAK, 0);
+        init_instruction(&instructions[7], USIL_OP_ENDSWITCH, 0);
+        init_instruction(&instructions[8], USIL_OP_MOV, 2);
+        init_register_operand(&instructions[8].operands[0], OPERAND_TYPE_OUTPUT, 0);
+        instructions[8].operands[0].destination_mask = MASK_X;
+        init_register_operand(&instructions[8].operands[1], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[8].operands[1], 0);
+        init_instruction(&instructions[9], USIL_OP_RET, 0);
+        if (skip_write)
+            init_instruction(&instructions[5], USIL_OP_NOP, 0);
+        USILProgram program;
+        init_program(&program, instructions, 10, 1);
+        HLSLEmitterContext ctx = {0};
+        ctx.program = &program;
+        CHECK(build_control_flow_graph(&ctx));
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 1u) == (skip_write == 0));
+        free_control_flow_graph(&ctx);
+    }
+    /* Relative addresses are reads even when attached to a different register. */
+    {
+        USILInstruction instructions[2] = {0};
+        init_instruction(&instructions[0], USIL_OP_MOV, 2);
+        init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 1);
+        instructions[0].operands[0].destination_mask = MASK_X;
+        init_cbuffer_operand(&instructions[0].operands[1], 0, 0);
+        DXBCOperand address;
+        init_register_operand(&address, OPERAND_TYPE_TEMP, 0);
+        set_replicate(&address, 0);
+        instructions[0].operands[1].rel_op1 = &address;
+        init_instruction(&instructions[1], USIL_OP_RET, 0);
+        USILProgram program;
+        init_program(&program, instructions, 2, 2);
+        HLSLEmitterContext ctx = {0};
+        ctx.program = &program;
+        CHECK(build_control_flow_graph(&ctx));
+        CHECK(!hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 1u));
+        CHECK(hlsl_compiler_temp_lanes_dead_in_cfg(&ctx, 0, 0, 2u));
+        free_control_flow_graph(&ctx);
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_cfg_lane_liveness() == 0);
+    CHECK(verify_tent_filter_inverse() == 0);
     CHECK(verify_lobe_response_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_blend_difference_inverse() == 0);

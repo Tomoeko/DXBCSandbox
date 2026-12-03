@@ -3,6 +3,7 @@
 #define HLSL_COMPILER_LOBE_GRAPH_H
 
 #include "translation/usil.h"
+#include "hlsl_compiler_graph.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -17,28 +18,12 @@ typedef enum {
     COMPILER_LOBE_SCRATCH,
 } CompilerLobeRegister;
 
-typedef enum {
-    COMPILER_LOBE_TEMP,
-    COMPILER_LOBE_COEFFICIENT,
-    COMPILER_LOBE_OFFSET,
-    COMPILER_LOBE_LITERAL,
-} CompilerLobeSourceKind;
-
-typedef struct {
-    CompilerLobeSourceKind kind;
-    int role;
-    int components[4];
-    bool negate;
-    uint32_t words[4];
-    int word_count;
-} CompilerLobeSource;
-
 typedef struct {
     USILOpcode opcode;
     bool saturate;
     CompilerLobeRegister destination;
     int mask;
-    CompilerLobeSource sources[3];
+    CompilerGraphSource sources[3];
     int source_count;
 } CompilerLobeInstruction;
 
@@ -49,8 +34,8 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 0, .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 0, .components = {0, 1, 2, 0}},
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x3f000000u, 0x3f000000u, 0x3f000000u, 0x00000000u},
                     .word_count = 4},
             },
@@ -61,10 +46,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 1, 2, 0}},
             },
@@ -75,7 +60,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -86,7 +71,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -97,10 +82,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 0, 0, 0}},
             },
@@ -111,8 +96,8 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xf0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 0, .components = {0, 1, 2, 3}},
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 1, .components = {0, 1, 2, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 0, .components = {0, 1, 2, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 1, .components = {0, 1, 2, 3}},
             },
         .source_count = 2},
     {.opcode = USIL_OP_ADD,
@@ -121,10 +106,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xf0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 3}},
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 2, .components = {0, 1, 2, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 2, .components = {0, 1, 2, 3}},
             },
         .source_count = 2},
     {.opcode = USIL_OP_DP4,
@@ -133,10 +118,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 3}},
             },
@@ -147,7 +132,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {3, 3, 3, 3}},
             },
@@ -158,10 +143,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xf0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 2}},
             },
@@ -172,10 +157,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 0}},
             },
@@ -186,11 +171,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
             },
         .source_count = 3},
     {.opcode = USIL_OP_LOG,
@@ -199,7 +184,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
             },
@@ -210,10 +195,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -224,7 +209,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_OFFSET, .role = 0, .components = {2, 2, 2, 2}},
+                {.kind = COMPILER_GRAPH_BUFFER_B, .role = 0, .components = {2, 2, 2, 2}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MOV,
@@ -233,7 +218,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_OFFSET, .role = 1, .components = {2, 2, 2, 2}},
+                {.kind = COMPILER_GRAPH_BUFFER_B, .role = 1, .components = {2, 2, 2, 2}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MOV,
@@ -242,7 +227,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x40,
         .sources =
             {
-                {.kind = COMPILER_LOBE_OFFSET, .role = 2, .components = {2, 2, 2, 2}},
+                {.kind = COMPILER_GRAPH_BUFFER_B, .role = 2, .components = {2, 2, 2, 2}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MOV,
@@ -251,7 +236,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 0, .components = {3, 3, 3, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 0, .components = {3, 3, 3, 3}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MOV,
@@ -260,7 +245,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 1, .components = {3, 3, 3, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 1, .components = {3, 3, 3, 3}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MOV,
@@ -269,7 +254,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x40,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 2, .components = {3, 3, 3, 3}},
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 2, .components = {3, 3, 3, 3}},
             },
         .source_count = 1},
     {.opcode = USIL_OP_MAD,
@@ -278,13 +263,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x3eaaaaabu, 0x3eaaaaabu, 0x3eaaaaabu, 0x00000000u},
                     .word_count = 4},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {0, 1, 2, 0}},
             },
@@ -295,10 +280,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
                     .word_count = 4},
             },
@@ -309,10 +294,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xa0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -323,10 +308,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x60,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x00000000u, 0x3f800000u, 0x40000000u, 0x00000000u},
                     .word_count = 4},
             },
@@ -337,10 +322,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 1}},
             },
@@ -351,7 +336,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
             },
@@ -362,11 +347,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_ADD,
@@ -375,10 +360,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_DIV,
@@ -387,10 +372,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -401,11 +386,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_MUL,
@@ -414,10 +399,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x40,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {2, 2, 2, 2}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
             },
@@ -428,7 +413,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 1},
                     .negate = true},
@@ -440,13 +425,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {2, 2, 2, 2}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -457,13 +442,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {2, 2, 2, 2}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -474,10 +459,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -488,10 +473,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -502,8 +487,8 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 1, .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 1, .components = {0, 1, 2, 0}},
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x3f000000u, 0x3f000000u, 0x3f000000u, 0x00000000u},
                     .word_count = 4},
             },
@@ -514,10 +499,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 1, 2, 0}},
             },
@@ -528,7 +513,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -539,7 +524,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -550,10 +535,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x70,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 1, 2, 0}},
             },
@@ -564,10 +549,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 1, 2, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 0}},
             },
@@ -578,11 +563,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
             },
         .source_count = 3},
     {.opcode = USIL_OP_LOG,
@@ -591,7 +576,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -602,10 +587,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -616,10 +601,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
             },
@@ -630,10 +615,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
             },
@@ -644,10 +629,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x30,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x3f800000u, 0x40000000u, 0x00000000u, 0x00000000u},
                     .word_count = 4},
             },
@@ -658,10 +643,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 0, 0, 0}},
             },
@@ -672,7 +657,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -683,11 +668,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_ADD,
@@ -696,10 +681,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_DIV,
@@ -708,10 +693,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -722,11 +707,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_MUL,
@@ -735,10 +720,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
             },
@@ -749,7 +734,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_SCRATCH,
                     .components = {0, 0, 0, 0},
                     .negate = true},
@@ -761,13 +746,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -778,13 +763,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -795,10 +780,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
             },
@@ -809,10 +794,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {3, 3, 3, 3}},
             },
@@ -823,8 +808,8 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xb0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_COEFFICIENT, .role = 2, .components = {0, 1, 0, 2}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_BUFFER_A, .role = 2, .components = {0, 1, 0, 2}},
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x3f000000u, 0x3f000000u, 0x00000000u, 0x3f000000u},
                     .word_count = 4},
             },
@@ -835,10 +820,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 3, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 3, 0}},
             },
@@ -849,7 +834,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -860,7 +845,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -871,10 +856,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xb0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 0, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {3, 3, 3, 3}},
             },
@@ -885,10 +870,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 1, 3, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_NORMAL,
                     .components = {0, 1, 2, 0}},
             },
@@ -899,11 +884,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f000000u}, .word_count = 1},
             },
         .source_count = 3},
     {.opcode = USIL_OP_LOG,
@@ -912,7 +897,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -923,10 +908,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -937,10 +922,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {2, 2, 2, 2}},
             },
@@ -951,10 +936,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {2, 2, 2, 2}},
             },
@@ -965,10 +950,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0xa0,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_LITERAL,
+                {.kind = COMPILER_GRAPH_LITERAL,
                     .words = {0x00000000u, 0x3f800000u, 0x00000000u, 0x40000000u},
                     .word_count = 4},
             },
@@ -979,10 +964,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
             },
@@ -993,7 +978,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x10,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
             },
@@ -1004,11 +989,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_ADD,
@@ -1017,10 +1002,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_DIV,
@@ -1029,10 +1014,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -1043,11 +1028,11 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3},
                     .negate = true},
-                {.kind = COMPILER_LOBE_LITERAL, .words = {0x3f800000u}, .word_count = 1},
+                {.kind = COMPILER_GRAPH_LITERAL, .words = {0x3f800000u}, .word_count = 1},
             },
         .source_count = 2},
     {.opcode = USIL_OP_MUL,
@@ -1056,10 +1041,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_RESPONSES,
                     .components = {3, 3, 3, 3}},
             },
@@ -1070,7 +1055,7 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1},
                     .negate = true},
@@ -1082,13 +1067,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x20,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -1099,13 +1084,13 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x80,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {0, 0, 0, 0}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
             },
@@ -1116,10 +1101,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x40,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_WORK,
                     .components = {3, 3, 3, 3}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {2, 2, 2, 2}},
             },
@@ -1130,10 +1115,10 @@ static const CompilerLobeInstruction COMPILER_LOBE_GRAPH[84] = {
         .mask = 0x40,
         .sources =
             {
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {1, 1, 1, 1}},
-                {.kind = COMPILER_LOBE_TEMP,
+                {.kind = COMPILER_GRAPH_TEMP,
                     .role = COMPILER_LOBE_STRENGTH,
                     .components = {2, 2, 2, 2}},
             },
