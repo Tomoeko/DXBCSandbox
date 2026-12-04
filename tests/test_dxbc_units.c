@@ -5431,15 +5431,30 @@ static int verify_resinfo_authority_and_dimensions(void) {
     return 0;
 }
 
-static int verify_resource_info_compiler_controls(void) {
-    const char *names[] = {"float", "uint", "rcp", "sample_float", "sample_uint"};
-    for (unsigned kind = 0; kind < 5; ++kind) {
+static int verify_emitter_compiler_controls(void) {
+    typedef struct {
+        const char *name;
+        USILOpcode opcode;
+        int instruction_index;
+        uint8_t result_type;
+        const char *assignment;
+    } CompilerFixture;
+    const CompilerFixture fixtures[] = {
+        {"resource_info_float", USIL_OP_RESINFO, 0, 0, "r0 = asuint(float4("},
+        {"resource_info_uint", USIL_OP_RESINFO, 0, 2, "r0 = uint4("},
+        {"resource_info_rcp", USIL_OP_RESINFO, 0, 0, "r0 = asuint(float4("},
+        {"resource_info_sample_float", USIL_OP_SAMPLEINFO, 0, 0, "r0.x = asuint((float)samples);"},
+        {"resource_info_sample_uint", USIL_OP_SAMPLEINFO, 0, 1, "r0.x = samples;"},
+        {"vertex_truthiness_sm4", USIL_OP_NE, 1, 0, "o0.z = asfloat(r0.x ? 0xFFFFFFFFu : 0u);"},
+        {"vertex_truthiness_sm5", USIL_OP_NE, 1, 0, "o0.z = asfloat(r0.x ? 0xFFFFFFFFu : 0u);"}};
+    for (size_t kind = 0; kind < sizeof(fixtures) / sizeof(*fixtures); ++kind) {
+        const CompilerFixture *fixture = &fixtures[kind];
         char path[1024];
         const int length = snprintf(path,
             sizeof(path),
-            "%s/compiler_resource_info_%s.dxbc.b64",
-            DXBC_RESOURCE_INFO_FIXTURE_DIRECTORY,
-            names[kind]);
+            "%s/compiler_%s.dxbc.b64",
+            DXBC_COMPILER_FIXTURE_DIRECTORY,
+            fixture->name);
         CHECK(length > 0 && (size_t)length < sizeof(path));
         uint8_t *bytes = NULL;
         size_t size = 0;
@@ -5457,21 +5472,21 @@ static int verify_resource_info_compiler_controls(void) {
         CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, &contract_diagnostic));
         USILProgram program;
         CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
-        CHECK(program.instruction_count > 1 &&
-              program.instructions[0].opcode == (kind < 3 ? USIL_OP_RESINFO : USIL_OP_SAMPLEINFO));
-        CHECK(program.instructions[0].resource_info_return_type == (kind == 1 ? 2 : 0));
-        CHECK(program.instructions[0].sample_info_return_type == (kind == 4 ? 1 : 0));
+        CHECK(program.instruction_count > fixture->instruction_index);
+        const USILInstruction *instruction = &program.instructions[fixture->instruction_index];
+        CHECK(instruction->opcode == fixture->opcode);
+        if (fixture->opcode == USIL_OP_RESINFO) {
+            CHECK(instruction->resource_info_return_type == fixture->result_type);
+        } else if (fixture->opcode == USIL_OP_SAMPLEINFO) {
+            CHECK(instruction->sample_info_return_type == fixture->result_type);
+        }
         for (unsigned mode = 0; mode < 2; ++mode) {
             HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
             options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
             StringBuilder source;
             sb_init(&source);
             CHECK(hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options));
-            const char *assignment = kind == 4   ? "r0.x = samples;"
-                                     : kind == 3 ? "r0.x = asuint((float)samples);"
-                                     : kind == 1 ? "r0 = uint4("
-                                                 : "r0 = asuint(float4(";
-            CHECK(strstr(source.buf, assignment));
+            CHECK(strstr(source.buf, fixture->assignment));
             sb_free(&source);
         }
         usil_free(&program);
@@ -6259,7 +6274,7 @@ int main(void) {
     CHECK(verify_masked_vector_dependency_emission() == 0);
     CHECK(verify_exact_operand_width_emission() == 0);
     CHECK(verify_resinfo_authority_and_dimensions() == 0);
-    CHECK(verify_resource_info_compiler_controls() == 0);
+    CHECK(verify_emitter_compiler_controls() == 0);
     CHECK(verify_sampleinfo_return_authority() == 0);
     CHECK(verify_untyped_resource_return_authority() == 0);
     CHECK(verify_dynamic_generation_state() == 0);

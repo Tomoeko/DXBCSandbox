@@ -5058,13 +5058,19 @@ bool compiler_add_uses_mad(const USILInstruction *instruction) {
            instruction->operands[1].swizzle[0] != instruction->operands[2].swizzle[0];
 }
 
-/* A pixel-stage scalar implicit float-to-bool conversion lowers to NE with
+/* A scalar implicit float-to-bool conversion lowers to NE with
  * a four-word +0 literal on the left. Explicit `value != 0.0f` instead
  * produces a scalar literal on the right. Keep this exact decoded form and
- * leave other comparison widths, modifiers and stages on their old route. */
+ * leave other comparison widths and modifiers on their old route. The
+ * vertex inverse additionally requires parsed stage/signature authority. */
 bool compiler_float_truthiness_comparison(
     const USILProgram *program, const USILInstruction *instruction) {
-    if (!program || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+    const bool vertex =
+        program && program->program_type == DXBC_PROGRAM_TYPE_VERTEX &&
+        program->has_stage_contract && program->has_parsed_signature_authority &&
+        ((program->shader_model_major == 4 && !strcmp(program->shader_type_model, "vs_4_0")) ||
+            (program->shader_model_major == 5 && !strcmp(program->shader_type_model, "vs_5_0")));
+    if (!program || (program->program_type != DXBC_PROGRAM_TYPE_PIXEL && !vertex) ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 ||
         !compiler_instruction_shape(instruction, USIL_OP_NE, 3) ||

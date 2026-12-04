@@ -2995,6 +2995,67 @@ static int verify_float_truthiness_comparison(void) {
     return 0;
 }
 
+static int verify_vertex_float_truthiness_comparison(void) {
+    for (unsigned major = 4; major <= 5; ++major) {
+        for (unsigned mutation = 0; mutation < 12; ++mutation) {
+            USILProgram program;
+            USILInstruction instruction;
+            init_program(&program, &instruction, 1, 2);
+            program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+            program.shader_model_major = major;
+            program.has_stage_contract = true;
+            program.has_parsed_signature_authority = true;
+            snprintf(
+                program.shader_type_model, sizeof(program.shader_type_model), "vs_%u_0", major);
+            init_instruction(&instruction, USIL_OP_NE, 3);
+            init_register_operand(&instruction.operands[0], OPERAND_TYPE_TEMP, 0);
+            instruction.operands[0].destination_mask = MASK_X;
+            instruction.operands[1].type = OPERAND_TYPE_IMMEDIATE32;
+            instruction.operands[1].imm_value_count = 4;
+            instruction.operands[1].immediate_word_count = 4;
+            init_register_operand(&instruction.operands[2], OPERAND_TYPE_TEMP, 1);
+            set_replicate(&instruction.operands[2], 3);
+            switch (mutation) {
+                case 1:
+                    program.has_stage_contract = false;
+                    break;
+                case 2:
+                    program.has_parsed_signature_authority = false;
+                    break;
+                case 3:
+                    program.program_type = DXBC_PROGRAM_TYPE_GEOMETRY;
+                    break;
+                case 4:
+                    program.shader_type_model[0] = 'p';
+                    break;
+                case 5:
+                    program.shader_model_major = 6;
+                    break;
+                case 6:
+                    program.shader_model_minor = 1;
+                    break;
+                case 7:
+                    instruction.operands[1].immediate_words[3] = UINT32_C(0x80000000);
+                    break;
+                case 8:
+                    instruction.operands[0].destination_mask = MASK_XY;
+                    break;
+                case 9:
+                    instruction.operands[2].has_abs = true;
+                    break;
+                case 10:
+                    instruction.operands[2].min_precision = 1;
+                    break;
+                case 11:
+                    instruction.precise_mask = MASK_X;
+                    break;
+            }
+            CHECK(compiler_float_truthiness_comparison(&program, &instruction) == (mutation == 0));
+        }
+    }
+    return 0;
+}
+
 static void init_derivative_product_program(USILProgram *program, USILInstruction instructions[4]) {
     init_program(program, instructions, 4, 3);
     program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
@@ -5435,6 +5496,7 @@ int main(void) {
     CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);
     CHECK(verify_float_truthiness_comparison() == 0);
+    CHECK(verify_vertex_float_truthiness_comparison() == 0);
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
     CHECK(verify_dynamic_screen_position_inverse() == 0);
