@@ -4,13 +4,14 @@
 
 #include "translation/hlsl_emitter_internal.h"
 
-/* Private source choices for a retained product reused by an alpha test or
- * color blend. Require current CFG/SSA/use-def analysis; do not move or remove
- * instructions and grant no certificate. Searches are bounded. */
+/* Private source choices for products used by an alpha test, color blend,
+ * or attenuation clamp. Require current CFG/SSA/use-def analysis; do not move
+ * or remove instructions and grant no certificate. Searches are bounded. */
 bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */
 bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_half_clamp(HLSLEmitterContext *ctx, int instruction);
 
 #endif

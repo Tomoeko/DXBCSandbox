@@ -4,7 +4,7 @@
 #include "hlsl_scalar_value.h"
 #include "translation/usil_validation.h"
 
-enum { PRODUCT_SEARCH_LIMIT = 256, PRODUCT_COMPONENTS = 3 };
+enum { PRODUCT_SEARCH_LIMIT = 256, PRODUCT_COMPONENTS = 3, HALF_CLAMP_SEARCH_LIMIT = 16 };
 
 static bool shape(
     HLSLEmitterContext *ctx, int index, USILOpcode opcode, int operands, int width, int negative) {
@@ -408,4 +408,74 @@ bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int index) {
         }
     }
     return false;
+}
+
+bool hlsl_product_order_reverses_half_clamp(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 2 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MAX, 3, 3, -1)) {
+        return false;
+    }
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue other[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, input) || !values(ctx, index, 2, other) || input[0].variable < 0) {
+        return false;
+    }
+    const int blend = ctx->ssa.ssa_var_defs[input[0].variable];
+    if (blend < 0 || blend >= index || index - blend > HALF_CLAMP_SEARCH_LIMIT ||
+        !shape(ctx, blend, USIL_OP_MAD, 4, 3, -1)) {
+        return false;
+    }
+    HLSLScalarValue output[PRODUCT_COMPONENTS];
+    HLSLScalarValue multiplied[PRODUCT_COMPONENTS];
+    HLSLScalarValue base[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, blend, output) || !equal(input, output, 3) ||
+        !values(ctx, blend, 1, multiplied) || !values(ctx, blend, 3, base) ||
+        multiplied[0].variable < 0) {
+        return false;
+    }
+    const int product = ctx->ssa.ssa_var_defs[multiplied[0].variable];
+    const int block = ctx->cfg.instruction_block[index];
+    if (product < 0 || product >= blend || index - product > HALF_CLAMP_SEARCH_LIMIT || block < 0 ||
+        ctx->cfg.instruction_block[product] != block ||
+        ctx->cfg.instruction_block[blend] != block || !shape(ctx, product, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const DXBCOperand *destination = &ctx->program->instructions[index].operands[0];
+    const DXBCOperand *blend_destination = &ctx->program->instructions[blend].operands[0];
+    const DXBCOperand *half = &ctx->program->instructions[blend].operands[2];
+    if (destination->register_index != blend_destination->register_index ||
+        destination->destination_mask != blend_destination->destination_mask ||
+        half->type != OPERAND_TYPE_IMMEDIATE32 || half->register_index_dim ||
+        half->imm_value_count != 4 || half->immediate_word_count != 4) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        const uint32_t bits =
+            destination->destination_mask & (16 << lane) ? UINT32_C(0xbf000000) : 0;
+        if (half->imm_values[lane] != bits || half->immediate_words[lane] != bits ||
+            usil_operand_source_component(half, lane) != lane) {
+            return false;
+        }
+    }
+    HLSLScalarValue scale[PRODUCT_COMPONENTS];
+    HLSLScalarValue color[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, product, output) || !equal(multiplied, output, 3) ||
+        !values(ctx, product, 1, scale) || !values(ctx, product, 2, color) ||
+        !equal(color, base, 3)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (!hlsl_scalar_equal(scale, scale + lane) ||
+            scale[lane].operand.type != OPERAND_TYPE_TEMP ||
+            color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component != lane ||
+            other[lane].operand.type != OPERAND_TYPE_TEMP ||
+            other[lane].operand.register_index == destination->register_index ||
+            scale[lane].variable < 0 || color[lane].variable < 0 || other[lane].variable < 0 ||
+            ctx->ssa.ssa_var_defs[scale[lane].variable] < 0 ||
+            ctx->ssa.ssa_var_defs[color[lane].variable] < 0 ||
+            ctx->ssa.ssa_var_defs[other[lane].variable] < 0) {
+            return false;
+        }
+    }
+    return true;
 }

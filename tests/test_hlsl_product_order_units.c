@@ -140,7 +140,7 @@ static bool check_inplace(USILProgram *program) {
     return true;
 }
 
-static bool check_fixture(unsigned model, const char *name, bool blend) {
+static bool load_fixture(unsigned model, const char *name, HLSLAnalysisFixture *fixture) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
@@ -149,8 +149,12 @@ static bool check_fixture(unsigned model, const char *name, bool blend) {
         name,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
+    return test_hlsl_analysis_fixture_load(path, fixture);
+}
+
+static bool check_fixture(unsigned model, const char *name, bool blend) {
     HLSLAnalysisFixture fixture = {0};
-    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(load_fixture(model, name, &fixture));
     CHECK((!strcmp(name, "inplace") ? check_inplace(&fixture.program)
                                     : check_guards(&fixture.program, blend)) &&
           check_emission(&fixture.program, blend));
@@ -159,15 +163,8 @@ static bool check_fixture(unsigned model, const char *name, bool blend) {
 }
 
 static bool check_clamped(unsigned model) {
-    char path[1024];
-    const int length = snprintf(path,
-        sizeof(path),
-        "%s/compiler_product_order_clamped_sm%u.dxbc.b64",
-        DXBC_PRODUCT_FIXTURE_DIRECTORY,
-        model);
-    CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
-    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(load_fixture(model, "clamped", &fixture));
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
     CHECK(ctx && !hlsl_product_order_reverses_clamp(ctx, -1) &&
           !hlsl_product_order_reverses_clamp(ctx, fixture.program.instruction_count));
@@ -217,11 +214,69 @@ static bool check_clamped(unsigned model) {
     return true;
 }
 
+static bool check_half_clamp(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "half_clamp", &fixture));
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx && hlsl_product_order_reverses_half_clamp(ctx, 9));
+    CHECK(!hlsl_product_order_reverses_half_clamp(ctx, -1) &&
+          !hlsl_product_order_reverses_half_clamp(ctx, fixture.program.instruction_count));
+    const int nodes[] = {4, 6, 9};
+    for (unsigned item = 0; item < sizeof(nodes) / sizeof(*nodes); ++item) {
+        const int node = nodes[item];
+        USILInstruction *instruction = fixture.program.instructions + node;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_product_order_reverses_half_clamp(ctx, 9));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_product_order_reverses_half_clamp(ctx, 9));
+        instruction->saturate = false;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_reverses_half_clamp(ctx, 9));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_product_order_reverses_half_clamp(ctx, 9));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    DXBCOperand *half = &fixture.program.instructions[6].operands[2];
+    for (unsigned word = 0; word < 4; ++word) {
+        half->imm_values[word] ^= 1;
+        half->immediate_words[word] ^= 1;
+        CHECK(!hlsl_product_order_reverses_half_clamp(ctx, 9));
+        half->imm_values[word] ^= 1;
+        half->immediate_words[word] ^= 1;
+    }
+    CHECK(hlsl_product_order_reverses_half_clamp(ctx, 9));
+    test_hlsl_analysis_destroy(ctx);
+    USILInstruction *maximum = fixture.program.instructions + 9;
+    const DXBCOperand first = maximum->operands[1];
+    maximum->operands[1] = maximum->operands[2];
+    maximum->operands[2] = first;
+    ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx && !hlsl_product_order_reverses_half_clamp(ctx, 9));
+    test_hlsl_analysis_destroy(ctx);
+    maximum->operands[2] = maximum->operands[1];
+    maximum->operands[1] = first;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "max(r1.xyz, r0.xyz)"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
                    check_fixture(4, "inplace", true) && check_fixture(5, "inplace", true) &&
-                   check_clamped(4) && check_clamped(5)
+                   check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
+                   check_half_clamp(5)
                ? 0
                : 1;
 }
