@@ -104,6 +104,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_packed_complement.c
     src/translation/hlsl_serial_product.c
     src/translation/hlsl_mixed_product.c
+    src/translation/hlsl_scalar_lifetime.c
     src/translation/hlsl_dot_pair.c
     src/translation/hlsl_texture_blend.c
     src/translation/hlsl_tent_filter.c

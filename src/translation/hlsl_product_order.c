@@ -928,3 +928,44 @@ bool hlsl_product_order_reverses_color_carrier(HLSLEmitterContext *ctx, int inde
            index < ctx->program->instruction_count &&
            (color_carrier_pair(ctx, index) || color_carrier_pair(ctx, index - 1));
 }
+
+bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 2 ||
+        index >= ctx->program->instruction_count - 1 ||
+        !shape(ctx, index - 2, USIL_OP_SAMPLE_L, 5, 3, -1) ||
+        !shape(ctx, index - 1, USIL_OP_MUL, 3, 3, -1) ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const int block = ctx->cfg.instruction_block[index];
+    const USILInstruction *end = code + 1;
+    if (block < 0 || ctx->cfg.instruction_block[index - 2] != block ||
+        ctx->cfg.instruction_block[index - 1] != block || end->opcode != USIL_OP_ENDIF ||
+        end->operand_count || end->precise_mask || end->saturate ||
+        end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index + 1] ||
+        code[0].operands[0].destination_mask != 112 ||
+        !is_mask_non_contiguous(code[-1].operands[0].destination_mask) ||
+        code[0].operands[0].register_index == code[-1].operands[0].register_index ||
+        !buffer_scalar(ctx, &code[-1].operands[2])) {
+        return false;
+    }
+    HLSLScalarValue sampled[PRODUCT_COMPONENTS];
+    HLSLScalarValue scaled[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue color[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index - 2, sampled) || !values(ctx, index - 1, 1, input) ||
+        !equal(sampled, input, 3) || !destinations(ctx, index - 1, scaled) ||
+        !values(ctx, index, 2, input) || !equal(scaled, input, 3) ||
+        !values(ctx, index, 1, color)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component != lane ||
+            color[lane].variable < 0 || ctx->ssa.ssa_var_defs[color[lane].variable] < 0 ||
+            ctx->ssa.ssa_var_defs[color[lane].variable] >= index - 2) {
+            return false;
+        }
+    }
+    return true;
+}

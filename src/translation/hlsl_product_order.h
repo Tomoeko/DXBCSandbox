@@ -24,5 +24,6 @@ bool hlsl_product_order_reverses_dot_clamp(HLSLEmitterContext *ctx, int instruct
 bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_response_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_color_carrier(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int instruction);
 
 #endif

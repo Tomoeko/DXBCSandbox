@@ -5,6 +5,7 @@
 #include "hlsl_packed_complement.h"
 #include "hlsl_serial_product.h"
 #include "hlsl_mixed_product.h"
+#include "hlsl_scalar_lifetime.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -1122,5 +1123,19 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     for (int component = 0; component < 4; ++component) {
       if (!sb_ok(&comp_exprs[component])) sb->failed = true;
       sb_free(&comp_exprs[component]);
+    }
+
+    DXBCOperand preserved;
+    if (hlsl_scalar_lifetime_fence(ctx, i, &preserved) &&
+        hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
+            HLSL_BACKING_STORAGE_UINT) {
+      char scalar[128];
+      format_native_dest_operand_hlsl(ctx, &preserved, preserved.destination_mask, false,
+                                      scalar, sizeof(scalar));
+      sb_append_spaces(sb, ctx->indent);
+      sb_append(sb, "// Keep the independent scalar out of the preceding packed add in FXC.\n");
+      sb_append_spaces(sb, ctx->indent);
+      sb_appendf(sb, "[branch] if ((%s & ~%s) != 0u) { %s = %s + 1u; }\n",
+                 scalar, scalar, scalar, scalar);
     }
 }

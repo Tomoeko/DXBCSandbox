@@ -301,6 +301,7 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         if (hlsl_product_order_reverses_clamp(ctx, i) ||
             hlsl_product_order_reverses_final_blend(ctx, i) ||
             hlsl_product_order_reverses_color_carrier(ctx, i) ||
+            hlsl_product_order_reverses_packed_sample(ctx, i) ||
             hlsl_product_order_reverses_paired_response(ctx, i)) {
           swap = true;
         }

@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_mixed_product.h"
 #include "translation/hlsl_product_order.h"
+#include "translation/hlsl_scalar_lifetime.h"
 #include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
@@ -218,6 +219,100 @@ static int carrier_graph(USILInstruction code[32]) {
     return 6;
 }
 
+static int lifetime_graph(USILInstruction code[32]) {
+    initialize_register(code, 2);
+    initialize_register(code + 1, 4);
+    code[2] = operation(USIL_OP_DP3,
+        3,
+        temporary(6, 128, "xyzw"),
+        temporary(2, 0, "xyzx"),
+        temporary(4, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MAD,
+        4,
+        temporary(6, 16, "xyzw"),
+        temporary(2, 0, "wwww"),
+        literal(UINT32_C(0x3f000000), 0, 0, 0, true),
+        literal(UINT32_C(0x3f000000), 0, 0, 0, true));
+    code[4] = operation(USIL_OP_ADD,
+        3,
+        temporary(6, 48, "xyzw"),
+        negative(temporary(6, 0, "xxxx")),
+        literal(UINT32_C(0x3e800000), UINT32_C(0x3f400000), 0, 0, false),
+        (DXBCOperand){0});
+    initialize_register(code + 5, 7);
+    code[6] = operation(USIL_OP_ADD,
+        3,
+        temporary(6, 128, "xyzw"),
+        negative(temporary(6, 0, "wwww")),
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_MUL,
+        3,
+        temporary(5, 16, "xyzw"),
+        temporary(6, 0, "wwww"),
+        temporary(6, 0, "wwww"),
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_MUL,
+        3,
+        temporary(5, 16, "xyzw"),
+        temporary(5, 0, "xxxx"),
+        temporary(5, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[9] = operation(USIL_OP_MUL,
+        3,
+        temporary(6, 128, "xyzw"),
+        temporary(6, 0, "wwww"),
+        temporary(5, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[10].opcode = USIL_OP_RET;
+    return 11;
+}
+
+static int packed_sample_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    code[1].opcode = USIL_OP_IF;
+    code[1].operand_count = 1;
+    code[1].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+    code[1].operands[0] = temporary(4, 0, "wwww");
+    DXBCOperand resource = temporary(0, 0, "xyzw");
+    resource.type = OPERAND_TYPE_RESOURCE;
+    DXBCOperand sampler = temporary(0, 0, "xyzw");
+    sampler.type = OPERAND_TYPE_SAMPLER;
+    code[2] = operation(
+        USIL_OP_SAMPLE_L, 5, temporary(0, 176, "xyzw"), temporary(4, 0, "xyzx"), resource, sampler);
+    strcpy(code[2].resource_dimension, "cube");
+    code[2].operands[4] = literal(UINT32_C(0x3e800000), 0, 0, 0, true);
+    DXBCOperand scale = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .rel_offset0 = 2,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 2},
+        .swizzle_mode = 2,
+        .swizzle = {2, 2, 2, 2}};
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 176, "xyzw"),
+        temporary(0, 0, "xyxw"),
+        scale,
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(0, 0, "xywx"),
+        (DXBCOperand){0});
+    code[5].opcode = USIL_OP_ENDIF;
+    code[6].opcode = USIL_OP_RET;
+    return 7;
+}
+
+static bool lifetime_match(HLSLEmitterContext *ctx, int index) {
+    DXBCOperand preserved;
+    return hlsl_scalar_lifetime_fence(ctx, index, &preserved);
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -233,8 +328,10 @@ static bool check_graphs(unsigned model) {
     const GraphCase cases[] = {{hlsl_product_order_reverses_response_clamp, response_graph, 13, 12},
         {hlsl_mixed_product_matches, mixed_graph, 3, 3},
         {hlsl_product_order_preserves_shared, interval_graph, 2, 4},
-        {hlsl_product_order_reverses_color_carrier, carrier_graph, 3, 4}};
-    for (unsigned kind = 0; kind < 4; ++kind) {
+        {hlsl_product_order_reverses_color_carrier, carrier_graph, 3, 4},
+        {lifetime_match, lifetime_graph, 4, 6},
+        {hlsl_product_order_reverses_packed_sample, packed_sample_graph, 4, 4}};
+    for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
         USILProgram graph = fixture.program;
@@ -242,8 +339,24 @@ static bool check_graphs(unsigned model) {
         graph.instruction_count = test->build(code);
         graph.instruction_alloc = 32;
         graph.temp_count = 8;
+        USILConstantBuffer buffer = {.reg_idx = 0, .size = 4};
+        graph.cbuffers = &buffer;
+        graph.cbuffer_count = graph.cbuffer_alloc = 1;
         HLSLEmitterContext *ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx);
+        ctx->use_uint_temps = true;
         CHECK(ctx && test->matches(ctx, test->selected));
+        if (kind == 4) {
+            DXBCOperand preserved = {.register_index = 123};
+            CHECK(!hlsl_scalar_lifetime_fence(ctx, -1, &preserved) &&
+                  preserved.register_index == 123);
+            CHECK(!hlsl_scalar_lifetime_fence(ctx, test->selected, NULL));
+            CHECK(hlsl_scalar_lifetime_fence(ctx, test->selected, &preserved) &&
+                  preserved.register_index == 6 && preserved.destination_mask == 128);
+            ctx->use_uint_temps = false;
+            CHECK(!test->matches(ctx, test->selected));
+            ctx->use_uint_temps = true;
+        }
         CHECK(!test->matches(NULL, test->selected) && !test->matches(ctx, -1) &&
               !test->matches(ctx, graph.instruction_count));
         USILInstruction *instruction = code + test->selected;
@@ -261,18 +374,27 @@ static bool check_graphs(unsigned model) {
         CHECK(!test->matches(ctx, test->selected));
         ctx->cfg.instruction_block[test->selected] = block;
         CHECK(test->matches(ctx, test->selected));
-        const int literal_instruction[] = {13, 3, 7, 2};
-        const int literal_operand[] = {2, 2, 1, 1};
-        DXBCOperand *constant = &code[literal_instruction[kind]].operands[literal_operand[kind]];
-        constant->immediate_words[0] ^= 1;
-        CHECK(!test->matches(ctx, test->selected));
-        constant->immediate_words[0] ^= 1;
+        const int literal_instruction[] = {13, 3, 7, 2, 6};
+        const int literal_operand[] = {2, 2, 1, 1, 2};
+        if (kind < sizeof(literal_instruction) / sizeof(*literal_instruction)) {
+            DXBCOperand *constant =
+                &code[literal_instruction[kind]].operands[literal_operand[kind]];
+            constant->immediate_words[0] ^= 1;
+            CHECK(!test->matches(ctx, test->selected));
+            constant->immediate_words[0] ^= 1;
+        } else {
+            buffer.size = 0;
+            CHECK(!test->matches(ctx, test->selected));
+            buffer.size = 4;
+        }
         CHECK(test->matches(ctx, test->selected));
         test_hlsl_analysis_destroy(ctx);
         /* Break an input identity, then rebuild analysis rather than editing
          * instructions beneath a stale SSA graph. */
         code[test->broken_input].operands[1] = temporary(6, 0, "xxxx");
         ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx);
+        ctx->use_uint_temps = true;
         CHECK(ctx && !test->matches(ctx, test->selected));
         test_hlsl_analysis_destroy(ctx);
     }
