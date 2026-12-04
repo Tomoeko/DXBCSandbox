@@ -5395,6 +5395,90 @@ static int verify_resinfo_authority_and_dimensions(void) {
     CHECK(strstr(builder.buf,
                  "uint4(w, h, elements, levels).zxyw") != NULL);
     sb_free(&builder);
+
+    /* Resource values and register storage are separate types. A raw-bit
+     * consumer requires uint temporaries even when RESINFO returns floats. */
+    USILInstruction sequence[2] = {instruction};
+    sequence[1].opcode = USIL_OP_XOR;
+    sequence[1].operand_count = 3;
+    init_register_operand(&sequence[1].operands[0], OPERAND_TYPE_TEMP, 0);
+    sequence[1].operands[0].destination_mask = 0xf0;
+    init_register_operand(&sequence[1].operands[1], OPERAND_TYPE_TEMP, 0);
+    init_immediate_operand(&sequence[1].operands[2], 5);
+    program.instructions = sequence;
+    program.instruction_alloc = 2;
+    for (unsigned raw_storage = 0; raw_storage < 2; ++raw_storage) {
+        program.instruction_count = raw_storage ? 2 : 1;
+        for (unsigned result_type = 0; result_type < 3; ++result_type) {
+            sequence[0].resource_info_return_type = (uint8_t)result_type;
+            sb_init(&builder);
+            CHECK(hlsl_emit(&program, &builder, NULL, NULL, NULL));
+            CHECK(strstr(builder.buf, result_type == 2 ? "uint w = 0" : "float w = 0"));
+            if (result_type == 2) {
+                CHECK(strstr(builder.buf,
+                    raw_storage ? "r0 = uint4(w, h, elements, levels).zxyw;"
+                                : "r0 = asfloat(uint4(w, h, elements, levels).zxyw);"));
+            } else {
+                CHECK(strstr(builder.buf, raw_storage ? "r0 = asuint(float4(" : "r0 = float4("));
+            }
+            sb_free(&builder);
+        }
+    }
+    sequence[0].resource_info_return_type = 3;
+    sb_init(&builder);
+    CHECK(!hlsl_emit(&program, &builder, NULL, NULL, NULL));
+    sb_free(&builder);
+    return 0;
+}
+
+static int verify_resource_info_compiler_controls(void) {
+    const char *names[] = {"float", "uint", "rcp", "sample_float", "sample_uint"};
+    for (unsigned kind = 0; kind < 5; ++kind) {
+        char path[1024];
+        const int length = snprintf(path,
+            sizeof(path),
+            "%s/compiler_resource_info_%s.dxbc.b64",
+            DXBC_RESOURCE_INFO_FIXTURE_DIRECTORY,
+            names[kind]);
+        CHECK(length > 0 && (size_t)length < sizeof(path));
+        uint8_t *bytes = NULL;
+        size_t size = 0;
+        CHECK(test_fixture_decode_base64(path, &bytes, &size));
+        DXBCDocument document;
+        dxbc_document_init(&document);
+        DXBCDocumentDiagnostic document_diagnostic;
+        DXBCContainer semantic = {0};
+        DXBCStageContract contract;
+        dxbc_stage_contract_init(&contract);
+        DXBCStageContractDiagnostic contract_diagnostic;
+        CHECK(dxbc_document_parse(&document, bytes, size, &document_diagnostic));
+        mem_free(bytes, size);
+        CHECK(dxbc_document_decode_semantic(&document, &semantic));
+        CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, &contract_diagnostic));
+        USILProgram program;
+        CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
+        CHECK(program.instruction_count > 1 &&
+              program.instructions[0].opcode == (kind < 3 ? USIL_OP_RESINFO : USIL_OP_SAMPLEINFO));
+        CHECK(program.instructions[0].resource_info_return_type == (kind == 1 ? 2 : 0));
+        CHECK(program.instructions[0].sample_info_return_type == (kind == 4 ? 1 : 0));
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+            options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+            StringBuilder source;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options));
+            const char *assignment = kind == 4   ? "r0.x = samples;"
+                                     : kind == 3 ? "r0.x = asuint((float)samples);"
+                                     : kind == 1 ? "r0 = uint4("
+                                                 : "r0 = asuint(float4(";
+            CHECK(strstr(source.buf, assignment));
+            sb_free(&source);
+        }
+        usil_free(&program);
+        dxbc_stage_contract_free(&contract);
+        dxbc_free(&semantic);
+        dxbc_document_free(&document);
+    }
     return 0;
 }
 
@@ -6175,6 +6259,7 @@ int main(void) {
     CHECK(verify_masked_vector_dependency_emission() == 0);
     CHECK(verify_exact_operand_width_emission() == 0);
     CHECK(verify_resinfo_authority_and_dimensions() == 0);
+    CHECK(verify_resource_info_compiler_controls() == 0);
     CHECK(verify_sampleinfo_return_authority() == 0);
     CHECK(verify_untyped_resource_return_authority() == 0);
     CHECK(verify_dynamic_generation_state() == 0);

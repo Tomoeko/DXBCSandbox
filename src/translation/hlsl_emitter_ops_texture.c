@@ -262,6 +262,47 @@ static bool format_texel_offset(HLSLEmitterContext *ctx,
     return false;
 }
 
+static bool emit_resource_info_result(
+    HLSLEmitterContext *ctx, const USILInstruction *instruction, int mask, const char *expression) {
+    const HLSLBackingStorage storage =
+        hlsl_operand_backing_storage(ctx, &instruction->operands[0], mask, true);
+    if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
+        hlsl_emit_fail_instruction(ctx,
+            HLSL_EMIT_STATUS_UNSUPPORTED,
+            HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT,
+            ctx->current_instruction_index,
+            0);
+        return false;
+    }
+    /* These blocks bypass the ordinary assignment's storage conversion. */
+    const bool unsigned_result = instruction->opcode == USIL_OP_SAMPLEINFO
+                                     ? instruction->sample_info_return_type == 1
+                                     : instruction->resource_info_return_type == 2;
+    const char *cast = NULL;
+    if (storage == HLSL_BACKING_STORAGE_FLOAT && unsigned_result) {
+        cast = "asfloat";
+    } else if (storage == HLSL_BACKING_STORAGE_SINT) {
+        cast = "asint";
+    } else if (storage == HLSL_BACKING_STORAGE_UINT && !unsigned_result) {
+        cast = "asuint";
+    }
+    char destination[256];
+    format_native_dest_operand_hlsl(
+        ctx, &instruction->operands[0], mask, false, destination, sizeof(destination));
+    if (!sb_ok(ctx->sb)) {
+        return false;
+    }
+    sb_append_spaces(ctx->sb, ctx->indent + 4);
+    if (cast) {
+        sb_appendf(ctx->sb, "%s = %s(%s);\n", destination, cast, expression);
+        hlsl_source_quality_emission(
+            ctx, HLSL_SOURCE_ARTIFACT_STORAGE_BITCAST, false, ctx->current_instruction_index);
+    } else {
+        sb_appendf(ctx->sb, "%s = %s;\n", destination, expression);
+    }
+    return sb_ok(ctx->sb);
+}
+
 void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
                              bool isInt, bool isUint,
                              int comp, int dm, int format_mask, int current_dest_mask,
@@ -270,7 +311,7 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
                              const char* src3, const char* src4,
                              char* line_buf, size_t line_buf_sz,
                              char* rhs_expr, size_t rhs_len, bool* is_custom, bool* wrap_swizzle) {
-    const USILProgram* program = ctx->program;
+    const USILProgram *program = ctx->program;
     StringBuilder* sb = ctx->sb;
     (void)comp;
     (void)isInt;
@@ -479,7 +520,7 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
       }
       case USIL_OP_RESINFO:
       {
-        if (inst->operand_count < 3) {
+        if (inst->operand_count < 3 || inst->resource_info_return_type > 2) {
           hlsl_emit_fail_instruction(
               ctx, HLSL_EMIT_STATUS_INVALID_PROGRAM,
               HLSL_EMIT_REASON_INVALID_INSTRUCTION_SHAPE,
@@ -557,7 +598,9 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
 
         char res_line[512];
         sb_append_spaces(sb, ctx->indent + 4);
-        sb_append(sb, "uint w = 0, h = 0, d = 0, elements = 0, levels = 1, samples = 0;\n");
+        sb_append(sb, inst->resource_info_return_type == 2
+            ? "uint w = 0, h = 0, d = 0, elements = 0, levels = 1, samples = 0;\n"
+            : "float w = 0, h = 0, d = 0, elements = 0, levels = 1, samples = 0;\n");
         sb_append_spaces(sb, ctx->indent + 4);
         if (is_uav) {
           if (is_1d)
@@ -626,10 +669,10 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
               ctx->current_instruction_index, 2);
           return;
         }
-        sb_append_spaces(sb, ctx->indent + 4);
+        char result_expression[512];
         if (inst->resource_info_return_type == 2) {
-          hlsl_format_checked(ctx, res_line, sizeof(res_line),
-                   "%s = uint4(w, %s, %s, levels)%s;\n", dest, y_value,
+          hlsl_format_checked(ctx, result_expression, sizeof(result_expression),
+                   "uint4(w, %s, %s, levels)%s", y_value,
                    z_value, resource_swizzle);
         } else if (inst->resource_info_return_type == 1) {
           const char *y_rcp = is_1d_array ? "(float)elements"
@@ -637,16 +680,18 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           const char *z_rcp = (is_2d_array || is_2dms_array)
                                   ? "(float)elements"
                                   : (is_3d ? "1.0f / (float)d" : "0.0f");
-          hlsl_format_checked(ctx, res_line, sizeof(res_line),
-                   "%s = float4(1.0f / (float)w, %s, %s, (float)levels)%s;\n",
-                   dest, y_rcp, z_rcp, resource_swizzle);
+          hlsl_format_checked(ctx, result_expression, sizeof(result_expression),
+                   "float4(1.0f / (float)w, %s, %s, (float)levels)%s",
+                   y_rcp, z_rcp, resource_swizzle);
         } else {
-          hlsl_format_checked(ctx, res_line, sizeof(res_line),
-                   "%s = float4((float)w, (float)%s, (float)%s, "
-                   "(float)levels)%s;\n",
-                   dest, y_value, z_value, resource_swizzle);
+          hlsl_format_checked(ctx, result_expression, sizeof(result_expression),
+                   "float4((float)w, (float)%s, (float)%s, "
+                   "(float)levels)%s",
+                   y_value, z_value, resource_swizzle);
         }
-        sb_append(sb, res_line);
+        if (!sb_ok(sb) || !emit_resource_info_result(ctx, inst, dm, result_expression)) {
+            return;
+        }
         sb_append_spaces(sb, ctx->indent);
         sb_append(sb, "}\n");
         break;
@@ -672,8 +717,13 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         }
         sb_append(sb, "{\n");
         sb_append_spaces(sb, ctx->indent + 4);
-        sb_append(sb, is_2dms ? "uint w, h, samples;\n"
-                              : "uint w, h, elements, samples;\n");
+        if (inst->sample_info_return_type == 1) {
+            sb_append(sb, is_2dms ? "uint w, h, samples;\n"
+                                  : "uint w, h, elements, samples;\n");
+        } else {
+            sb_append(sb, is_2dms ? "float w, h, samples;\n"
+                                  : "float w, h, elements, samples;\n");
+        }
         sb_append_spaces(sb, ctx->indent + 4);
         if (is_2dms) {
           hlsl_format_checked(ctx, line_buf, line_buf_sz,
@@ -683,14 +733,10 @@ void emit_texture_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
                    "%s.GetDimensions(w, h, elements, samples);\n", src0);
         }
         sb_append(sb, line_buf);
-        sb_append_spaces(sb, ctx->indent + 4);
-        hlsl_format_checked(
-            ctx, line_buf, line_buf_sz,
-            inst->sample_info_return_type == 1u
-                ? "%s = samples;\n"
-                : "%s = (float)samples;\n",
-            dest);
-        sb_append(sb, line_buf);
+        if (!sb_ok(sb) || !emit_resource_info_result(ctx, inst, dm,
+                inst->sample_info_return_type == 1 ? "samples" : "(float)samples")) {
+            return;
+        }
         sb_append_spaces(sb, ctx->indent);
         sb_append(sb, "}\n");
         break;
