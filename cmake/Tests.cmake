@@ -402,6 +402,12 @@ if(BUILD_TESTING)
         tests/test_dxbc_stage_contract_units.c dxbc_stage_contract_units)
     dxbc_add_core_test(test_geometry_usil_units
         tests/test_geometry_usil_units.c geometry_usil_units)
+    dxbc_add_core_test(test_geometry_signature_units
+        tests/test_geometry_signature_units.c geometry_signature_units)
+    target_sources(test_geometry_signature_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_geometry_signature_units PRIVATE
+        DXBC_FORWARDED_GS_SM4_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/compiler_geometry_forwarded_sm4.dxbc.b64"
+        DXBC_FORWARDED_GS_SM5_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/compiler_geometry_forwarded_sm5.dxbc.b64")
     target_sources(test_geometry_usil_units PRIVATE tests/test_fixture.c)
     target_compile_definitions(test_geometry_usil_units PRIVATE
         DXBC_WIREFRAME_GS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/spatial_mapping_wireframe_gs.dxbc.b64"

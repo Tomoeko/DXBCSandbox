@@ -462,9 +462,43 @@ static bool signature_hull_control_point_declaration_owned(
     return true;
 }
 
-static bool signature_declaration_matches_element(
-    const USILProgram* program, const USILSignatureDeclaration* declaration,
-    const DXBCSignatureElement* element, DXBCSignatureRole role) {
+/* These values are vertex payload on GS input, not hardware-interpreted GS
+ * inputs. FXC retains their system-value reflection but uses plain dcl_input. */
+static bool signature_geometry_forwarded_input_matches(const USILProgram *program,
+    const USILSignatureDeclaration *declaration,
+    const DXBCSignatureElement *element,
+    DXBCSignatureRole role) {
+    if (!program || program->program_type != DXBC_PROGRAM_TYPE_GEOMETRY ||
+        !program->has_stage_contract || !program->geometry.valid ||
+        role != DXBC_SIGNATURE_ROLE_INPUT || declaration->kind != USIL_SIGNATURE_DECL_INPUT ||
+        declaration->operand_type != OPERAND_TYPE_INPUT || !declaration->has_array_element_count ||
+        declaration->array_element_count != program->geometry.input_vertex_count ||
+        element->min_precision || element->stream_index || element->interpolation_mode) {
+        return false;
+    }
+    const char *semantic = dxbc_signature_semantic_name(element);
+    switch (element->system_value) {
+        case 2u:
+        case 3u:
+            return element->component_type == 3u && element->semantic_index <= 1u &&
+                   signature_semantic_equals(semantic,
+                       element->system_value == 2u ? "SV_ClipDistance" : "SV_CullDistance");
+        case 4u:
+        case 5u:
+            return element->component_type == 1u && element->semantic_index == 0u &&
+                   (element->mask & (element->mask - 1u)) == 0u &&
+                   signature_semantic_equals(semantic,
+                       element->system_value == 4u ? "SV_RenderTargetArrayIndex"
+                                                   : "SV_ViewportArrayIndex");
+        default:
+            return false;
+    }
+}
+
+static bool signature_declaration_matches_element(const USILProgram *program,
+    const USILSignatureDeclaration *declaration,
+    const DXBCSignatureElement *element,
+    DXBCSignatureRole role) {
     if (!declaration || !element) {
         return false;
     }
@@ -560,6 +594,7 @@ static bool signature_declaration_matches_element(
         role != DXBC_SIGNATURE_ROLE_INPUT && element->system_value >= 64u &&
         element->system_value <= 70u;
     return (element->system_value == 0u || plain_special_output || domain_position_input ||
+            signature_geometry_forwarded_input_matches(program, declaration, element, role) ||
             hull_control_point_position || hull_patch_phase_position) &&
            (!declaration->has_interpolation ||
             declaration->interpolation_mode ==
