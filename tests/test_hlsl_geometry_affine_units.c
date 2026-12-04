@@ -211,8 +211,77 @@ static bool verify_negative(const char *name) {
     return true;
 }
 
+static bool verify_integer_copy_provenance(void) {
+    Fixture fixture;
+    CHECK(fixture_load(&fixture, "integer"));
+    USILProgram *program = &fixture.program;
+    int integer_field = -1;
+    for (int field = 0; field < program->output_count; ++field) {
+        if (program->outputs[field].component_type == 1 &&
+            program->outputs[field].system_value == 0) {
+            CHECK(integer_field < 0);
+            integer_field = field;
+        }
+    }
+    CHECK(integer_field >= 0);
+    const DXBCSignatureElement *output = &program->outputs[integer_field];
+    CHECK(output->mask == 1);
+    const int temporary = program->temp_count++;
+    int first_copy = -1;
+    for (int index = 0; index + 1 < program->instruction_count; ++index) {
+        USILInstruction *copy = &program->instructions[index];
+        if (copy->opcode != USIL_OP_MOV || copy->operands[0].type != OPERAND_TYPE_OUTPUT ||
+            copy->operands[0].register_index != (int)output->register_id ||
+            copy->operands[0].destination_mask != 0x10) {
+            continue;
+        }
+        USILInstruction *paired = &program->instructions[index + 1];
+        CHECK(paired->opcode == USIL_OP_MOV && paired->operands[0].type == OPERAND_TYPE_OUTPUT &&
+              paired->operands[0].register_index == (int)output->register_id &&
+              paired->operands[0].destination_mask == 0x20);
+        copy->operands[0].type = OPERAND_TYPE_TEMP;
+        copy->operands[0].register_index = temporary;
+        copy->operands[0].index_values[0] = (uint32_t)temporary;
+        paired->operands[0].destination_mask = 0x30;
+        paired->operands[1] = copy->operands[0];
+        paired->operands[1].destination_mask = 0;
+        paired->operands[1].swizzle_mode = 2;
+        memset(paired->operands[1].swizzle, 0, sizeof(paired->operands[1].swizzle));
+        if (first_copy < 0 && index > program->instruction_count / 2) {
+            first_copy = index;
+        }
+    }
+    CHECK(first_copy >= 0);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+    sb_free(&source);
+
+    USILInstruction *copy = &program->instructions[first_copy];
+    const USILInstruction original = *copy;
+    /* Floating add-zero has the same dyadic polynomial, but cannot establish
+     * integer bit identity for arbitrary input payloads. */
+    copy->opcode = USIL_OP_ADD;
+    copy->operand_count = 3;
+    copy->operands[2] = (DXBCOperand){
+        .type = OPERAND_TYPE_IMMEDIATE32, .imm_value_count = 1, .immediate_word_count = 1};
+    CHECK(rejected(program, &options));
+    *copy = original;
+    copy->operands[1].index_values[0] = 1;
+    copy->operands[1].register_index = 1;
+    CHECK(rejected(program, &options));
+    *copy = original;
+    program->outputs[integer_field].component_type = 2;
+    CHECK(rejected(program, &options));
+    program->outputs[integer_field].component_type = 1;
+    fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return verify_positive("blend") && verify_positive("tagged") && verify_positive("indexed") &&
+                   verify_positive("integer") && verify_integer_copy_provenance() &&
                    verify_mutations() && verify_negative("interrupted_pair") &&
                    verify_negative("unpaired_tail") && verify_negative("live_escape")
                ? 0

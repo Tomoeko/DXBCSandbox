@@ -813,11 +813,16 @@ cleanup:
     return success;
 }
 
-static int unique_field(
-    const DXBCSignatureElement *fields, int count, int reg, uint8_t mask, bool contained) {
+static int unique_field(const DXBCSignatureElement *fields,
+    int count,
+    int reg,
+    uint8_t mask,
+    bool contained,
+    uint32_t component_type) {
     int selected = -1;
     for (int field = 0; field < count; ++field) {
-        if (fields[field].register_id != (unsigned)reg || fields[field].component_type != 3 ||
+        if (fields[field].register_id != (unsigned)reg ||
+            fields[field].component_type != component_type ||
             (contained ? (fields[field].mask & mask) != mask : fields[field].mask != mask)) {
             continue;
         }
@@ -827,6 +832,76 @@ static int unique_field(
         selected = field;
     }
     return selected;
+}
+
+/* Integer payloads need bit-preserving provenance; polynomial equality can
+ * erase floating-point operations that would change the integer bit pattern. */
+static bool source_copies_input(AffineAnalysis *analysis,
+    AffineReference reference,
+    uint32_t input_register,
+    unsigned component) {
+    const HLSLEmitterContext *ctx = analysis->ctx;
+    for (int step = 0; step < 64; ++step) {
+        const DXBCOperand *operand =
+            &ctx->program->instructions[reference.instruction].operands[reference.operand];
+        if (operand->has_neg || operand->has_abs || operand->min_precision || operand->rel_op0 ||
+            operand->rel_op1 || operand->rel_op2) {
+            return false;
+        }
+        if (operand->type == OPERAND_TYPE_INPUT) {
+            return operand->register_index_dim == 2 && operand->index_has_immediate[0] &&
+                   operand->index_has_immediate[1] && operand->index_representations[0] == 0 &&
+                   operand->index_representations[1] == 0 && operand->index_values[0] == 0 &&
+                   operand->index_values[1] == input_register &&
+                   usil_operand_source_component(operand, reference.lane) == (int)component;
+        }
+        if (operand->type != OPERAND_TYPE_TEMP) {
+            return false;
+        }
+        const int variable =
+            variable_at(ctx, reference.instruction, reference.operand, reference.lane);
+        if (variable < 0 || variable >= ctx->ssa.ssa_var_count) {
+            return false;
+        }
+        const AffineReference owner = analysis->owners[variable];
+        if (owner.instruction < 0 || owner.instruction >= reference.instruction ||
+            owner.operand != 0) {
+            return false;
+        }
+        const USILInstruction *instruction = &ctx->program->instructions[owner.instruction];
+        if (instruction->opcode != USIL_OP_MOV || instruction->operand_count != 2 ||
+            instruction->saturate || instruction->precise_mask) {
+            return false;
+        }
+        reference = (AffineReference){owner.instruction, 1, owner.lane};
+    }
+    return false;
+}
+
+static bool integer_attribute_matches(AffineAnalysis *analysis,
+    const HLSLGeometryAffinePlan *plan,
+    const HLSLAffineAttribute *attribute,
+    uint32_t input_register) {
+    const DXBCSignatureElement *output = &analysis->ctx->program->outputs[attribute->output_field];
+    for (size_t pair = 0; pair < plan->pair_count; ++pair) {
+        const size_t snapshots[2] = {
+            analysis->first_snapshots[pair], analysis->second_snapshots[pair]};
+        for (unsigned side = 0; side < 2; ++side) {
+            unsigned component = 0;
+            for (unsigned lane = 0; lane < 4; ++lane) {
+                if (!(output->mask & (1u << lane))) {
+                    continue;
+                }
+                const AffineReference reference =
+                    analysis->snapshots[snapshots[side]].sources[output->register_id * 4 + lane];
+                if (!source_copies_input(
+                        analysis, reference, input_register, attribute->components[component++])) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 static bool attribute_matches(AffineAnalysis *analysis,
@@ -876,16 +951,17 @@ cleanup:
 static bool identify_attributes(AffineAnalysis *analysis, HLSLGeometryAffinePlan *plan) {
     const USILProgram *program = analysis->ctx->program;
     plan->position_input = unique_field(
-        program->inputs, program->input_count, analysis->position_input_register, 7, false);
+        program->inputs, program->input_count, analysis->position_input_register, 7, false, 3);
     plan->position_output = unique_field(
-        program->outputs, program->output_count, analysis->position_register, 7, false);
-    plan->clip_output =
-        unique_field(program->outputs, program->output_count, analysis->clip_register, 15, false);
+        program->outputs, program->output_count, analysis->position_register, 7, false, 3);
+    plan->clip_output = unique_field(
+        program->outputs, program->output_count, analysis->clip_register, 15, false, 3);
     plan->side_output = unique_field(program->outputs,
         program->output_count,
         analysis->side_lane / 4,
         (uint8_t)(1u << (analysis->side_lane % 4)),
-        false);
+        false,
+        3);
     if (plan->position_input < 0 || plan->position_output < 0 || plan->clip_output < 0 ||
         plan->side_output < 0) {
         return false;
@@ -926,14 +1002,22 @@ static bool identify_attributes(AffineAnalysis *analysis, HLSLGeometryAffinePlan
             attribute.components[attribute.width++] = (uint8_t)component;
             input_mask |= (uint8_t)(1u << component);
         }
-        attribute.input_field =
-            unique_field(program->inputs, program->input_count, input_register, input_mask, true);
+        const uint32_t component_type = program->outputs[field].component_type;
+        attribute.input_field = unique_field(program->inputs,
+            program->input_count,
+            input_register,
+            input_mask,
+            true,
+            component_type);
         if (attribute.input_field < 0) {
             return false;
         }
-        const bool weighted = attribute_matches(analysis, plan, &attribute, input_register, false);
+        const bool weighted = component_type == 3 &&
+                              attribute_matches(analysis, plan, &attribute, input_register, false);
         const bool vertex_zero =
-            attribute_matches(analysis, plan, &attribute, input_register, true);
+            component_type == 3
+                ? attribute_matches(analysis, plan, &attribute, input_register, true)
+                : integer_attribute_matches(analysis, plan, &attribute, (uint32_t)input_register);
         if (weighted == vertex_zero) {
             return false;
         }
@@ -1168,14 +1252,13 @@ void hlsl_geometry_affine_dispose(HLSLEmitterContext *ctx) {
     }
 }
 
-static bool signature_supported(const DXBCSignatureElement *fields, int count, bool output) {
+static bool signature_supported(const DXBCSignatureElement *fields, int count) {
     uint8_t occupied[32] = {0};
     for (int field = 0; field < count; ++field) {
         const DXBCSignatureElement *element = &fields[field];
         if (!element->mask || element->mask > 15 || element->register_id >= 32 ||
             element->min_precision || element->stream_index || element->component_type < 1 ||
-            element->component_type > 3 || (output && element->component_type != 3) ||
-            (occupied[element->register_id] & element->mask)) {
+            element->component_type > 3 || (occupied[element->register_id] & element->mask)) {
             return false;
         }
         occupied[element->register_id] |= element->mask;
@@ -1188,8 +1271,8 @@ bool hlsl_geometry_affine_prepare(HLSLEmitterContext *ctx) {
         ctx->emit_mode == HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE || ctx->expression_source_map ||
         ctx->matrix_use_capture || ctx->stage_coverage || ctx->source_quality_forward_observer ||
         ctx->ssa.ssa_var_count <= 0 || ctx->ssa.ssa_var_count > AFFINE_MAX_VARIABLES ||
-        !signature_supported(ctx->program->inputs, ctx->program->input_count, false) ||
-        !signature_supported(ctx->program->outputs, ctx->program->output_count, true)) {
+        !signature_supported(ctx->program->inputs, ctx->program->input_count) ||
+        !signature_supported(ctx->program->outputs, ctx->program->output_count)) {
         return false;
     }
     const char *identifiers[] = {"dxbc_affine_mix",
