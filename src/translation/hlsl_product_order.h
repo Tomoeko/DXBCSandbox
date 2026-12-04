@@ -22,5 +22,7 @@ bool hlsl_product_order_preserves_normal_sum(HLSLEmitterContext *ctx, int instru
 /* A scalar dot clamp and a retained RGB product feeding two terminal blends. */
 bool hlsl_product_order_reverses_dot_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_response_clamp(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_color_carrier(HLSLEmitterContext *ctx, int instruction);
 
 #endif

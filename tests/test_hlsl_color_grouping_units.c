@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "translation/hlsl_mixed_product.h"
+#include "translation/hlsl_product_order.h"
+#include "test_hlsl_analysis_fixture.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
+} } while (0)
+
+typedef bool (*Matcher)(HLSLEmitterContext *, int);
+
+typedef struct {
+    Matcher matches;
+    int (*build)(USILInstruction *);
+    int selected;
+    int broken_input;
+} GraphCase;
+
+static uint32_t negate_token = 65;
+
+static DXBCOperand temporary(int reg, int mask, const char *swizzle) {
+    DXBCOperand operand = {.type = OPERAND_TYPE_TEMP,
+        .register_index = reg,
+        .register_index_dim = 1,
+        .index_has_immediate = {true},
+        .index_values = {(uint32_t)reg},
+        .destination_mask = mask,
+        .swizzle_mode = 1};
+    const char *components = "xyzw";
+    for (int lane = 0; lane < 4; ++lane) {
+        operand.swizzle[lane] = (uint8_t)(strchr(components, swizzle[lane]) - components);
+    }
+    return operand;
+}
+
+static DXBCOperand literal(uint32_t x, uint32_t y, uint32_t z, uint32_t w, bool scalar) {
+    DXBCOperand operand = {.type = OPERAND_TYPE_IMMEDIATE32,
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 3},
+        .imm_values = {x, y, z, w},
+        .immediate_words = {x, y, z, w},
+        .imm_value_count = scalar ? 1 : 4,
+        .immediate_word_count = scalar ? 1 : 4};
+    return operand;
+}
+
+static DXBCOperand negative(DXBCOperand operand) {
+    operand.has_neg = true;
+    operand.extended_token_count = 1;
+    operand.extended_tokens = &negate_token;
+    return operand;
+}
+
+static USILInstruction operation(USILOpcode opcode,
+    int count,
+    DXBCOperand destination,
+    DXBCOperand first,
+    DXBCOperand second,
+    DXBCOperand third) {
+    return (USILInstruction){
+        .opcode = opcode, .operand_count = count, .operands = {destination, first, second, third}};
+}
+
+static void initialize_register(USILInstruction *instruction, int reg) {
+    *instruction = operation(USIL_OP_MOV,
+        2,
+        temporary(reg, 240, "xyzw"),
+        literal(UINT32_C(0x3f000000),
+            UINT32_C(0x3f200000),
+            UINT32_C(0x3f600000),
+            UINT32_C(0x3f800000),
+            false),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+}
+
+static int response_graph(USILInstruction code[32]) {
+    for (int index = 0; index < 4; ++index) {
+        initialize_register(code + index, 5 - index);
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        char selected[5] = "xxxx";
+        memset(selected, 'x' + lane, 4);
+        const int start = 4 + 3 * lane;
+        code[start] = operation(USIL_OP_EXP,
+            2,
+            temporary(1, 128, "xyzw"),
+            negative(temporary(2, 0, selected)),
+            (DXBCOperand){0},
+            (DXBCOperand){0});
+        code[start + 1] = operation(USIL_OP_MAD,
+            4,
+            temporary(1, 128, "xyzw"),
+            temporary(4, 0, selected),
+            temporary(1, 0, "wwww"),
+            temporary(3, 0, selected));
+        code[start + 2] = operation(USIL_OP_MUL,
+            3,
+            temporary(0, 16 << lane, "xyzw"),
+            temporary(1, 0, "wwww"),
+            temporary(5, 0, selected),
+            (DXBCOperand){0});
+    }
+    code[13] = operation(USIL_OP_MAX,
+        3,
+        temporary(5, 112, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        literal(0, 0, 0, 0, false),
+        (DXBCOperand){0});
+    code[14].opcode = USIL_OP_RET;
+    return 15;
+}
+
+static int mixed_graph(USILInstruction code[32]) {
+    initialize_register(code, 2);
+    code[1] = operation(USIL_OP_EXP,
+        2,
+        temporary(0, 32, "xyzw"),
+        temporary(2, 0, "yyyy"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[2] = operation(USIL_OP_LOG,
+        2,
+        temporary(0, 16, "xyzw"),
+        temporary(2, 0, "xxxx"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 240, "xyzw"),
+        temporary(0, 0, "xyyy"),
+        literal(UINT32_C(0x3e000000),
+            UINT32_C(0x3e800000),
+            UINT32_C(0x3f000000),
+            UINT32_C(0x40000000),
+            false),
+        (DXBCOperand){0});
+    code[4].opcode = USIL_OP_RET;
+    return 5;
+}
+
+static int interval_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    code[2] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 16, "xyzw"),
+        temporary(4, 0, "yyyy"),
+        temporary(5, 0, "wwww"),
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_DERIV_RTX_COARSE,
+        2,
+        temporary(1, 16, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_DERIV_RTY_COARSE,
+        2,
+        temporary(1, 32, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[5] = operation(USIL_OP_ADD,
+        3,
+        temporary(1, 64, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        temporary(1, 0, "yyyy"),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_MAD,
+        4,
+        temporary(2, 128, "xyzw"),
+        temporary(4, 0, "yyyy"),
+        temporary(5, 0, "wwww"),
+        negative(temporary(1, 0, "zzzz")));
+    code[7] = operation(USIL_OP_DIV,
+        3,
+        temporary(3, 16, "xyzw"),
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        temporary(1, 0, "zzzz"),
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_MUL,
+        3,
+        temporary(2, 128, "xyzw"),
+        temporary(2, 0, "wwww"),
+        temporary(3, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[8].saturate = true;
+    code[9].opcode = USIL_OP_RET;
+    return 10;
+}
+
+static int carrier_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    code[2] = operation(USIL_OP_MOV,
+        2,
+        temporary(5, 224, "xyzw"),
+        literal(0, UINT32_C(0x3f800000), UINT32_C(0x3f380000), UINT32_C(0x3ee00000), false),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(4, 208, "xyzw"),
+        temporary(5, 0, "yyxx"),
+        temporary(4, 0, "xxzw"),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MUL,
+        3,
+        temporary(4, 208, "xyzw"),
+        temporary(5, 0, "xxzw"),
+        temporary(4, 0, "xxzw"),
+        (DXBCOperand){0});
+    code[5].opcode = USIL_OP_RET;
+    return 6;
+}
+
+static bool check_graphs(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_serial_product_sm%u.dxbc.b64",
+        DXBC_COLOR_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    /* These hand-authored IR graphs exercise recognizers with a parsed stage
+     * contract. They are not counted as native compiler roundtrip evidence. */
+    const GraphCase cases[] = {{hlsl_product_order_reverses_response_clamp, response_graph, 13, 12},
+        {hlsl_mixed_product_matches, mixed_graph, 3, 3},
+        {hlsl_product_order_preserves_shared, interval_graph, 2, 4},
+        {hlsl_product_order_reverses_color_carrier, carrier_graph, 3, 4}};
+    for (unsigned kind = 0; kind < 4; ++kind) {
+        const GraphCase *test = cases + kind;
+        USILInstruction code[32] = {0};
+        USILProgram graph = fixture.program;
+        graph.instructions = code;
+        graph.instruction_count = test->build(code);
+        graph.instruction_alloc = 32;
+        graph.temp_count = 8;
+        HLSLEmitterContext *ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx && test->matches(ctx, test->selected));
+        CHECK(!test->matches(NULL, test->selected) && !test->matches(ctx, -1) &&
+              !test->matches(ctx, graph.instruction_count));
+        USILInstruction *instruction = code + test->selected;
+        instruction->precise_mask = 1;
+        CHECK(!test->matches(ctx, test->selected));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!test->matches(ctx, test->selected));
+        instruction->saturate = false;
+        ctx->skip_instruction[test->selected] = true;
+        CHECK(!test->matches(ctx, test->selected));
+        ctx->skip_instruction[test->selected] = false;
+        const int block = ctx->cfg.instruction_block[test->selected];
+        ctx->cfg.instruction_block[test->selected] = -1;
+        CHECK(!test->matches(ctx, test->selected));
+        ctx->cfg.instruction_block[test->selected] = block;
+        CHECK(test->matches(ctx, test->selected));
+        const int literal_instruction[] = {13, 3, 7, 2};
+        const int literal_operand[] = {2, 2, 1, 1};
+        DXBCOperand *constant = &code[literal_instruction[kind]].operands[literal_operand[kind]];
+        constant->immediate_words[0] ^= 1;
+        CHECK(!test->matches(ctx, test->selected));
+        constant->immediate_words[0] ^= 1;
+        CHECK(test->matches(ctx, test->selected));
+        test_hlsl_analysis_destroy(ctx);
+        /* Break an input identity, then rebuild analysis rather than editing
+         * instructions beneath a stale SSA graph. */
+        code[test->broken_input].operands[1] = temporary(6, 0, "xxxx");
+        ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx && !test->matches(ctx, test->selected));
+        test_hlsl_analysis_destroy(ctx);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+int main(void) {
+    return check_graphs(4) && check_graphs(5) ? 0 : 1;
+}

@@ -4,6 +4,7 @@
 #include "hlsl_packed_division.h"
 #include "hlsl_packed_complement.h"
 #include "hlsl_serial_product.h"
+#include "hlsl_mixed_product.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -461,6 +462,11 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     if (!has_scrambled_op && hlsl_packed_complement_matches(ctx, i)) {
         split_mask = true;
         use_constructor = false;
+    }
+
+    if (!has_scrambled_op && !has_special_dest && hlsl_mixed_product_matches(ctx, i)) {
+        split_mask = true;
+        use_constructor = true;
     }
 
     StringBuilder comp_exprs[4];
