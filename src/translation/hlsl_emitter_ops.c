@@ -449,7 +449,9 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         use_constructor = false;
     }
 
-    if (!has_scrambled_op && inst->opcode == USIL_OP_DIV && hlsl_packed_division_matches(ctx, i)) {
+    if (!has_scrambled_op &&
+        ((inst->opcode == USIL_OP_DIV && hlsl_packed_division_matches(ctx, i)) ||
+            (inst->opcode == USIL_OP_ADD && hlsl_packed_division_interval_matches(ctx, i)))) {
         split_mask = true;
         use_constructor = false;
     }

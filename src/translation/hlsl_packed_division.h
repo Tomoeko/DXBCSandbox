@@ -9,5 +9,8 @@
  * values divided by their sum. Scalar emission retains simultaneous writeback.
  * This does not grant byte or semantic certification. */
 bool hlsl_packed_division_matches(HLSLEmitterContext *ctx, int instruction);
+/* Preserve scalar construction of interval bounds sharing the endpoint
+ * register before reciprocal scaling. Requires the seven-node SSA relation. */
+bool hlsl_packed_division_interval_matches(HLSLEmitterContext *ctx, int instruction);
 
 #endif

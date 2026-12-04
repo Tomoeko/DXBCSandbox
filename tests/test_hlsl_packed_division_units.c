@@ -114,6 +114,82 @@ static bool check_emission(USILProgram *program) {
     return true;
 }
 
+static bool check_interval(USILProgram *program) {
+    HLSLEmitterContext *ctx = analyze(program);
+    CHECK(ctx && !hlsl_packed_division_interval_matches(ctx, 10));
+    dispose_analysis(ctx);
+    /* The isolated lower bound can occupy the endpoint register's free W
+     * lane. Update its only consumer before rebuilding SSA for this alias. */
+    DXBCOperand *bound = &program->instructions[7].operands[0];
+    DXBCOperand *bound_use = &program->instructions[10].operands[1];
+    const DXBCOperand saved_bound = *bound;
+    const DXBCOperand saved_use = *bound_use;
+    bound->register_index = 2;
+    bound->index_values[0] = 2;
+    bound_use->register_index = 2;
+    bound_use->index_values[0] = 2;
+    ctx = analyze(program);
+    CHECK(ctx && hlsl_packed_division_interval_matches(ctx, 10));
+    CHECK(!hlsl_packed_division_interval_matches(ctx, -1) &&
+          !hlsl_packed_division_interval_matches(ctx, program->instruction_count));
+    for (int index = 6; index <= 12; ++index) {
+        USILInstruction *instruction = program->instructions + index;
+        const bool saturate = instruction->saturate;
+        instruction->saturate = !saturate;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        instruction->saturate = saturate;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        instruction->precise_mask = 0;
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONE;
+        ctx->skip_instruction[index] = true;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        ctx->skip_instruction[index] = false;
+        const int block = ctx->cfg.instruction_block[index];
+        ctx->cfg.instruction_block[index] = -1;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        ctx->cfg.instruction_block[index] = block;
+        for (int operand = 0; operand < instruction->operand_count; ++operand) {
+            instruction->operands[operand].has_abs = true;
+            CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+            instruction->operands[operand].has_abs = false;
+        }
+    }
+    DXBCOperand *one = &program->instructions[11].operands[1];
+    for (unsigned word = 0; word < 4; ++word) {
+        one->imm_values[word] ^= 1;
+        one->immediate_words[word] ^= 1;
+        CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+        one->imm_values[word] ^= 1;
+        one->immediate_words[word] ^= 1;
+    }
+    DXBCOperand *lower = &program->instructions[10].operands[1];
+    lower->has_neg = false;
+    CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+    lower->has_neg = true;
+    program->has_parsed_signature_authority = false;
+    CHECK(!hlsl_packed_division_interval_matches(ctx, 10));
+    program->has_parsed_signature_authority = true;
+    CHECK(hlsl_packed_division_interval_matches(ctx, 10));
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        const char *capture = strstr(source.buf, "    u_xlat_temp_y = ");
+        const char *write = strstr(source.buf, "    r2.x = u_xlat_temp_x;");
+        CHECK(capture && write && capture < write);
+        sb_free(&source);
+    }
+    *bound = saved_bound;
+    *bound_use = saved_use;
+    return true;
+}
+
 static bool check_fixture(unsigned model, const char *kind) {
     char path[1024];
     const int length = snprintf(path,
@@ -139,7 +215,8 @@ static bool check_fixture(unsigned model, const char *kind) {
     CHECK(parsed && dxbc_document_decode_semantic(&document, &semantic));
     CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, &contract_diagnostic));
     CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
-    CHECK(check_guards(&program) && check_emission(&program));
+    CHECK(!strcmp(kind, "interval") ? check_interval(&program)
+                                    : check_guards(&program) && check_emission(&program));
     usil_free(&program);
     dxbc_stage_contract_free(&contract);
     dxbc_free(&semantic);
@@ -149,7 +226,8 @@ static bool check_fixture(unsigned model, const char *kind) {
 
 int main(void) {
     return check_fixture(4, "double") && check_fixture(5, "double") && check_fixture(4, "sum") &&
-                   check_fixture(5, "sum")
+                   check_fixture(5, "sum") && check_fixture(4, "interval") &&
+                   check_fixture(5, "interval")
                ? 0
                : 1;
 }
