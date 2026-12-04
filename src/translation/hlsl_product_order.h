@@ -40,4 +40,7 @@ bool hlsl_product_order_reverses_selected_normal_sum(HLSLEmitterContext *ctx, in
 bool hlsl_product_order_normal_weight(
     HLSLEmitterContext *ctx, int instruction, DXBCOperand *weight);
 
+bool hlsl_product_order_light_intensity(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
+
 #endif

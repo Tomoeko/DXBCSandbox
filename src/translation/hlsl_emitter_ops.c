@@ -1144,7 +1144,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
 
     DXBCOperand preserved;
     if ((hlsl_scalar_lifetime_fence(ctx, i, &preserved) ||
-         hlsl_product_order_normal_weight(ctx, i, &preserved)) &&
+         hlsl_product_order_normal_weight(ctx, i, &preserved) ||
+         hlsl_product_order_light_intensity(ctx, i, &preserved)) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
       char scalar[128];

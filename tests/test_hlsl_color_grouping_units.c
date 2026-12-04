@@ -1060,6 +1060,134 @@ static bool normal_weight_match(HLSLEmitterContext *ctx, int index) {
     return hlsl_product_order_normal_weight(ctx, index, &weight);
 }
 
+static int direct_normal_weight_graph(USILInstruction code[32]) {
+    const int count = normal_weight_graph(code);
+    memmove(code + 4, code + 5, (size_t)(count - 5) * sizeof(*code));
+    return count - 1;
+}
+
+static int light_intensity_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    DXBCOperand resource = temporary(0, 0, "xyzw");
+    resource.type = OPERAND_TYPE_RESOURCE;
+    DXBCOperand sampler = temporary(0, 0, "xyzw");
+    sampler.type = OPERAND_TYPE_SAMPLER;
+    code[1] = operation(
+        USIL_OP_SAMPLE, 4, temporary(2, 128, "xyzw"), temporary(4, 0, "xyxx"), resource, sampler);
+    strcpy(code[1].resource_dimension, "2d");
+    code[2] = code[1];
+    code[2].operands[0] = temporary(3, 16, "xyzw");
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(2, 128, "xyzw"),
+        temporary(2, 0, "wwww"),
+        temporary(3, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MUL,
+        3,
+        temporary(4, 128, "xyzw"),
+        temporary(4, 0, "wwww"),
+        temporary(2, 0, "wwww"),
+        (DXBCOperand){0});
+    DXBCOperand color = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .rel_offset0 = 1,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 1},
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 0}};
+    code[5] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(4, 0, "wwww"),
+        color,
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_DP3,
+        3,
+        temporary(1, 128, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        literal(UINT32_C(0x3e800000), UINT32_C(0x3f000000), UINT32_C(0x3e800000), 0, false),
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_NE,
+        3,
+        temporary(2, 16, "xyzw"),
+        temporary(1, 0, "wwww"),
+        literal(0, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_MAX,
+        3,
+        temporary(2, 32, "xyzw"),
+        temporary(1, 0, "wwww"),
+        literal(UINT32_C(0x38d1b717), 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[9] = operation(USIL_OP_DIV,
+        3,
+        temporary(2, 32, "xyzw"),
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        temporary(2, 0, "yyyy"),
+        (DXBCOperand){0});
+    code[10].opcode = USIL_OP_RET;
+    return 11;
+}
+
+static bool light_intensity_match(HLSLEmitterContext *ctx, int index) {
+    DXBCOperand value;
+    return hlsl_product_order_light_intensity(ctx, index, &value);
+}
+
+static int canonical_carrier_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 3);
+    code[2] = operation(USIL_OP_MOV,
+        2,
+        temporary(3, 224, "xyzw"),
+        literal(0, UINT32_C(0x3f800000), UINT32_C(0x3f000000), UINT32_C(0x3e800000), false),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(4, 112, "xyzw"),
+        temporary(3, 0, "yxxy"),
+        temporary(4, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[4].opcode = USIL_OP_RET;
+    return 5;
+}
+
+static int delayed_fog_scale_graph(USILInstruction code[32]) {
+    separated_blend_scale_graph(code);
+    initialize_register(code + 12, 6);
+    DXBCOperand color = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .rel_offset0 = 1,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 1},
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 0}};
+    code[13] = operation(USIL_OP_ADD,
+        3,
+        temporary(3, 112, "xyzw"),
+        temporary(3, 0, "xyzx"),
+        negative(color),
+        (DXBCOperand){0});
+    code[14] = operation(USIL_OP_MAD,
+        4,
+        temporary(3, 112, "xyzw"),
+        temporary(4, 0, "wwww"),
+        temporary(3, 0, "xyzx"),
+        color);
+    code[15] = operation(USIL_OP_ADD,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(1, 0, "xyzx"),
+        temporary(3, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[16].opcode = USIL_OP_RET;
+    return 17;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1104,7 +1232,11 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_fences_blend_scale, fog_blend_scale_graph, 3, 9},
         {hlsl_product_order_fences_retained_scale, retained_fog_scale_graph, 4, 8},
         {hlsl_product_order_reverses_selected_normal_sum, selected_normal_sum_graph, 4, 5},
-        {normal_weight_match, normal_weight_graph, 4, 6}};
+        {normal_weight_match, normal_weight_graph, 4, 6},
+        {normal_weight_match, direct_normal_weight_graph, 3, 5},
+        {light_intensity_match, light_intensity_graph, 4, 3},
+        {hlsl_product_order_reverses_color_carrier, canonical_carrier_graph, 3, 3},
+        {hlsl_product_order_fences_blend_scale, delayed_fog_scale_graph, 3, 13}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -1127,6 +1259,17 @@ static bool check_graphs(unsigned model) {
             buffer.dynamic_indexed = true;
             CHECK(test->matches(ctx, test->selected));
             buffer.dynamic_indexed = false;
+        }
+        if (kind == 34) {
+            DXBCOperand value = {.register_index = 123};
+            CHECK(!hlsl_product_order_light_intensity(ctx, -1, &value) &&
+                  value.register_index == 123);
+            CHECK(!hlsl_product_order_light_intensity(ctx, test->selected, NULL));
+            CHECK(hlsl_product_order_light_intensity(ctx, test->selected, &value) &&
+                  value.register_index == 4 && value.destination_mask == 128);
+            buffer.size = 0;
+            CHECK(!test->matches(ctx, test->selected));
+            buffer.size = 4;
         }
         if (kind == 4) {
             DXBCOperand preserved = {.register_index = 123};
@@ -1188,7 +1331,11 @@ static bool check_graphs(unsigned model) {
             3,
             4,
             3,
-            -1};
+            -1,
+            -1,
+            6,
+            2,
+            3};
         const int literal_operand[] = {2,
             2,
             1,
@@ -1221,7 +1368,11 @@ static bool check_graphs(unsigned model) {
             2,
             2,
             2,
-            -1};
+            -1,
+            -1,
+            2,
+            1,
+            2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
                 &code[literal_instruction[kind]].operands[literal_operand[kind]];
@@ -1232,16 +1383,17 @@ static bool check_graphs(unsigned model) {
             buffer.size = 0;
             CHECK(!test->matches(ctx, test->selected));
             buffer.size = 4;
-        } else if (kind == 32) {
+        } else if (kind == 32 || kind == 33) {
             DXBCOperand weight = {.register_index = 123};
             CHECK(!hlsl_product_order_normal_weight(ctx, -1, &weight) &&
                   weight.register_index == 123);
             CHECK(!hlsl_product_order_normal_weight(ctx, test->selected, NULL));
             CHECK(hlsl_product_order_normal_weight(ctx, test->selected, &weight) &&
                   weight.register_index == 5 && weight.destination_mask == 128);
-            code[5].operands[2].has_abs = true;
+            const int blend = kind == 32 ? 5 : 4;
+            code[blend].operands[2].has_abs = true;
             CHECK(!test->matches(ctx, test->selected));
-            code[5].operands[2].has_abs = false;
+            code[blend].operands[2].has_abs = false;
         } else if (kind == 22) {
             const DXBCOperand saved = code[4].operands[0];
             code[4].operands[0] = temporary(6, 16, "xyzw");
