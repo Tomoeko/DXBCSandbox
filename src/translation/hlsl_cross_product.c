@@ -22,10 +22,14 @@ struct HLSLCrossProductPlan {
 static bool destination(HLSLEmitterContext *ctx, int index) {
     const DXBCOperand *write = &ctx->program->instructions[index].operands[0];
     if (!hlsl_scalar_modifier(write, 0) || write->type != OPERAND_TYPE_TEMP ||
-        !hlsl_scalar_register(ctx, write) || write->destination_mask != 112) {
+        !hlsl_scalar_register(ctx, write) || (write->destination_mask & ~240) ||
+        get_mask_component_count(write->destination_mask) != 3) {
         return false;
     }
-    for (int lane = 0; lane < 3; ++lane) {
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(write->destination_mask & (16 << lane))) {
+            continue;
+        }
         const int variable = hlsl_scalar_variable(ctx, index, 0, lane);
         if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
             ctx->ssa.ssa_var_defs[variable] != index) {
@@ -44,12 +48,18 @@ static bool source_values(
             hlsl_register_is_scrambled(ctx, index, source->register_index))) {
         return false;
     }
-    for (int lane = 0; lane < 3; ++lane) {
-        if (!hlsl_scalar_value(ctx, index, operand, lane, &values[lane])) {
+    unsigned next = 0;
+    const int mask = ctx->program->instructions[index].operands[0].destination_mask;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(mask & (16 << lane))) {
+            continue;
+        }
+        if (next == 3 || !hlsl_scalar_value(ctx, index, operand, lane, values + next)) {
             return false;
         }
+        ++next;
     }
-    return true;
+    return next == 3;
 }
 
 static bool vector_operand(const HLSLScalarValue values[3], DXBCOperand *operand) {
@@ -78,8 +88,9 @@ static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
     if (code[0].opcode != USIL_OP_MUL || code[0].operand_count != 3 ||
         code[1].opcode != USIL_OP_MAD || code[1].operand_count != 4 || code[0].saturate ||
         code[1].saturate || code[0].precise_mask || code[1].precise_mask ||
-        ctx->skip_instruction[first] || ctx->skip_instruction[first + 1] ||
-        ctx->cfg.instruction_block[first] < 0 ||
+        code[0].condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        code[1].condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[first] ||
+        ctx->skip_instruction[first + 1] || ctx->cfg.instruction_block[first] < 0 ||
         ctx->cfg.instruction_block[first] != ctx->cfg.instruction_block[first + 1] ||
         !destination(ctx, first) || !destination(ctx, first + 1)) {
         return false;
@@ -103,11 +114,17 @@ static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
     HLSLScalarValue inputs[2][3];
     /* A.yzx * B.zxy - B.yzx * A.zxy. These are lane identities,
      * independent of register packing and either MUL source order. */
+    int scratch_component = 0;
     for (int lane = 0; lane < 3; ++lane) {
-        if (product[lane].operand.register_index != scratch || product[lane].component != lane ||
-            product[lane].variable != hlsl_scalar_variable(ctx, first, 0, lane)) {
+        while (!(code[0].operands[0].destination_mask & (16 << scratch_component))) {
+            ++scratch_component;
+        }
+        if (product[lane].operand.register_index != scratch ||
+            product[lane].component != scratch_component ||
+            product[lane].variable != hlsl_scalar_variable(ctx, first, 0, scratch_component)) {
             return false;
         }
+        ++scratch_component;
         inputs[0][lane] = positive[0][(lane + 2) % 3];
         inputs[1][lane] = positive[1][(lane + 1) % 3];
         if (inputs[0][lane].operand.register_index == scratch ||
@@ -125,12 +142,15 @@ static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
             }
         }
     }
-    /* A shared destination kills every product lane at the MAD. A distinct
-     * product register must be dead after that MAD. */
+    unsigned scratch_lanes = usil_operand_destination_lane_mask(&code[0].operands[0]);
+    if (scratch == result) {
+        scratch_lanes &= ~usil_operand_destination_lane_mask(&code[1].operands[0]);
+    }
     CrossEntry candidate = {.first = first, .destination = code[1].operands[0]};
     if (!product_matches || !vector_operand(inputs[0], &candidate.inputs[0]) ||
         !vector_operand(inputs[1], &candidate.inputs[1]) ||
-        (scratch != result && !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, first + 2, scratch, 7u))) {
+        (scratch_lanes &&
+            !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, first + 2, scratch, scratch_lanes))) {
         return false;
     }
     *entry = candidate;
@@ -214,10 +234,11 @@ int hlsl_cross_product_instruction(HLSLEmitterContext *ctx, int instruction) {
                 inputs[input],
                 sizeof(inputs[input]));
         }
+        const int mask = entry->destination.destination_mask;
         format_native_dest_operand_hlsl(
-            ctx, &entry->destination, 112, false, output, sizeof(output));
+            ctx, &entry->destination, mask, false, output, sizeof(output));
         const HLSLBackingStorage storage =
-            hlsl_operand_backing_storage(ctx, &entry->destination, 112, true);
+            hlsl_operand_backing_storage(ctx, &entry->destination, mask, true);
         if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
             return -1;
         }

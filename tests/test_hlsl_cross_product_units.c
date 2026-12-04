@@ -4,6 +4,7 @@
 #include "dxbc/dxbc_stage_contract.h"
 #include "translation/hlsl_cross_product.h"
 #include "translation/hlsl_source_quality.h"
+#include "translation/usil_validation.h"
 #include "test_fixture.h"
 
 #include <stdio.h>
@@ -210,12 +211,92 @@ static bool check_reused_scratch(unsigned model) {
     return true;
 }
 
+static bool check_partial_scratch(Fixture *fixture, int first, int result_mask) {
+    USILInstruction *result = fixture->program.instructions + first + 1;
+    DXBCOperand saved[4];
+    for (int operand = 0; operand < 4; ++operand) {
+        saved[operand] = result->operands[operand];
+    }
+    const int original_mask = saved[0].destination_mask;
+    result->operands[0].destination_mask = result_mask;
+    for (int operand = 1; operand < 4; ++operand) {
+        int components[3];
+        unsigned next = 0;
+        for (int lane = 0; lane < 4; ++lane) {
+            if (original_mask & (16 << lane)) {
+                components[next++] = usil_operand_source_component(saved + operand, lane);
+            }
+        }
+        next = 0;
+        result->operands[operand].swizzle_mode = 1;
+        for (int lane = 0; lane < 4; ++lane) {
+            if (result_mask & (16 << lane)) {
+                result->operands[operand].swizzle[lane] = (uint8_t)components[next++];
+            }
+        }
+    }
+    /* The renamed MAD leaves one physical product lane observable by DP3. */
+    HLSLEmitterContext *ctx = analyze(&fixture->program);
+    CHECK(ctx && !hlsl_cross_product_matches(ctx, first));
+    dispose_analysis(ctx);
+    for (int operand = 0; operand < 4; ++operand) {
+        result->operands[operand] = saved[operand];
+    }
+    return true;
+}
+
+static bool check_packed(unsigned model, bool xzw) {
+    Fixture fixture;
+    CHECK(load_named_fixture(
+        &fixture, xzw ? "cross_product_packed_xzw" : "cross_product_packed_yzw", model));
+    const int first = xzw ? 12 : 10;
+    const int mask = xzw ? 208 : 224;
+    CHECK(fixture.program.instructions[first].operands[0].destination_mask == mask &&
+          fixture.program.instructions[first + 1].operands[0].destination_mask == mask);
+    HLSLEmitterContext *ctx = analyze(&fixture.program);
+    CHECK(ctx && hlsl_cross_product_matches(ctx, first));
+    for (int node = first; node <= first + 1; ++node) {
+        USILInstruction *instruction = fixture.program.instructions + node;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_cross_product_matches(ctx, first));
+        instruction->precise_mask = 0;
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        CHECK(!hlsl_cross_product_matches(ctx, first));
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONE;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_cross_product_matches(ctx, first));
+        ctx->skip_instruction[node] = false;
+        instruction->operands[0].destination_mask = 240;
+        CHECK(!hlsl_cross_product_matches(ctx, first));
+        instruction->operands[0].destination_mask = mask;
+    }
+    CHECK(hlsl_cross_product_matches(ctx, first));
+    dispose_analysis(ctx);
+    CHECK(check_partial_scratch(&fixture, first, 112));
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, xzw ? "r2.xzw = cross(" : "r2.yzw = cross("));
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        sb_free(&source);
+    }
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     /* Independently compiled released fixture SHA-256:
      * SM4 4b58bcd4ba474473bd8ba506b50fb67469f138fc6f102c23afd429bd1f71de24
      * SM5 a7068ec205d76fa0bb4a364382294d5d5f38548b0837124bdaa5d8116abff00a */
     for (unsigned model = 4; model <= 5; ++model) {
-        if (!check_reused_scratch(model)) {
+        if (!check_reused_scratch(model) || !check_packed(model, false) ||
+            !check_packed(model, true)) {
             return 1;
         }
         Fixture fixture;
