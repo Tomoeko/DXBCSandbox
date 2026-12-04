@@ -501,6 +501,62 @@ static bool check_normal_sum(unsigned model) {
     return true;
 }
 
+static bool check_final_blend(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "final_blend", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_reverses_final_blend(ctx, 0) &&
+          hlsl_product_order_reverses_dot_clamp(ctx, 5));
+    CHECK(!hlsl_product_order_reverses_final_blend(NULL, 0) &&
+          !hlsl_product_order_reverses_dot_clamp(NULL, 5) &&
+          !hlsl_product_order_reverses_final_blend(ctx, -1) &&
+          !hlsl_product_order_reverses_dot_clamp(ctx, -1) &&
+          !hlsl_product_order_reverses_final_blend(ctx, program->instruction_count) &&
+          !hlsl_product_order_reverses_dot_clamp(ctx, program->instruction_count));
+    for (int index = 0; index < 6; ++index) {
+        USILInstruction *instruction = program->instructions + index;
+        instruction->precise_mask = 1;
+        CHECK(index >= 4 ? !hlsl_product_order_reverses_dot_clamp(ctx, 5)
+                         : !hlsl_product_order_reverses_final_blend(ctx, 0));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(index >= 4 ? !hlsl_product_order_reverses_dot_clamp(ctx, 5)
+                         : !hlsl_product_order_reverses_final_blend(ctx, 0));
+        instruction->saturate = false;
+        ctx->skip_instruction[index] = true;
+        CHECK(index >= 4 ? !hlsl_product_order_reverses_dot_clamp(ctx, 5)
+                         : !hlsl_product_order_reverses_final_blend(ctx, 0));
+        ctx->skip_instruction[index] = false;
+        const int block = ctx->cfg.instruction_block[index];
+        ctx->cfg.instruction_block[index] = -1;
+        CHECK(index >= 4 ? !hlsl_product_order_reverses_dot_clamp(ctx, 5)
+                         : !hlsl_product_order_reverses_final_blend(ctx, 0));
+        ctx->cfg.instruction_block[index] = block;
+    }
+    DXBCOperand *literal = &program->instructions[5].operands[2];
+    const uint32_t bits = literal->imm_values[0];
+    const uint32_t rejected[] = {
+        0, UINT32_C(0x38d1b718), UINT32_C(0xbf800000), UINT32_C(0x7f800000), UINT32_C(0x7fc00000)};
+    for (unsigned value = 0; value < sizeof(rejected) / sizeof(*rejected); ++value) {
+        literal->imm_values[0] = rejected[value];
+        literal->immediate_words[0] = rejected[value];
+        CHECK(!hlsl_product_order_reverses_dot_clamp(ctx, 5));
+    }
+    literal->imm_values[0] = bits;
+    literal->immediate_words[0] = bits;
+    CHECK(hlsl_product_order_reverses_dot_clamp(ctx, 5));
+    test_hlsl_analysis_destroy(ctx);
+    const DXBCOperand saved = program->instructions[3].operands[1];
+    program->instructions[3].operands[1] = program->instructions[2].operands[1];
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_reverses_final_blend(ctx, 0));
+    test_hlsl_analysis_destroy(ctx);
+    program->instructions[3].operands[1] = saved;
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
@@ -508,7 +564,7 @@ int main(void) {
                    check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
                    check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5) &&
                    check_paired_response(4) && check_paired_response(5) && check_normal_sum(4) &&
-                   check_normal_sum(5)
+                   check_normal_sum(5) && check_final_blend(4) && check_final_blend(5)
                ? 0
                : 1;
 }

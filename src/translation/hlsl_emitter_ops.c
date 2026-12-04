@@ -3,6 +3,7 @@
 #include "translation/hlsl_emitter_internal.h"
 #include "hlsl_packed_division.h"
 #include "hlsl_packed_complement.h"
+#include "hlsl_serial_product.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -994,6 +995,13 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
       if (!is_custom) {
         sb_append(sb, line_buf);
         sb_append(sb, "\n");
+        if (!split_mask && hlsl_serial_product_fence(ctx, i)) {
+          /* The integer identity is false for every payload, including NaNs.
+           * FXC removes this source fence after product reassociation. */
+          sb_append_spaces(sb, ctx->indent);
+          sb_appendf(sb, "[branch] if ((asuint(%s) & ~asuint(%s)) != 0u) { %s = 0u; }\n",
+                     dest, dest, dest);
+        }
         if (line_buf[0] && inst_writes_to_dest(inst)) {
           uint32_t artifacts = HLSL_SOURCE_ARTIFACT_INSTRUCTION_ASSIGNMENT;
           if (wrap_swizzle) artifacts |= HLSL_SOURCE_ARTIFACT_LANE_TRANSPORT;

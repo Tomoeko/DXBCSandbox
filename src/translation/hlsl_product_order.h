@@ -19,5 +19,8 @@ bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int instru
 bool hlsl_product_order_reverses_paired_response(HLSLEmitterContext *ctx, int instruction);
 /* Preserve a retained direction product also used in a bounded-normalized sum. */
 bool hlsl_product_order_preserves_normal_sum(HLSLEmitterContext *ctx, int instruction);
+/* A scalar dot clamp and a retained RGB product feeding two terminal blends. */
+bool hlsl_product_order_reverses_dot_clamp(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int instruction);
 
 #endif
