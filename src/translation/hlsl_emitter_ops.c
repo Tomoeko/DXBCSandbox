@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_emitter_internal.h"
 #include "hlsl_packed_division.h"
+#include "hlsl_packed_complement.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -452,6 +453,11 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     if (!has_scrambled_op &&
         ((inst->opcode == USIL_OP_DIV && hlsl_packed_division_matches(ctx, i)) ||
             (inst->opcode == USIL_OP_ADD && hlsl_packed_division_interval_matches(ctx, i)))) {
+        split_mask = true;
+        use_constructor = false;
+    }
+
+    if (!has_scrambled_op && hlsl_packed_complement_matches(ctx, i)) {
         split_mask = true;
         use_constructor = false;
     }

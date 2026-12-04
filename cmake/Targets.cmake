@@ -101,6 +101,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_lut_scale.c
     src/translation/hlsl_uv_rotation.c
     src/translation/hlsl_packed_division.c
+    src/translation/hlsl_packed_complement.c
     src/translation/hlsl_dot_pair.c
     src/translation/hlsl_texture_blend.c
     src/translation/hlsl_tent_filter.c
