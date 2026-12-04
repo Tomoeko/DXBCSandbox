@@ -14,7 +14,7 @@
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
 #include "hlsl_tent_filter.h"
-#include "hlsl_length_pair.h"
+#include "hlsl_dot_pair.h"
 #include "translation/usil_validation.h"
 #include <limits.h>
 #include <stdbool.h>
@@ -1657,7 +1657,7 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
   if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan ||
       ctx->bitfield_sum_plan || ctx->polar_plan || ctx->cubic_color_plan || ctx->cross_product_plan ||
-      ctx->texture_blend_plan || ctx->tent_filter_plan || ctx->length_pair_plan) return false;
+      ctx->texture_blend_plan || ctx->tent_filter_plan || ctx->dot_pair_plan) return false;
   return hlsl_source_quality_body_inventory_supported(ctx) &&
       hlsl_source_quality_cbuffer_inventory_supported(ctx);
 }
@@ -2065,7 +2065,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_cross_product_dispose(ctx);
   hlsl_texture_blend_dispose(ctx);
   hlsl_tent_filter_dispose(ctx);
-  hlsl_length_pair_dispose(ctx);
+  hlsl_dot_pair_dispose(ctx);
   hlsl_source_quality_finish_emission(ctx);
   if (ctx->straightline_guard) {
     if (sb_ok(ctx->sb) && (!straightline_model_matches(ctx) ||
@@ -2554,7 +2554,7 @@ static bool hlsl_emit_with_options_impl(
       !hlsl_bitfield_sum_prepare(&ctx) || !hlsl_polar_prepare(&ctx) ||
       !hlsl_cubic_color_prepare(&ctx) || !hlsl_cross_product_prepare(&ctx) ||
       !hlsl_texture_blend_prepare(&ctx) || !hlsl_tent_filter_prepare(&ctx) ||
-      !hlsl_length_pair_prepare(&ctx)) {
+      !hlsl_dot_pair_prepare(&ctx)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
                    HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
                    HLSL_EMIT_REASON_ALLOCATION_FAILED);

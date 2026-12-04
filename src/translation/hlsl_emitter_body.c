@@ -7,7 +7,7 @@
 #include "hlsl_normal_scale.h"
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
-#include "hlsl_length_pair.h"
+#include "hlsl_dot_pair.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
@@ -2301,13 +2301,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
   }
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
-    const int length_pair = hlsl_length_pair_instruction(ctx, i);
-    if (length_pair < 0) {
+    const int dot_pair = hlsl_dot_pair_instruction(ctx, i);
+    if (dot_pair < 0) {
       hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
                                  HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
       return;
     }
-    if (length_pair > 0) {
+    if (dot_pair > 0) {
       continue;
     }
     const int affine = hlsl_geometry_affine_instruction(ctx, i);

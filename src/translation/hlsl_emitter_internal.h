@@ -452,7 +452,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLCrossProductPlan *cross_product_plan;
     struct HLSLTextureBlendPlan *texture_blend_plan;
     struct HLSLTentFilterPlan *tent_filter_plan;
-    struct HLSLLengthPairPlan *length_pair_plan;
+    struct HLSLDotPairPlan *dot_pair_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */
