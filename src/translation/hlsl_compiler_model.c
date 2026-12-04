@@ -3766,8 +3766,10 @@ static void register_instruction_replacements(HLSLEmitterContext *ctx) {
     int count = ctx->program->instruction_count;
     if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE && !ctx->use_uint_temps &&
         hlsl_compiler_sampled_color_output_matches(ctx->program)) {
-        const int claimed[2] = {1, 2};
-        ctx->compiler_model.sampled_color_output = claim_replacement(ctx, 1, claimed, 2, true);
+        const int trigger = ctx->program->instruction_count - 3;
+        const int claimed[2] = {trigger, trigger + 1};
+        ctx->compiler_model.sampled_color_output =
+            claim_replacement(ctx, trigger, claimed, 2, true);
     }
     register_tent_filter_replacements(ctx);
     register_lobe_response_replacements(ctx);
@@ -4168,37 +4170,62 @@ static bool compiler_static_register_operand(
            !operand->rel_op1 && !operand->rel_op2 && !operand->min_precision;
 }
 
+static bool compiler_finite_color_literal(const DXBCOperand *operand) {
+    if (!compiler_screen_literal4(operand, operand->imm_values) || operand->imm_values[3] != 0) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        if ((operand->imm_values[lane] & 0x7f800000u) == 0x7f800000u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Keeping the complete color tuple in one expression prevents FXC from
- * folding a decoded self-MAD into a multiply with a rounded coefficient.
+ * folding sampled color contributions into a rounded coefficient.
  * Own both terminal writes: a later alpha overwrite would undo that boundary. */
 bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
     static const int xyzx[4] = {0, 1, 2, 0};
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
-        program->shader_model_minor != 0 || program->instruction_count != 4 ||
-        program->instruction_alloc < 4 || program->output_count != 1 || !program->outputs ||
-        program->outputs[0].component_type != 3 || program->outputs[0].mask != 15 ||
-        program->outputs[0].stream_index != 0) {
+        program->shader_model_minor != 0 ||
+        (program->instruction_count != 4 && program->instruction_count != 5) ||
+        program->instruction_alloc < program->instruction_count || program->output_count != 1 ||
+        !program->outputs || program->outputs[0].component_type != 3 ||
+        program->outputs[0].mask != 15 || program->outputs[0].stream_index != 0) {
         return false;
     }
     const USILInstruction *sample = program->instructions;
-    const USILInstruction *color = sample + 1;
-    const USILInstruction *alpha = sample + 2;
+    const int color_index = program->instruction_count - 3;
+    const USILInstruction *color = sample + color_index;
+    const USILInstruction *alpha = color + 1;
     if (!compiler_instruction_shape(sample, USIL_OP_SAMPLE, 4) ||
         !compiler_instruction_shape(color, USIL_OP_MAD, 4) ||
         !compiler_instruction_shape(alpha, USIL_OP_MOV, 2) ||
-        !compiler_instruction_shape(sample + 3, USIL_OP_RET, 0)) {
+        !compiler_instruction_shape(color + 2, USIL_OP_RET, 0)) {
         return false;
     }
     const int reg = sample->operands[0].register_index;
     const int output = color->operands[0].register_index;
+    const int bias = color->operands[3].register_index;
+    if (color_index == 2) {
+        const USILInstruction *residual = sample + 1;
+        if (!compiler_instruction_shape(residual, USIL_OP_MUL, 3) || reg == bias ||
+            !compiler_destination(&residual->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
+            !compiler_vector4_source(&residual->operands[1], OPERAND_TYPE_TEMP, reg, xyzx) ||
+            !compiler_finite_color_literal(&residual->operands[2])) {
+            return false;
+        }
+    } else if (bias != reg) {
+        return false;
+    }
     if (output < 0 || (uint32_t)output != program->outputs[0].register_id ||
         !compiler_destination(&sample->operands[0], OPERAND_TYPE_TEMP, reg, HLSL_XYZ_MASK) ||
         !compiler_destination(&color->operands[0], OPERAND_TYPE_OUTPUT, output, HLSL_XYZ_MASK) ||
         !compiler_vector4_source(&color->operands[1], OPERAND_TYPE_TEMP, reg, xyzx) ||
-        !compiler_vector4_source(&color->operands[3], OPERAND_TYPE_TEMP, reg, xyzx) ||
-        !compiler_screen_literal4(&color->operands[2], color->operands[2].imm_values) ||
-        color->operands[2].imm_values[3] != 0 ||
+        !compiler_vector4_source(&color->operands[3], OPERAND_TYPE_TEMP, bias, xyzx) ||
+        !compiler_finite_color_literal(&color->operands[2]) ||
         !compiler_destination(&alpha->operands[0], OPERAND_TYPE_OUTPUT, output, 128) ||
         !compiler_plain_operand(&alpha->operands[1]) ||
         alpha->operands[1].type != OPERAND_TYPE_IMMEDIATE32 ||
@@ -4208,13 +4235,7 @@ bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
         alpha->operands[1].extended_token_count || alpha->operands[1].extended_tokens) {
         return false;
     }
-    for (int index = 0; index < 3; ++index) {
-        const uint32_t word = color->operands[2].imm_values[index];
-        if ((word & 0x7f800000u) == 0x7f800000u) {
-            return false;
-        }
-    }
-    for (int index = 0; index < 3; ++index) {
+    for (int index = 0; index < program->instruction_count - 1; ++index) {
         const USILInstruction *instruction = sample + index;
         for (int operand = 0; operand < instruction->operand_count; ++operand) {
             const DXBCOperand *value = &instruction->operands[operand];
@@ -4232,7 +4253,8 @@ bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
 }
 
 bool emit_compiler_sampled_color_output(HLSLEmitterContext *ctx, int instruction) {
-    if (!ctx || !ctx->compiler_model.sampled_color_output || instruction != 1) {
+    if (!ctx || !ctx->compiler_model.sampled_color_output ||
+        instruction != ctx->program->instruction_count - 3) {
         return false;
     }
     const USILInstruction *color = ctx->program->instructions + instruction;
@@ -4241,29 +4263,44 @@ bool emit_compiler_sampled_color_output(HLSLEmitterContext *ctx, int instruction
     StringBuilder target;
     StringBuilder value;
     StringBuilder factor;
+    StringBuilder bias;
     sb_init(&target);
     sb_init(&value);
     sb_init(&factor);
+    sb_init(&bias);
     const bool formatted =
         format_dest_operand_hlsl_sb(
             ctx, &destination, false, false, HLSL_XYZW_MASK, false, &target) &&
         format_operand_hlsl_sb(
             ctx, &color->operands[1], false, false, HLSL_XYZ_MASK, false, &value) &&
         format_operand_hlsl_sb(
-            ctx, &color->operands[2], false, false, HLSL_XYZ_MASK, false, &factor);
+            ctx, &color->operands[2], false, false, HLSL_XYZ_MASK, false, &factor) &&
+        format_operand_hlsl_sb(ctx, &color->operands[3], false, false, HLSL_XYZ_MASK, false, &bias);
     if (formatted) {
         sb_append_spaces(ctx->sb, ctx->indent);
-        sb_appendf(ctx->sb,
-            "%s = float4(%s, 1.0f) + float4(%s * %s, 0.0f);\n",
-            target.buf,
-            value.buf,
-            value.buf,
-            factor.buf);
+        if (instruction == 1) {
+            sb_appendf(ctx->sb,
+                "%s = float4(%s, 1.0f) + float4(%s * %s, 0.0f);\n",
+                target.buf,
+                bias.buf,
+                value.buf,
+                factor.buf);
+        } else {
+            /* The alpha-bearing product remains the MAD; putting alpha on
+             * its residual instead would exchange the two color scales. */
+            sb_appendf(ctx->sb,
+                "%s = float4(%s * %s, 1.0f) + float4(%s, 0.0f);\n",
+                target.buf,
+                value.buf,
+                factor.buf,
+                bias.buf);
+        }
     } else {
         ctx->sb->failed = true;
         hlsl_emit_fail_instruction(
             ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, instruction, -1);
     }
+    sb_free(&bias);
     sb_free(&factor);
     sb_free(&value);
     sb_free(&target);

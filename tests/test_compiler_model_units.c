@@ -4283,7 +4283,8 @@ static void init_literal_vector_output_program(
     program->shader_model_major = 5;
 }
 
-static int verify_controlled_sampled_color_output(void) {
+static int verify_controlled_sampled_color_output(
+    const unsigned char *bytes, size_t size, const char *expected) {
     DXBCDocument document;
     DXBCDocumentDiagnostic diagnostic;
     DXBCContainer container;
@@ -4292,10 +4293,7 @@ static int verify_controlled_sampled_color_output(void) {
     USILProgram program;
     dxbc_document_init(&document);
     dxbc_stage_contract_init(&contract);
-    CHECK(dxbc_document_parse(&document,
-        COMPILER_SAMPLED_COLOR_FIXTURE,
-        sizeof(COMPILER_SAMPLED_COLOR_FIXTURE),
-        &diagnostic));
+    CHECK(dxbc_document_parse(&document, bytes, size, &diagnostic));
     CHECK(dxbc_document_decode_semantic(&document, &container));
     CHECK(dxbc_stage_contract_decode(&document, &container, &contract, &failure));
     CHECK(usil_translate_with_stage_contract(&program, &container, &contract));
@@ -4306,7 +4304,7 @@ static int verify_controlled_sampled_color_output(void) {
     HLSLEmitDiagnostic emission;
     CHECK(hlsl_emit_with_options_diagnostic(
         &program, &source, NULL, NULL, NULL, &options, &emission));
-    CHECK(strstr(source.buf, "float4(r0.xyz, 1.0f) + float4(r0.xyz * ") != NULL);
+    CHECK(strstr(source.buf, expected) != NULL);
     CHECK(strstr(source.buf, "o0.w =") == NULL);
     sb_free(&source);
     usil_free(&program);
@@ -4448,6 +4446,83 @@ static int verify_sampled_color_output_inverse(void) {
         free_d3dcompiler_model(&ctx);
         CHECK(!ctx.compiler_model.sampled_color_output);
         sb_free(&source);
+    }
+    return 0;
+}
+
+static int verify_sampled_color_scales_inverse(void) {
+    for (int mutation = 0; mutation < 12; ++mutation) {
+        USILProgram program;
+        USILInstruction seed[4];
+        DXBCSignatureElement output;
+        init_sampled_color_output_program(&program, seed, &output);
+        USILInstruction instructions[5] = {0};
+        instructions[0] = seed[0];
+        instructions[2] = seed[1];
+        instructions[3] = seed[2];
+        instructions[4] = seed[3];
+        init_instruction(&instructions[1], USIL_OP_MUL, 3);
+        init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 1);
+        instructions[1].operands[0].destination_mask = MASK_XYZ;
+        instructions[1].operands[1] = instructions[2].operands[1];
+        instructions[1].operands[2] = instructions[2].operands[2];
+        init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, 1);
+        set_swizzle(&instructions[2].operands[3], 0, 1, 2, 0);
+        program.instructions = instructions;
+        program.instruction_count = program.instruction_alloc = 5;
+        switch (mutation) {
+            case 1:
+                instructions[1].opcode = USIL_OP_ADD;
+                break;
+            case 2:
+                instructions[1].saturate = true;
+                break;
+            case 3:
+                instructions[1].operands[0].destination_mask = MASK_X;
+                break;
+            case 4:
+                instructions[2].operands[3].register_index = 0;
+                break;
+            case 5:
+                instructions[1].operands[1].swizzle[1] = 0;
+                break;
+            case 6:
+                instructions[2].operands[1].register_index = 1;
+                break;
+            case 7:
+                instructions[1].operands[2].immediate_words[0] ^= 1;
+                break;
+            case 8:
+                instructions[1].operands[0].min_precision = 1;
+                break;
+            case 9:
+                program.instruction_alloc = 4;
+                break;
+            case 10:
+                instructions[1].operands[2].imm_values[3] = 1;
+                break;
+            case 11:
+                instructions[1].operands[2].imm_values[0] = 0x7f800000u;
+                instructions[1].operands[2].immediate_words[0] = 0x7f800000u;
+                break;
+            default:
+                break;
+        }
+        CHECK(hlsl_compiler_sampled_color_output_matches(&program) == (mutation == 0));
+        if (mutation == 0) {
+            bool skipped[5] = {false};
+            HLSLEmitterContext ctx = {0};
+            ctx.program = &program;
+            ctx.skip_instruction = skipped;
+            ctx.emit_mode = HLSL_EMIT_MODE_RECOMPILE;
+            CHECK(analyze_d3dcompiler_model(&ctx));
+            CHECK(ctx.compiler_model.sampled_color_output);
+            CHECK(!skipped[1] && !skipped[2] && skipped[3] && !skipped[4]);
+            CHECK(ctx.compiler_model.claim_owner[1] == -1);
+            CHECK(ctx.compiler_model.claim_owner[2] >= 0);
+            CHECK(ctx.compiler_model.claim_owner[2] == ctx.compiler_model.claim_owner[3]);
+            free_d3dcompiler_model(&ctx);
+        }
     }
     return 0;
 }
@@ -5338,7 +5413,13 @@ int main(void) {
     CHECK(verify_cfg_lane_liveness() == 0);
     CHECK(verify_tent_filter_inverse() == 0);
     CHECK(verify_lobe_response_inverse() == 0);
-    CHECK(verify_controlled_sampled_color_output() == 0);
+    CHECK(verify_controlled_sampled_color_output(COMPILER_SAMPLED_COLOR_FIXTURE,
+              sizeof(COMPILER_SAMPLED_COLOR_FIXTURE),
+              "float4(r0.xyz, 1.0f) + float4(r0.xyz * ") == 0);
+    CHECK(verify_controlled_sampled_color_output(COMPILER_SAMPLED_SCALES_FIXTURE,
+              sizeof(COMPILER_SAMPLED_SCALES_FIXTURE),
+              " + float4(r1.xyz, 0.0f);") == 0);
+    CHECK(verify_sampled_color_scales_inverse() == 0);
     CHECK(verify_sampled_color_output_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_inplace_literal_vector_output() == 0);
