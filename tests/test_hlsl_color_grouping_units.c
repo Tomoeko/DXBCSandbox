@@ -308,6 +308,100 @@ static int packed_sample_graph(USILInstruction code[32]) {
     return 7;
 }
 
+static int merged_minimum_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    code[2].opcode = USIL_OP_IF;
+    code[2].operand_count = 1;
+    code[2].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+    code[2].operands[0] = temporary(4, 0, "wwww");
+    code[3] = operation(USIL_OP_MOV,
+        2,
+        temporary(1, 32, "xyzw"),
+        literal(UINT32_C(0x3e800000), 0, 0, 0, true),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[4].opcode = USIL_OP_ELSE;
+    code[5] = operation(USIL_OP_MOV,
+        2,
+        temporary(1, 32, "xyzw"),
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[6].opcode = USIL_OP_ENDIF;
+    code[7] = operation(USIL_OP_DP3,
+        3,
+        temporary(2, 16, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(5, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_MOV,
+        2,
+        temporary(1, 64, "xyzw"),
+        temporary(2, 0, "xxxx"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[8].saturate = true;
+    code[9] = operation(USIL_OP_MAX,
+        3,
+        temporary(0, 16, "xyzw"),
+        temporary(2, 0, "xxxx"),
+        literal(UINT32_C(0x3b800000), 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[10] = operation(USIL_OP_MIN,
+        3,
+        temporary(0, 32, "xyzw"),
+        temporary(1, 0, "yyyy"),
+        temporary(1, 0, "zzzz"),
+        (DXBCOperand){0});
+    code[11].opcode = USIL_OP_RET;
+    return 12;
+}
+
+static int retained_scale_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 2);
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(5, 0, "wwww"),
+        temporary(4, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        literal(UINT32_C(0x3f400000), UINT32_C(0x3f400000), UINT32_C(0x3f400000), 0, false),
+        (DXBCOperand){0});
+    code[5] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(5, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_MAX,
+        3,
+        temporary(3, 112, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        literal(0, 0, 0, 0, false),
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        temporary(2, 0, "wwww"),
+        temporary(3, 0, "xyzx"));
+    code[8] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(1, 0, "xyzx"),
+        literal(UINT32_C(0x3f200000), UINT32_C(0x3f200000), UINT32_C(0x3f200000), 0, false),
+        temporary(0, 0, "xyzx"));
+    code[9].opcode = USIL_OP_RET;
+    return 10;
+}
+
 static bool lifetime_match(HLSLEmitterContext *ctx, int index) {
     DXBCOperand preserved;
     return hlsl_scalar_lifetime_fence(ctx, index, &preserved);
@@ -330,7 +424,9 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_preserves_shared, interval_graph, 2, 4},
         {hlsl_product_order_reverses_color_carrier, carrier_graph, 3, 4},
         {lifetime_match, lifetime_graph, 4, 6},
-        {hlsl_product_order_reverses_packed_sample, packed_sample_graph, 4, 4}};
+        {hlsl_product_order_reverses_packed_sample, packed_sample_graph, 4, 4},
+        {hlsl_product_order_reverses_merged_minimum, merged_minimum_graph, 10, 10},
+        {hlsl_product_order_fences_retained_scale, retained_scale_graph, 4, 7}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -374,18 +470,22 @@ static bool check_graphs(unsigned model) {
         CHECK(!test->matches(ctx, test->selected));
         ctx->cfg.instruction_block[test->selected] = block;
         CHECK(test->matches(ctx, test->selected));
-        const int literal_instruction[] = {13, 3, 7, 2, 6};
-        const int literal_operand[] = {2, 2, 1, 1, 2};
-        if (kind < sizeof(literal_instruction) / sizeof(*literal_instruction)) {
+        const int literal_instruction[] = {13, 3, 7, 2, 6, -1, -1, 4};
+        const int literal_operand[] = {2, 2, 1, 1, 2, -1, -1, 2};
+        if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
                 &code[literal_instruction[kind]].operands[literal_operand[kind]];
             constant->immediate_words[0] ^= 1;
             CHECK(!test->matches(ctx, test->selected));
             constant->immediate_words[0] ^= 1;
-        } else {
+        } else if (kind == 5) {
             buffer.size = 0;
             CHECK(!test->matches(ctx, test->selected));
             buffer.size = 4;
+        } else {
+            code[8].saturate = false;
+            CHECK(!test->matches(ctx, test->selected));
+            code[8].saturate = true;
         }
         CHECK(test->matches(ctx, test->selected));
         test_hlsl_analysis_destroy(ctx);

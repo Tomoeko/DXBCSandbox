@@ -6,6 +6,7 @@
 #include "hlsl_serial_product.h"
 #include "hlsl_mixed_product.h"
 #include "hlsl_scalar_lifetime.h"
+#include "hlsl_product_order.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -1008,6 +1009,18 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
           sb_append_spaces(sb, ctx->indent);
           sb_appendf(sb, "[branch] if ((asuint(%s) & ~asuint(%s)) != 0u) { %s = 0u; }\n",
                      dest, dest, dest);
+        }
+        if (!split_mask && dest_storage == HLSL_BACKING_STORAGE_UINT &&
+            hlsl_product_order_fences_retained_scale(ctx, i)) {
+          DXBCOperand component = inst->operands[0];
+          component.destination_mask = 16;
+          char scalar[128];
+          format_native_dest_operand_hlsl(ctx, &component, 16, false, scalar, sizeof(scalar));
+          sb_append_spaces(sb, ctx->indent);
+          sb_append(sb, "// Preserve the retained scale before the later blend in FXC.\n");
+          sb_append_spaces(sb, ctx->indent);
+          sb_appendf(sb, "[branch] if ((%s & ~%s) != 0u) { %s = %s + 1u; }\n",
+                     scalar, scalar, dest, dest);
         }
         if (line_buf[0] && inst_writes_to_dest(inst)) {
           uint32_t artifacts = HLSL_SOURCE_ARTIFACT_INSTRUCTION_ASSIGNMENT;

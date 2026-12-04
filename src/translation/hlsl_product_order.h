@@ -25,5 +25,7 @@ bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int instru
 bool hlsl_product_order_reverses_response_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_color_carrier(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_merged_minimum(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int instruction);
 
 #endif
