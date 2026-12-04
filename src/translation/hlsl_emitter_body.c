@@ -9,6 +9,7 @@
 #include "hlsl_polar.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_cross_product.h"
+#include "hlsl_texture_blend.h"
 #include <limits.h>
 #include <string.h>
 
@@ -2347,6 +2348,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
       return;
     }
     if (cross_product > 0) continue;
+    const int texture_blend = hlsl_texture_blend_instruction(ctx, i);
+    if (texture_blend < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (texture_blend > 0) continue;
     if (!emit_matrix_index_capture(ctx, i)) {
         hlsl_emit_fail_instruction(
             ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
