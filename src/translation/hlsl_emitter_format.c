@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/usil_validation.h"
+#include "hlsl_geometry_affine.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -1547,7 +1548,12 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
             hlsl_builder_format_checked(ctx, &idx, "[%d]", op->rel_offset1);
         }
     } else if (op->register_index_dim == 2) {
-        if (op->type == OPERAND_TYPE_CONSTANT_BUFFER) {
+        if (op->type == OPERAND_TYPE_CONSTANT_BUFFER &&
+            hlsl_geometry_affine_owns_cbuffer(ctx, op->register_index)) {
+            sb_clear(&reg);
+            sb_clear(&idx);
+            formatting_ok = hlsl_geometry_affine_cbuffer_row(ctx, op, &reg) && formatting_ok;
+        } else if (op->type == OPERAND_TYPE_CONSTANT_BUFFER) {
             int var_offset = 0;
             const char* var_name = NULL;
             // Check if this CB is a Unity builtin

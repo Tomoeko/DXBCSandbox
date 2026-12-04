@@ -91,8 +91,16 @@ static bool verify_positive(const char *name) {
     }
     CHECK(emitted);
     CHECK(strstr(source.buf, "float3 dxbc_affine_mix("));
-    CHECK(strstr(source.buf, "float4 dxbc_affine_project(float3 p)"));
-    CHECK(strstr(source.buf, "get_cb2(1) * p.y"));
+    CHECK(strstr(source.buf,
+        !strcmp(name, "stereo") ? "float4 dxbc_affine_project(float3 p, uint matrix_index)"
+                                : "float4 dxbc_affine_project(float3 p)"));
+    CHECK(strstr(source.buf,
+        !strcmp(name, "stereo") ? "cb2_affine_matrices[matrix_index][1] * p.y"
+                                : "get_cb2(1) * p.y"));
+    if (!strcmp(name, "stereo")) {
+        CHECK(strstr(source.buf, "row_major float4x4 cb2_affine_matrices[3] : packoffset(c7)"));
+        CHECK(!strstr(source.buf, "get_cb2("));
+    }
     CHECK(strstr(source.buf, "dxbc_affine_offsets[3]"));
     CHECK(strstr(source.buf, "dxbc_affine_append_pair(dxbc_stream, output, input"));
     if (!strcmp(name, "indexed")) {
@@ -115,6 +123,11 @@ static bool verify_positive(const char *name) {
     CHECK(source.len == repeated.len && !strcmp(preserved, repeated.buf));
     sb_free(&repeated);
     options.source_quality = NULL;
+    options.mode = HLSL_EMIT_MODE_READABLE;
+    sb_init(&repeated);
+    CHECK(hlsl_emit_with_options(&fixture.program, &repeated, NULL, NULL, NULL, &options));
+    CHECK(strstr(repeated.buf, "dxbc_affine_append_pair("));
+    sb_free(&repeated);
     options.mode = HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE;
     CHECK(rejected(&fixture.program, &options));
     sb_free(&source);
@@ -279,9 +292,103 @@ static bool verify_integer_copy_provenance(void) {
     return true;
 }
 
+static bool verify_stereo_boundaries(void) {
+    for (unsigned mutation = 0; mutation < 12; ++mutation) {
+        Fixture fixture;
+        CHECK(fixture_load(&fixture, "stereo"));
+        USILProgram *program = &fixture.program;
+        DXBCOperand *matrix = NULL;
+        USILInstruction *shift = NULL;
+        for (int index = 0; index < program->instruction_count; ++index) {
+            USILInstruction *instruction = &program->instructions[index];
+            if (!shift && instruction->opcode == USIL_OP_ISHL) {
+                shift = instruction;
+            }
+            for (int operand = 0; operand < instruction->operand_count; ++operand) {
+                DXBCOperand *source = &instruction->operands[operand];
+                if (!matrix && source->type == OPERAND_TYPE_CONSTANT_BUFFER &&
+                    source->register_index == 2 && source->rel_op1) {
+                    matrix = source;
+                }
+            }
+        }
+        CHECK(matrix && shift);
+        const DXBCOperand original_matrix = *matrix;
+        const DXBCOperand original_relative = *matrix->rel_op1;
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        const char *reserved[] = {mutation == 9 ? "matrix_index" : "cb2_affine_matrices"};
+        switch (mutation) {
+            case 0:
+                shift->operands[2].imm_values[0] = 3;
+                shift->operands[2].immediate_words[0] = 3;
+                break;
+            case 1:
+                shift->operands[1].index_values[0] = 1;
+                shift->operands[1].register_index = 1;
+                break;
+            case 2:
+                shift->operands[1].has_neg = true;
+                break;
+            case 3:
+                matrix->rel_op1->swizzle_mode = 1;
+                break;
+            case 4:
+                matrix->rel_op1->register_index = program->temp_count;
+                matrix->rel_op1->index_values[0] = (uint32_t)program->temp_count;
+                break;
+            case 5:
+                matrix->index_values[1] += 4;
+                matrix->rel_offset0 += 4;
+                break;
+            case 6:
+                matrix->rel_op1 = NULL;
+                matrix->index_representations[1] = 0;
+                break;
+            case 7:
+                for (int buffer = 0; buffer < program->cbuffer_count; ++buffer) {
+                    if (program->cbuffers[buffer].reg_idx == 2) {
+                        ++program->cbuffers[buffer].size;
+                    }
+                }
+                break;
+            case 8:
+            case 9:
+                options.reserved_preprocessor_identifiers = reserved;
+                options.reserved_preprocessor_identifier_count = 1;
+                break;
+            case 10:
+                for (int index = 0; index < program->instruction_count; ++index) {
+                    USILInstruction *instruction = &program->instructions[index];
+                    for (int operand = 0; operand < instruction->operand_count; ++operand) {
+                        DXBCOperand *source = &instruction->operands[operand];
+                        if (source->type == OPERAND_TYPE_CONSTANT_BUFFER &&
+                            source->register_index == 2 &&
+                            (source->index_values[1] == 8 || source->index_values[1] == 9)) {
+                            source->index_values[1] = 17 - source->index_values[1];
+                            source->rel_offset0 = (int)source->index_values[1];
+                        }
+                    }
+                }
+                break;
+            case 11:
+                shift->operands[1].swizzle[0] = 0;
+                break;
+        }
+        CHECK(rejected(program, &options));
+        options.mode = HLSL_EMIT_MODE_READABLE;
+        CHECK(rejected(program, &options));
+        *matrix = original_matrix;
+        *matrix->rel_op1 = original_relative;
+        fixture_dispose(&fixture);
+    }
+    return true;
+}
+
 int main(void) {
     return verify_positive("blend") && verify_positive("tagged") && verify_positive("indexed") &&
-                   verify_positive("integer") && verify_integer_copy_provenance() &&
+                   verify_positive("integer") && verify_positive("stereo") &&
+                   verify_integer_copy_provenance() && verify_stereo_boundaries() &&
+                   verify_negative("stereo_offset_escape") && verify_negative("relative_escape") &&
                    verify_mutations() && verify_negative("interrupted_pair") &&
                    verify_negative("unpaired_tail") && verify_negative("live_escape")
                ? 0

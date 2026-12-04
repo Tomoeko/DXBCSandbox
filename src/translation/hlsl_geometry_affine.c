@@ -4,6 +4,7 @@
 #include "hlsl_affine_expression.h"
 #include "translation/usil_validation.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,10 +46,34 @@ typedef struct {
     int side_lane;
 } AffineAnalysis;
 
+typedef struct {
+    uint32_t buffer;
+    uint32_t row;
+    int index_input;
+    uint8_t index_component;
+} AffineProjectionRow;
+
+static int unique_field(const DXBCSignatureElement *fields,
+    int count,
+    int reg,
+    uint8_t mask,
+    bool contained,
+    uint32_t component_type);
+
 static int variable_at(const HLSLEmitterContext *ctx, int instruction, int operand, int lane) {
     return ctx->ssa
         .operand_ssa_vars[((size_t)instruction * DXBC_MAX_OPERANDS + (unsigned)operand) * 4 +
                           (unsigned)lane];
+}
+
+static int relative_variable_at(
+    const HLSLEmitterContext *ctx, int instruction, int operand, int dimension) {
+    return ctx->ssa.relative_operand_ssa_vars
+               ? ctx->ssa.relative_operand_ssa_vars[((size_t)instruction * DXBC_MAX_OPERANDS +
+                                                        (unsigned)operand) *
+                                                        4 +
+                                                    (unsigned)dimension]
+               : -1;
 }
 
 bool hlsl_geometry_affine_candidate(const USILProgram *program) {
@@ -86,6 +111,7 @@ bool hlsl_geometry_affine_candidate(const USILProgram *program) {
             case USIL_OP_IGE:
             case USIL_OP_IMAD:
             case USIL_OP_IMUL:
+            case USIL_OP_ISHL:
             case USIL_OP_UGE:
             case USIL_OP_UMIN:
             case USIL_OP_UTOF:
@@ -513,15 +539,6 @@ static bool discover_pair(
     return true;
 }
 
-static bool single_atom(const HLSLAffineExpression *expression, HLSLAffineAtom *atom) {
-    if (expression->count != 1 || expression->terms[0].factor_count != 1 ||
-        !hlsl_affine_dyadic_equal(expression->terms[0].coefficient, (HLSLAffineDyadic){1, 0})) {
-        return false;
-    }
-    *atom = expression->terms[0].factors[0];
-    return true;
-}
-
 static bool resolved_owner(
     AffineAnalysis *analysis, AffineReference reference, AffineReference *owner) {
     for (int step = 0; step < 64; ++step) {
@@ -553,11 +570,147 @@ static bool resolved_owner(
     return false;
 }
 
+/* Resolve only exact MOV provenance. Arithmetic is deliberately not folded
+ * when its result is used as a raw integer payload or an address. */
+static bool move_source(
+    AffineAnalysis *analysis, AffineReference reference, AffineReference *result) {
+    const HLSLEmitterContext *ctx = analysis->ctx;
+    for (int step = 0; step < 64; ++step) {
+        const DXBCOperand *operand =
+            &ctx->program->instructions[reference.instruction].operands[reference.operand];
+        if (operand->has_neg || operand->has_abs || operand->min_precision) {
+            return false;
+        }
+        if (operand->type != OPERAND_TYPE_TEMP) {
+            *result = reference;
+            return true;
+        }
+        if (operand->rel_op0 || operand->rel_op1 || operand->rel_op2) {
+            return false;
+        }
+        const int variable =
+            variable_at(ctx, reference.instruction, reference.operand, reference.lane);
+        if (variable < 0 || variable >= ctx->ssa.ssa_var_count) {
+            return false;
+        }
+        const AffineReference owner = analysis->owners[variable];
+        if (owner.instruction < 0 || owner.instruction >= reference.instruction ||
+            owner.operand != 0) {
+            return false;
+        }
+        const USILInstruction *instruction = &ctx->program->instructions[owner.instruction];
+        if (instruction->opcode != USIL_OP_MOV || instruction->operand_count != 2 ||
+            instruction->saturate || instruction->precise_mask) {
+            return false;
+        }
+        reference = (AffineReference){owner.instruction, 1, owner.lane};
+    }
+    return false;
+}
+
+static bool projection_index(AffineAnalysis *analysis,
+    AffineReference reference,
+    const DXBCOperand *relative,
+    int *input_field,
+    uint8_t *component) {
+    const HLSLEmitterContext *ctx = analysis->ctx;
+    if (!relative || relative->type != OPERAND_TYPE_TEMP || relative->swizzle_mode != 2 ||
+        relative->swizzle[0] > 3 || relative->has_neg || relative->has_abs ||
+        relative->min_precision || relative->rel_op0 || relative->rel_op1 || relative->rel_op2) {
+        return false;
+    }
+    int definition =
+        hlsl_relative_operand_definition(ctx, reference.instruction, reference.operand, 1);
+    if (definition < 0 || definition >= reference.instruction) {
+        return false;
+    }
+    int lane = relative->swizzle[0];
+    const USILInstruction *instruction = &ctx->program->instructions[definition];
+    if (instruction->opcode == USIL_OP_MOV) {
+        AffineReference owner;
+        if (instruction->saturate || instruction->precise_mask ||
+            !resolved_owner(analysis, (AffineReference){definition, 1, lane}, &owner)) {
+            return false;
+        }
+        definition = owner.instruction;
+        lane = owner.lane;
+        instruction = &ctx->program->instructions[definition];
+    }
+    if (instruction->opcode != USIL_OP_ISHL || instruction->operand_count != 3 ||
+        instruction->saturate || instruction->precise_mask ||
+        instruction->operands[2].type != OPERAND_TYPE_IMMEDIATE32 ||
+        instruction->operands[2].imm_value_count != 1 ||
+        instruction->operands[2].imm_values[0] != 2) {
+        return false;
+    }
+    AffineReference origin;
+    if (!move_source(analysis, (AffineReference){definition, 1, lane}, &origin)) {
+        return false;
+    }
+    const DXBCOperand *operand =
+        &ctx->program->instructions[origin.instruction].operands[origin.operand];
+    const int selected_component = usil_operand_source_component(operand, origin.lane);
+    if (operand->type != OPERAND_TYPE_INPUT || operand->register_index_dim != 2 ||
+        operand->rel_op0 || operand->rel_op1 || operand->rel_op2 ||
+        !operand->index_has_immediate[0] || !operand->index_has_immediate[1] ||
+        operand->index_representations[0] != 0 || operand->index_representations[1] != 0 ||
+        operand->index_values[0] != 0 || operand->index_values[1] >= 32 || selected_component < 0 ||
+        selected_component > 3) {
+        return false;
+    }
+    *input_field = unique_field(ctx->program->inputs,
+        ctx->program->input_count,
+        (int)operand->index_values[1],
+        (uint8_t)(1u << selected_component),
+        true,
+        1);
+    *component = (uint8_t)selected_component;
+    return *input_field >= 0;
+}
+
+static bool projection_address(
+    AffineAnalysis *analysis, AffineReference reference, AffineProjectionRow *result) {
+    AffineReference origin;
+    if (!move_source(analysis, reference, &origin)) {
+        return false;
+    }
+    const DXBCOperand *operand =
+        &analysis->ctx->program->instructions[origin.instruction].operands[origin.operand];
+    if (operand->type != OPERAND_TYPE_CONSTANT_BUFFER || operand->register_index_dim != 2 ||
+        operand->rel_op0 || operand->rel_op2 || !operand->index_has_immediate[0] ||
+        !operand->index_has_immediate[1] || operand->index_representations[0] != 0 ||
+        operand->index_values[0] > UINT32_MAX || operand->index_values[1] > UINT32_MAX) {
+        return false;
+    }
+    *result = (AffineProjectionRow){.buffer = (uint32_t)operand->index_values[0],
+        .row = (uint32_t)operand->index_values[1],
+        .index_input = -1};
+    if (!operand->rel_op1) {
+        return operand->index_representations[1] == 0;
+    }
+    return operand->index_representations[1] == 3 &&
+           projection_index(
+               analysis, origin, operand->rel_op1, &result->index_input, &result->index_component);
+}
+
+static bool projection_row(AffineAnalysis *analysis,
+    AffineReference reference,
+    unsigned lane,
+    AffineProjectionRow *result) {
+    AffineReference origin;
+    if (!move_source(analysis, reference, &origin)) {
+        return false;
+    }
+    const DXBCOperand *operand =
+        &analysis->ctx->program->instructions[origin.instruction].operands[origin.operand];
+    return usil_operand_source_component(operand, origin.lane) == (int)lane &&
+           projection_address(analysis, origin, result);
+}
+
 static bool projection_lane(AffineAnalysis *analysis,
     const AffineSnapshot *snapshot,
     int lane,
-    uint32_t *buffer,
-    uint32_t rows[4],
+    HLSLAffineProjection *projection,
     uint32_t *bias) {
     AffineReference reference = snapshot->sources[analysis->clip_register * 4 + lane];
     AffineReference owner;
@@ -570,6 +723,10 @@ static bool projection_lane(AffineAnalysis *analysis,
     bool success = false;
     if (lane == 2 && instruction->opcode == USIL_OP_ADD) {
         for (int argument = 1; argument <= 2; ++argument) {
+            const DXBCOperand *operand = &instruction->operands[argument];
+            if (operand->type == OPERAND_TYPE_CONSTANT_BUFFER && operand->rel_op1) {
+                continue;
+            }
             if (!source_expression(analysis,
                     (AffineReference){owner.instruction, argument, owner.lane},
                     &arguments[argument - 1])) {
@@ -592,19 +749,18 @@ static bool projection_lane(AffineAnalysis *analysis,
     }
     int translation = -1;
     for (int argument = 1; argument <= 2; ++argument) {
-        HLSLAffineAtom atom;
-        if (!source_expression(analysis,
+        AffineProjectionRow row;
+        if (projection_row(analysis,
                 (AffineReference){owner.instruction, argument, owner.lane},
-                &arguments[argument - 1])) {
-            goto cleanup;
-        }
-        if (single_atom(&arguments[argument - 1], &atom) && atom.kind == HLSL_AFFINE_CBUFFER &&
-            atom.component == (unsigned)lane) {
+                (unsigned)lane,
+                &row)) {
             if (translation >= 0) {
                 goto cleanup;
             }
-            *buffer = atom.index;
-            rows[3] = atom.row;
+            projection->buffer = row.buffer;
+            projection->rows[3] = row.row;
+            projection->index_input = row.index_input;
+            projection->index_component = row.index_component;
             translation = argument;
         }
     }
@@ -624,22 +780,22 @@ static bool projection_lane(AffineAnalysis *analysis,
         }
         int selected = -1;
         for (int argument = 1; argument <= 2; ++argument) {
-            if (!source_expression(analysis,
+            AffineProjectionRow row;
+            if (projection_row(analysis,
                     (AffineReference){owner.instruction, argument, owner.lane},
-                    &arguments[argument - 1])) {
-                goto cleanup;
-            }
-        }
-        for (int argument = 0; argument < 2; ++argument) {
-            HLSLAffineAtom atom;
-            if (single_atom(&arguments[argument], &atom) && atom.kind == HLSL_AFFINE_CBUFFER &&
-                atom.index == *buffer && atom.component == (unsigned)lane &&
-                hlsl_affine_expression_equal(&arguments[1 - argument],
-                    &snapshot->values[analysis->position_register * 4 + axis])) {
+                    (unsigned)lane,
+                    &row) &&
+                row.buffer == projection->buffer && row.index_input == projection->index_input &&
+                row.index_component == projection->index_component &&
+                source_expression(analysis,
+                    (AffineReference){owner.instruction, 3 - argument, owner.lane},
+                    &arguments[0]) &&
+                hlsl_affine_expression_equal(
+                    &arguments[0], &snapshot->values[analysis->position_register * 4 + axis])) {
                 if (selected >= 0) {
                     goto cleanup;
                 }
-                rows[axis] = atom.row;
+                projection->rows[axis] = row.row;
                 selected = argument;
             }
         }
@@ -652,7 +808,7 @@ static bool projection_lane(AffineAnalysis *analysis,
     }
     for (int a = 0; a < 4; ++a) {
         for (int b = a + 1; b < 4; ++b) {
-            if (rows[a] == rows[b]) {
+            if (projection->rows[a] == projection->rows[b]) {
                 goto cleanup;
             }
         }
@@ -671,21 +827,21 @@ static bool validate_projections(AffineAnalysis *analysis, HLSLGeometryAffinePla
                 &analysis->snapshots[side ? analysis->second_snapshots[pair]
                                           : analysis->first_snapshots[pair]];
             for (int lane = 0; lane < 4; ++lane) {
-                uint32_t buffer;
-                uint32_t rows[4];
+                HLSLAffineProjection projection;
                 uint32_t bias;
-                if (!projection_lane(analysis, snapshot, lane, &buffer, rows, &bias)) {
+                if (!projection_lane(analysis, snapshot, lane, &projection, &bias)) {
                     return false;
                 }
                 if (pair == 0 && side == 0 && lane == 0) {
-                    plan->buffer = buffer;
-                    memcpy(plan->rows, rows, sizeof(rows));
+                    plan->projection = projection;
                 }
-                if (plan->buffer != buffer) {
+                if (plan->projection.buffer != projection.buffer ||
+                    plan->projection.index_input != projection.index_input ||
+                    plan->projection.index_component != projection.index_component) {
                     return false;
                 }
                 for (int row = 0; row < 4; ++row) {
-                    if (plan->rows[row] != rows[row]) {
+                    if (plan->projection.rows[row] != projection.rows[row]) {
                         return false;
                     }
                 }
@@ -698,6 +854,62 @@ static bool validate_projections(AffineAnalysis *analysis, HLSLGeometryAffinePla
                 } else if (bias) {
                     return false;
                 }
+            }
+        }
+    }
+    return true;
+}
+
+static bool validate_indexed_projection_buffer(
+    AffineAnalysis *analysis, const HLSLGeometryAffinePlan *plan) {
+    const HLSLAffineProjection *projection = &plan->projection;
+    if (projection->index_input < 0) {
+        return true;
+    }
+    const HLSLEmitterContext *ctx = analysis->ctx;
+    const HLSLCBufferLayout *layout = get_cbuffer_emission_layout(ctx, (int)projection->buffer);
+    const uint32_t first_row = projection->rows[0];
+    if (!layout || !layout->raw_storage || layout->row_struct_storage || layout->is_globals ||
+        layout->omit_declaration || layout->row_count < 4 ||
+        first_row > (uint32_t)layout->row_count - 4 ||
+        ((uint32_t)layout->row_count - first_row) % 4) {
+        return false;
+    }
+    for (unsigned row = 1; row < 4; ++row) {
+        if (projection->rows[row] != first_row + row) {
+            return false;
+        }
+    }
+    char array_name[64];
+    const int length =
+        snprintf(array_name, sizeof(array_name), "cb%u_affine_matrices", projection->buffer);
+    if (length < 0 || (size_t)length >= sizeof(array_name)) {
+        return false;
+    }
+    const char *identifiers[] = {array_name, "matrix_index"};
+    for (unsigned index = 0; index < 2; ++index) {
+        if (!hlsl_high_level_name_available(ctx, identifiers[index]) ||
+            (ctx->preferred_input_struct_name &&
+                !strcmp(ctx->preferred_input_struct_name, identifiers[index])) ||
+            (ctx->preferred_output_struct_name &&
+                !strcmp(ctx->preferred_output_struct_name, identifiers[index]))) {
+            return false;
+        }
+    }
+    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+        const USILInstruction *instruction = &ctx->program->instructions[index];
+        for (int operand = 0; operand < instruction->operand_count; ++operand) {
+            const DXBCOperand *source = &instruction->operands[operand];
+            if (source->type != OPERAND_TYPE_CONSTANT_BUFFER ||
+                source->register_index != (int)projection->buffer) {
+                continue;
+            }
+            AffineProjectionRow row;
+            if (!projection_address(analysis, (AffineReference){index, operand, 0}, &row) ||
+                row.buffer != projection->buffer || row.index_input != projection->index_input ||
+                row.index_component != projection->index_component || row.row < first_row ||
+                row.row - first_row >= 4) {
+                return false;
             }
         }
     }
@@ -840,42 +1052,18 @@ static bool source_copies_input(AffineAnalysis *analysis,
     AffineReference reference,
     uint32_t input_register,
     unsigned component) {
-    const HLSLEmitterContext *ctx = analysis->ctx;
-    for (int step = 0; step < 64; ++step) {
-        const DXBCOperand *operand =
-            &ctx->program->instructions[reference.instruction].operands[reference.operand];
-        if (operand->has_neg || operand->has_abs || operand->min_precision || operand->rel_op0 ||
-            operand->rel_op1 || operand->rel_op2) {
-            return false;
-        }
-        if (operand->type == OPERAND_TYPE_INPUT) {
-            return operand->register_index_dim == 2 && operand->index_has_immediate[0] &&
-                   operand->index_has_immediate[1] && operand->index_representations[0] == 0 &&
-                   operand->index_representations[1] == 0 && operand->index_values[0] == 0 &&
-                   operand->index_values[1] == input_register &&
-                   usil_operand_source_component(operand, reference.lane) == (int)component;
-        }
-        if (operand->type != OPERAND_TYPE_TEMP) {
-            return false;
-        }
-        const int variable =
-            variable_at(ctx, reference.instruction, reference.operand, reference.lane);
-        if (variable < 0 || variable >= ctx->ssa.ssa_var_count) {
-            return false;
-        }
-        const AffineReference owner = analysis->owners[variable];
-        if (owner.instruction < 0 || owner.instruction >= reference.instruction ||
-            owner.operand != 0) {
-            return false;
-        }
-        const USILInstruction *instruction = &ctx->program->instructions[owner.instruction];
-        if (instruction->opcode != USIL_OP_MOV || instruction->operand_count != 2 ||
-            instruction->saturate || instruction->precise_mask) {
-            return false;
-        }
-        reference = (AffineReference){owner.instruction, 1, owner.lane};
+    AffineReference origin;
+    if (!move_source(analysis, reference, &origin)) {
+        return false;
     }
-    return false;
+    const DXBCOperand *operand =
+        &analysis->ctx->program->instructions[origin.instruction].operands[origin.operand];
+    return operand->type == OPERAND_TYPE_INPUT && !operand->rel_op0 && !operand->rel_op1 &&
+           !operand->rel_op2 && operand->register_index_dim == 2 &&
+           operand->index_has_immediate[0] && operand->index_has_immediate[1] &&
+           operand->index_representations[0] == 0 && operand->index_representations[1] == 0 &&
+           operand->index_values[0] == 0 && operand->index_values[1] == input_register &&
+           usil_operand_source_component(operand, origin.lane) == (int)component;
 }
 
 static bool integer_attribute_matches(AffineAnalysis *analysis,
@@ -1130,6 +1318,17 @@ static bool close_ownership(AffineAnalysis *analysis, HLSLGeometryAffinePlan *pl
                 instruction->operands[operand].type == OPERAND_TYPE_OUTPUT) {
                 goto cleanup;
             }
+            const DXBCOperand *source = &instruction->operands[operand];
+            const DXBCOperand *relative[3] = {source->rel_op0, source->rel_op1, source->rel_op2};
+            for (int dimension = 0; dimension < 3; ++dimension) {
+                if (relative[dimension] && relative[dimension]->type == OPERAND_TYPE_TEMP) {
+                    const int variable = relative_variable_at(ctx, index, operand, dimension);
+                    if (variable < 0 || variable >= ctx->ssa.ssa_var_count) {
+                        goto cleanup;
+                    }
+                    externally_used[variable] = true;
+                }
+            }
             if (use.use != USIL_OPERAND_USE_SOURCE ||
                 instruction->operands[operand].type != OPERAND_TYPE_TEMP) {
                 continue;
@@ -1193,6 +1392,12 @@ static bool close_ownership(AffineAnalysis *analysis, HLSLGeometryAffinePlan *pl
                         if (!usil_instruction_operand_use(
                                 ctx->program, use_instruction, operand, &use)) {
                             goto cleanup;
+                        }
+                        for (int dimension = 0; dimension < 3; ++dimension) {
+                            if (relative_variable_at(ctx, use_index, operand, dimension) ==
+                                variable) {
+                                goto cleanup;
+                            }
                         }
                         if (use.use != USIL_OPERAND_USE_SOURCE ||
                             use_instruction->operands[operand].type != OPERAND_TYPE_TEMP) {
@@ -1321,7 +1526,7 @@ bool hlsl_geometry_affine_prepare(HLSLEmitterContext *ctx) {
     }
     success = success && plan->pair_count && validate_projections(analysis, plan) &&
               validate_offsets(analysis, plan) && identify_attributes(analysis, plan) &&
-              close_ownership(analysis, plan);
+              validate_indexed_projection_buffer(analysis, plan) && close_ownership(analysis, plan);
     dispose_analysis(analysis);
     free(analysis);
     if (!success) {

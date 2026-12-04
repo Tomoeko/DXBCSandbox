@@ -4,6 +4,7 @@
 #include "translation/usil_validation.h"
 #include "io/parameter_layout.h"
 #include "translation/hlsl_global_declarations.h"
+#include "hlsl_geometry_affine.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1408,7 +1409,11 @@ bool build_cbuffer_emission_layouts(HLSLEmitterContext *ctx) {
 
     if (layout->projection_status ==
         DXBC_CBUFFER_PROJECTION_REQUIRES_INDEX_AUTHORITY) {
-      if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
+      /* Readable affine candidates must still complete their CFG/SSA and
+       * per-read address proof before any source is emitted. */
+      const bool affine_readable = ctx->emit_mode == HLSL_EMIT_MODE_READABLE &&
+                                   hlsl_geometry_affine_candidate(ctx->program);
+      if ((ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE || affine_readable) &&
           !layout->has_serialized_authority) {
         /* A stripped program can retain a named cbuffer resource while its
          * serialized variable table is empty (Unity's instancing buffers are
@@ -1632,6 +1637,19 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
       return;
     }
     if (layout->omit_declaration) continue;
+
+    if (hlsl_geometry_affine_owns_cbuffer(ctx, reg)) {
+        if (!hlsl_geometry_affine_cbuffer_declaration(ctx, layout)) {
+            fail_cbuffer_location(ctx,
+                HLSL_EMIT_STATUS_UNSUPPORTED,
+                HLSL_EMIT_PHASE_CBUFFER_EMISSION,
+                HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT,
+                i,
+                -1);
+            return;
+        }
+        continue;
+    }
 
     bool use_packoffset = !natural_hull_scalar && !layout->is_unity_builtin &&
                           layout->variable_count > 0 &&
@@ -2069,7 +2087,7 @@ void emit_cbuffer_helpers(HLSLEmitterContext* ctx) {
     const HLSLCBufferLayout *layout = &ctx->cbuffer_layouts[i];
     int reg = layout->reg;
 
-    if (layout->row_struct_storage) continue;
+    if (layout->row_struct_storage || hlsl_geometry_affine_owns_cbuffer(ctx, reg)) continue;
     if (layout->raw_storage) {
       sb_appendf(sb,
                  "float4 get_cb%d(int idx) {\n"
