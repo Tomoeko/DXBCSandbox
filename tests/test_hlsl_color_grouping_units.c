@@ -508,6 +508,79 @@ static int sampled_minimum_graph(USILInstruction code[32]) {
     return 8;
 }
 
+static int half_blend_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    DXBCOperand color = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .rel_offset0 = 1,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 1},
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 0}};
+    code[2] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        color,
+        temporary(4, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 112, "xyzw"),
+        literal(UINT32_C(0x3f000000), UINT32_C(0x3f000000), UINT32_C(0x3f000000), 0, false),
+        color,
+        (DXBCOperand){0});
+    initialize_register(code + 4, 7);
+    code[5] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 112, "xyzw"),
+        temporary(1, 0, "xyzx"),
+        temporary(4, 0, "xxxx"),
+        negative(temporary(0, 0, "xyzx")));
+    code[6] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(5, 0, "yyyy"),
+        temporary(1, 0, "xyzx"),
+        temporary(0, 0, "xyzx"));
+    code[7].opcode = USIL_OP_RET;
+    return 8;
+}
+
+static int packed_blend_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 2);
+    initialize_register(code + 3, 0);
+    code[4] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 208, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        temporary(4, 0, "xxyz"),
+        temporary(5, 0, "xxyz"));
+    code[5] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 208, "xyzw"),
+        temporary(0, 0, "xxzw"),
+        temporary(2, 0, "xxyz"),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_MAD,
+        4,
+        temporary(2, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(5, 0, "xxxx"),
+        negative(temporary(4, 0, "xyzx")));
+    code[7] = operation(USIL_OP_MAD,
+        4,
+        temporary(2, 112, "xyzw"),
+        temporary(5, 0, "zzzz"),
+        temporary(2, 0, "xyzx"),
+        temporary(4, 0, "xyzx"));
+    code[8].opcode = USIL_OP_RET;
+    return 9;
+}
+
 static bool lifetime_match(HLSLEmitterContext *ctx, int index) {
     DXBCOperand preserved;
     return hlsl_scalar_lifetime_fence(ctx, index, &preserved);
@@ -535,7 +608,9 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_fences_retained_scale, retained_scale_graph, 4, 7},
         {hlsl_product_order_reverses_merged_minimum, in_place_minimum_graph, 10, 10},
         {hlsl_product_order_reverses_buffer_blend_product, buffer_blend_graph, 3, 7},
-        {hlsl_product_order_reverses_merged_minimum, sampled_minimum_graph, 6, 6}};
+        {hlsl_product_order_reverses_merged_minimum, sampled_minimum_graph, 6, 6},
+        {hlsl_product_order_fences_half_blend, half_blend_graph, 3, 5},
+        {hlsl_product_order_reverses_packed_blend_product, packed_blend_graph, 5, 7}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -551,6 +626,11 @@ static bool check_graphs(unsigned model) {
         CHECK(ctx);
         ctx->use_uint_temps = true;
         CHECK(ctx && test->matches(ctx, test->selected));
+        if (kind == 11) {
+            buffer.dynamic_indexed = true;
+            CHECK(test->matches(ctx, test->selected));
+            buffer.dynamic_indexed = false;
+        }
         if (kind == 4) {
             DXBCOperand preserved = {.register_index = 123};
             CHECK(!hlsl_scalar_lifetime_fence(ctx, -1, &preserved) &&
@@ -579,8 +659,8 @@ static bool check_graphs(unsigned model) {
         CHECK(!test->matches(ctx, test->selected));
         ctx->cfg.instruction_block[test->selected] = block;
         CHECK(test->matches(ctx, test->selected));
-        const int literal_instruction[] = {13, 3, 7, 2, 6, -1, -1, 4, -1, 7, -1};
-        const int literal_operand[] = {2, 2, 1, 1, 2, -1, -1, 2, -1, 2, -1};
+        const int literal_instruction[] = {13, 3, 7, 2, 6, -1, -1, 4, -1, 7, -1, 3, -1};
+        const int literal_operand[] = {2, 2, 1, 1, 2, -1, -1, 2, -1, 2, -1, 1, -1};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
                 &code[literal_instruction[kind]].operands[literal_operand[kind]];
@@ -591,6 +671,13 @@ static bool check_graphs(unsigned model) {
             buffer.size = 0;
             CHECK(!test->matches(ctx, test->selected));
             buffer.size = 4;
+        } else if (kind == 12) {
+            const DXBCOperand saved = code[6].operands[3];
+            code[6].operands[3].has_neg = false;
+            code[6].operands[3].extended_token_count = 0;
+            code[6].operands[3].extended_tokens = NULL;
+            CHECK(!test->matches(ctx, test->selected));
+            code[6].operands[3] = saved;
         } else {
             const int clamp = kind == 10 ? 5 : 8;
             code[clamp].saturate = false;
