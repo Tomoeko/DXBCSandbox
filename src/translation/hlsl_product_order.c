@@ -621,12 +621,17 @@ static bool bounded_normal_sum(HLSLEmitterContext *ctx,
         !literal_bits(&ctx->program->instructions[index + 2].operands[2], UINT32_C(0x3a83126f)) ||
         !destinations(ctx, index + 2, scalar) || !values(ctx, index + 3, 1, input) ||
         !equal(input, scalar, 1) || !destinations(ctx, index + 3, scalar) ||
-        !values(ctx, index + 4, 1, first) || !values(ctx, index + 4, 2, second) ||
-        !equal(second, sum, 3)) {
+        !values(ctx, index + 4, 1, first) || !values(ctx, index + 4, 2, second)) {
+        return false;
+    }
+    const HLSLScalarValue *factor = equal(second, sum, 3)  ? first
+                                    : equal(first, sum, 3) ? second
+                                                           : NULL;
+    if (!factor) {
         return false;
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
-        if (!hlsl_scalar_equal(first + lane, scalar)) {
+        if (!hlsl_scalar_equal(factor + lane, scalar)) {
             return false;
         }
     }

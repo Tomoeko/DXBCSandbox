@@ -474,6 +474,20 @@ static bool check_normal_sum(unsigned model) {
     ctx->use_def.definition_use_counts[(size_t)product * 4u] = count;
     CHECK(hlsl_product_order_preserves_normal_sum(ctx, product));
     test_hlsl_analysis_destroy(ctx);
+    USILInstruction *normalization = program->instructions + sum + 4;
+    const DXBCOperand normalized_scale = normalization->operands[1];
+    normalization->operands[1] = normalization->operands[2];
+    normalization->operands[2] = normalized_scale;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_preserves_normal_sum(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+    const DXBCOperand normalized_vector = normalization->operands[1];
+    CHECK(program->instructions[15].opcode == USIL_OP_DP3);
+    normalization->operands[1] = program->instructions[15].operands[1];
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_preserves_normal_sum(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+    normalization->operands[1] = normalized_vector;
     for (unsigned mode = 0; mode < 2; ++mode) {
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
