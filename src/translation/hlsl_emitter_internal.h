@@ -1167,6 +1167,7 @@ const LoopOptimizationInfo* hlsl_typed_loop_bound_for_instruction(
 bool compiler_add_uses_mad(const USILInstruction* instruction);
 bool compiler_float_truthiness_comparison(
     const USILProgram *program, const USILInstruction *instruction);
+bool hlsl_compiler_displacement_add_reverses_source(const HLSLEmitterContext *ctx, int index);
 bool hlsl_compiler_product_reverses_source(const USILProgram *program, int instruction);
 bool hlsl_compiler_shared_cbuffer_product_preserves_source(
     const USILProgram *program, int instruction);

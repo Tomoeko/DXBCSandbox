@@ -5470,7 +5470,128 @@ static int verify_cfg_lane_liveness(void) {
     return 0;
 }
 
+static int verify_displacement_add_order(void) {
+    for (int model = 4; model <= 5; ++model) {
+        USILInstruction instructions[7] = {0};
+        for (int index = 0; index < 2; ++index) {
+            init_instruction(&instructions[index], USIL_OP_MOV, 2);
+            init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_TEMP, index);
+            instructions[index].operands[0].destination_mask = MASK_XYZ;
+            init_register_operand(&instructions[index].operands[1], OPERAND_TYPE_INPUT, index);
+        }
+        init_instruction(&instructions[2], USIL_OP_DP3, 3);
+        init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 1);
+        instructions[2].operands[0].destination_mask = MASK_W;
+        for (int operand = 1; operand <= 2; ++operand) {
+            init_register_operand(&instructions[2].operands[operand], OPERAND_TYPE_TEMP, 0);
+        }
+        init_instruction(&instructions[3], USIL_OP_SQRT, 2);
+        init_register_operand(&instructions[3].operands[0], OPERAND_TYPE_TEMP, 1);
+        instructions[3].operands[0].destination_mask = MASK_W;
+        init_register_operand(&instructions[3].operands[1], OPERAND_TYPE_TEMP, 1);
+        set_replicate(&instructions[3].operands[1], 3);
+        init_instruction(&instructions[4], USIL_OP_MAD, 4);
+        init_register_operand(&instructions[4].operands[0], OPERAND_TYPE_TEMP, 0);
+        instructions[4].operands[0].destination_mask = MASK_W;
+        init_cbuffer_operand(&instructions[4].operands[1], 4, 2);
+        set_replicate(&instructions[4].operands[1], 2);
+        uint32_t negate = UINT32_C(0x41);
+        instructions[4].operands[1].has_neg = true;
+        instructions[4].operands[1].extended_token_count = 1;
+        instructions[4].operands[1].extended_tokens = &negate;
+        init_register_operand(&instructions[4].operands[2], OPERAND_TYPE_TEMP, 1);
+        set_replicate(&instructions[4].operands[2], 3);
+        init_register_operand(&instructions[4].operands[3], OPERAND_TYPE_TEMP, 0);
+        set_replicate(&instructions[4].operands[3], 1);
+        init_instruction(&instructions[5], USIL_OP_ADD, 3);
+        init_register_operand(&instructions[5].operands[0], OPERAND_TYPE_TEMP, 2);
+        instructions[5].operands[0].destination_mask = MASK_XYZ;
+        init_register_operand(&instructions[5].operands[1], OPERAND_TYPE_TEMP, 0);
+        set_swizzle(&instructions[5].operands[1], 0, 3, 2, 0);
+        init_register_operand(&instructions[5].operands[2], OPERAND_TYPE_TEMP, 1);
+        init_instruction(&instructions[6], USIL_OP_RET, 0);
+        USILConstantBuffer buffer = {.reg_idx = 4, .size = 8};
+        USILProgram program;
+        init_program(&program, instructions, 7, 3);
+        program.shader_model_major = model;
+        snprintf(program.shader_type_model, sizeof(program.shader_type_model), "vs_%d_0", model);
+        program.has_stage_contract = true;
+        program.has_parsed_signature_authority = true;
+        program.cbuffer_count = program.cbuffer_alloc = 1;
+        program.cbuffers = &buffer;
+        HLSLEmitterContext ctx = {.program = &program, .emit_mode = HLSL_EMIT_MODE_RECOMPILE};
+        CHECK(build_control_flow_graph(&ctx) && compute_dominance(&ctx.cfg) &&
+              build_hlsl_ssa_graph(&ctx));
+        CHECK(hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        CHECK(analyze_d3dcompiler_model(&ctx));
+        CHECK(compiler_model_swaps_binary_operands(&ctx, 5));
+        free_d3dcompiler_model(&ctx);
+        for (int instruction = 2; instruction <= 5; ++instruction) {
+            instructions[instruction].precise_mask = 1;
+            CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+            instructions[instruction].precise_mask = 0;
+            instructions[instruction].saturate = true;
+            CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+            instructions[instruction].saturate = false;
+        }
+        for (unsigned mutation = 0; mutation < 7; ++mutation) {
+            const USILInstruction saved = instructions[4];
+            if (mutation == 0) {
+                instructions[4].operands[1].has_neg = false;
+            }
+            if (mutation == 1) {
+                instructions[4].operands[1].has_abs = true;
+            }
+            if (mutation == 2) {
+                instructions[4].operands[1].min_precision = 1;
+            }
+            if (mutation == 3) {
+                instructions[4].operands[1].index_values[1] = 8;
+            }
+            if (mutation == 4) {
+                instructions[4].operands[3].swizzle[0] = 2;
+            }
+            if (mutation == 5) {
+                instructions[4].operands[2].has_abs = true;
+            }
+            if (mutation == 6) {
+                instructions[4].operands[0].destination_mask = MASK_Z;
+            }
+            CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+            instructions[4] = saved;
+        }
+        const DXBCOperand destination = instructions[5].operands[0];
+        instructions[5].operands[0].register_index = 0;
+        instructions[5].operands[0].index_values[0] = 0;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        instructions[5].operands[0] = destination;
+        ctx.emit_mode = HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        ctx.emit_mode = HLSL_EMIT_MODE_RECOMPILE;
+        program.has_stage_contract = false;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        program.has_stage_contract = true;
+        program.has_parsed_signature_authority = false;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        program.has_parsed_signature_authority = true;
+        const int block = ctx.cfg.instruction_block[4];
+        ctx.cfg.instruction_block[4] = -1;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        ctx.cfg.instruction_block[4] = block;
+        const size_t slot = ((size_t)5 * DXBC_MAX_OPERANDS + 1) * 4 + 1;
+        const int variable = ctx.ssa.operand_ssa_vars[slot];
+        ctx.ssa.operand_ssa_vars[slot] = -1;
+        CHECK(!hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        ctx.ssa.operand_ssa_vars[slot] = variable;
+        CHECK(hlsl_compiler_displacement_add_reverses_source(&ctx, 5));
+        free_hlsl_ssa_graph(&ctx);
+        free_control_flow_graph(&ctx);
+    }
+    return 0;
+}
+
 int main(void) {
+    CHECK(verify_displacement_add_order() == 0);
     CHECK(verify_cfg_lane_liveness() == 0);
     CHECK(verify_tent_filter_inverse() == 0);
     CHECK(verify_lobe_response_inverse() == 0);

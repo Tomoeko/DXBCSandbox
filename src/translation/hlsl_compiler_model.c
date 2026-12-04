@@ -4198,6 +4198,113 @@ static bool compiler_static_register_operand(
            !operand->rel_op1 && !operand->rel_op2 && !operand->min_precision;
 }
 
+/* A preserved displaced Y lane feeds a three-component position sum. FXC's
+ * low-level expression spelling reverses this decoded source order; keep a
+ * candidate inverse only for the complete parsed length/displacement graph.
+ * Recompiling and comparing the full container remains mandatory. */
+bool hlsl_compiler_displacement_add_reverses_source(const HLSLEmitterContext *ctx, int index) {
+    if (!ctx || !ctx->program || !ctx->ssa.operand_ssa_vars || !ctx->ssa.ssa_var_defs ||
+        !ctx->cfg.instruction_block) {
+        return false;
+    }
+    const USILProgram *program = ctx->program;
+    if ((ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE && ctx->emit_mode != HLSL_EMIT_MODE_READABLE) ||
+        !program->instructions || !program->cbuffers || program->cbuffer_count <= 0 ||
+        program->cbuffer_alloc < program->cbuffer_count ||
+        program->instruction_alloc < program->instruction_count ||
+        program->program_type != DXBC_PROGRAM_TYPE_VERTEX || !program->has_stage_contract ||
+        !program->has_parsed_signature_authority || program->shader_model_minor ||
+        ((program->shader_model_major != 4 || strcmp(program->shader_type_model, "vs_4_0")) &&
+            (program->shader_model_major != 5 || strcmp(program->shader_type_model, "vs_5_0"))) ||
+        index < 3 || index >= program->instruction_count ||
+        ctx->cfg.instruction_count != program->instruction_count ||
+        ctx->ssa.instruction_count != program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *code = &program->instructions[index - 3];
+    if (!compiler_instruction_shape(code, USIL_OP_DP3, 3) ||
+        !compiler_instruction_shape(code + 1, USIL_OP_SQRT, 2) ||
+        !compiler_instruction_shape(code + 2, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(code + 3, USIL_OP_ADD, 3)) {
+        return false;
+    }
+    const int offset = code[3].operands[1].register_index;
+    const int origin = code[3].operands[2].register_index;
+    const int radial = code[0].operands[0].register_index;
+    const int result = code[3].operands[0].register_index;
+    const int radial_mask = code[0].operands[0].destination_mask;
+    if (offset == origin || offset == radial || result == offset || result == origin ||
+        radial_mask != 128 || ctx->cfg.instruction_block[index] >= ctx->cfg.block_count) {
+        return false;
+    }
+    static const int identity[3] = {0, 1, 2};
+    static const int displaced[3] = {0, 3, 2};
+    for (int item = 0; item < 4; ++item) {
+        if (ctx->cfg.instruction_block[index - 3 + item] != ctx->cfg.instruction_block[index] ||
+            ctx->cfg.instruction_block[index] < 0) {
+            return false;
+        }
+        for (int operand = 0; operand < code[item].operand_count; ++operand) {
+            const DXBCOperand *value = &code[item].operands[operand];
+            if (item == 2 && operand == 1) {
+                continue;
+            }
+            if (!compiler_static_register_operand(program, value) ||
+                !compiler_plain_operand(value) || value->extended_token_count ||
+                value->extended_tokens) {
+                return false;
+            }
+        }
+    }
+    const DXBCOperand *coefficient = &code[2].operands[1];
+    if (coefficient->type != OPERAND_TYPE_CONSTANT_BUFFER || !coefficient->has_neg ||
+        coefficient->has_abs || coefficient->min_precision || coefficient->rel_op0 ||
+        coefficient->rel_op1 || coefficient->rel_op2 || coefficient->extended_token_count != 1 ||
+        !coefficient->extended_tokens || coefficient->extended_tokens[0] != UINT32_C(0x41) ||
+        coefficient->register_index_dim != 2 || !coefficient->index_has_immediate[0] ||
+        !coefficient->index_has_immediate[1] || coefficient->index_representations[0] ||
+        coefficient->index_representations[1] || coefficient->index_value_exceeds_int[0] ||
+        coefficient->index_value_exceeds_int[1] || !is_replicate_swizzle(coefficient) ||
+        coefficient->register_index < 0 ||
+        coefficient->register_index >= HLSL_SM5_CBUFFER_REGISTER_COUNT ||
+        coefficient->index_values[0] != (unsigned)coefficient->register_index ||
+        coefficient->index_values[1] > INT_MAX ||
+        coefficient->rel_offset0 != (int)coefficient->index_values[1]) {
+        return false;
+    }
+    bool declared_coefficient = false;
+    for (int buffer = 0; buffer < program->cbuffer_count; ++buffer) {
+        const USILConstantBuffer *declaration = &program->cbuffers[buffer];
+        if (declaration->reg_idx == coefficient->register_index) {
+            if (declared_coefficient || declaration->size <= 0 ||
+                coefficient->index_values[1] >= (unsigned)declaration->size) {
+                return false;
+            }
+            declared_coefficient = true;
+        }
+    }
+    if (!declared_coefficient) {
+        return false;
+    }
+    return compiler_destination(&code[0].operands[0], OPERAND_TYPE_TEMP, radial, 128) &&
+           compiler_vector_source(&code[0].operands[1], OPERAND_TYPE_TEMP, offset, identity) &&
+           compiler_vector_source(&code[0].operands[2], OPERAND_TYPE_TEMP, offset, identity) &&
+           compiler_destination(&code[1].operands[0], OPERAND_TYPE_TEMP, radial, 128) &&
+           compiler_scalar_source(&code[1].operands[1], OPERAND_TYPE_TEMP, radial, 3) &&
+           compiler_destination(&code[2].operands[0], OPERAND_TYPE_TEMP, offset, 128) &&
+           compiler_scalar_source(&code[2].operands[2], OPERAND_TYPE_TEMP, radial, 3) &&
+           compiler_scalar_source(&code[2].operands[3], OPERAND_TYPE_TEMP, offset, 1) &&
+           compiler_destination(&code[3].operands[0],
+               OPERAND_TYPE_TEMP,
+               code[3].operands[0].register_index,
+               HLSL_XYZ_MASK) &&
+           compiler_vector_source(&code[3].operands[1], OPERAND_TYPE_TEMP, offset, displaced) &&
+           compiler_vector_source(&code[3].operands[2], OPERAND_TYPE_TEMP, origin, identity) &&
+           hlsl_operand_definition(ctx, index - 2, 1, 3) == index - 3 &&
+           hlsl_operand_definition(ctx, index - 1, 2, 3) == index - 2 &&
+           hlsl_operand_definition(ctx, index, 1, 1) == index - 1;
+}
+
 static bool compiler_finite_color_literal(const DXBCOperand *operand) {
     if (!compiler_screen_literal4(operand, operand->imm_values) || operand->imm_values[3] != 0) {
         return false;
@@ -5026,7 +5133,8 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
         const USILInstruction *previous =
             index > 0 ? &ctx->program->instructions[index - 1] : NULL;
         bool swap = base_binary_order(inst, previous);
-        if (compiler_domain_point_add_reverses_source(ctx->program, inst) ||
+        if (hlsl_compiler_displacement_add_reverses_source(ctx, index) ||
+            compiler_domain_point_add_reverses_source(ctx->program, inst) ||
             compiler_cross_product_mul_reverses_source(ctx->program,
                                                        index) ||
             hlsl_compiler_product_reverses_source(ctx->program, index) ||
