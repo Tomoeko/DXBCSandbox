@@ -312,6 +312,16 @@ if(BUILD_TESTING)
         tests/test_hlsl_geometry_flow_units.c hlsl_geometry_flow_units)
     dxbc_add_core_test(test_hlsl_affine_expression_units
         tests/test_hlsl_affine_expression_units.c hlsl_affine_expression_units)
+    dxbc_add_core_test(test_hlsl_cubic_color_units
+        tests/test_hlsl_cubic_color_units.c hlsl_cubic_color_units)
+    target_sources(test_hlsl_cubic_color_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_hlsl_cubic_color_units PRIVATE
+        DXBC_CUBIC_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_polar_units
+        tests/test_hlsl_polar_units.c hlsl_polar_units)
+    target_sources(test_hlsl_polar_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_hlsl_polar_units PRIVATE
+        DXBC_POLAR_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_bitfield_sum_units
         tests/test_hlsl_bitfield_sum_units.c hlsl_bitfield_sum_units)
     target_sources(test_hlsl_bitfield_sum_units PRIVATE tests/test_fixture.c)

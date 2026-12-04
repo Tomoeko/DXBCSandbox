@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "hlsl_scalar_value.h"
+#include "translation/usil_validation.h"
+
+bool hlsl_scalar_modifier(const DXBCOperand *operand, unsigned expected) {
+    const bool negate = (expected & 1u) != 0;
+    const bool absolute = (expected & 2u) != 0;
+    return operand->has_neg == negate && operand->has_abs == absolute && !operand->min_precision &&
+           !operand->rel_op0 && !operand->rel_op1 && !operand->rel_op2 &&
+           (expected ? operand->extended_token_count == 1 && operand->extended_tokens &&
+                           operand->extended_tokens[0] == (UINT32_C(1) | expected << 6u)
+                     : !operand->extended_token_count && !operand->extended_tokens);
+}
+
+int hlsl_scalar_variable(const HLSLEmitterContext *ctx, int instruction, int operand, int lane) {
+    return ctx->ssa
+        .operand_ssa_vars[((size_t)instruction * DXBC_MAX_OPERANDS + (unsigned)operand) * 4u +
+                          (unsigned)lane];
+}
+
+bool hlsl_scalar_register(HLSLEmitterContext *ctx, const DXBCOperand *operand) {
+    const int limit = operand->type == OPERAND_TYPE_TEMP ? ctx->temp_state_count : 32;
+    return (operand->type == OPERAND_TYPE_TEMP || operand->type == OPERAND_TYPE_INPUT) &&
+           operand->register_index >= 0 && operand->register_index < limit &&
+           operand->register_index_dim == 1 && operand->index_has_immediate[0] &&
+           !operand->index_representations[0] && !operand->index_value_exceeds_int[0] &&
+           operand->index_values[0] == (unsigned)operand->register_index &&
+           (operand->type != OPERAND_TYPE_TEMP ||
+               !is_register_decomposed(ctx, operand->register_index));
+}
+
+bool hlsl_scalar_value(
+    HLSLEmitterContext *ctx, int instruction, int operand, int lane, HLSLScalarValue *value) {
+    const DXBCOperand *source = &ctx->program->instructions[instruction].operands[operand];
+    const int component = usil_operand_source_component(source, lane);
+    if (!hlsl_scalar_register(ctx, source) || component < 0 || component > 3) {
+        return false;
+    }
+    int variable = -1;
+    if (source->type == OPERAND_TYPE_TEMP) {
+        variable = hlsl_scalar_variable(ctx, instruction, operand, lane);
+        if (variable < 0 || variable >= ctx->ssa.ssa_var_count) {
+            return false;
+        }
+        const int definition = ctx->ssa.ssa_var_defs[variable];
+        if (definition >= instruction) {
+            return false;
+        }
+        if (definition >= 0) {
+            const DXBCOperand *destination = &ctx->program->instructions[definition].operands[0];
+            if (destination->type != OPERAND_TYPE_TEMP ||
+                destination->register_index != source->register_index ||
+                !(usil_operand_destination_lane_mask(destination) & (1u << component)) ||
+                hlsl_scalar_variable(ctx, definition, 0, component) != variable) {
+                return false;
+            }
+        }
+    }
+    *value = (HLSLScalarValue){.operand = *source, .component = component, .variable = variable};
+    value->operand.has_neg = false;
+    value->operand.has_abs = false;
+    value->operand.extended_token_count = 0;
+    value->operand.extended_tokens = NULL;
+    value->operand.swizzle_mode = 2;
+    for (unsigned index = 0; index < 4; ++index) {
+        value->operand.swizzle[index] = (uint8_t)component;
+    }
+    return true;
+}
+
+bool hlsl_scalar_equal(const HLSLScalarValue *left, const HLSLScalarValue *right) {
+    return left->operand.type == right->operand.type &&
+           left->operand.register_index == right->operand.register_index &&
+           left->component == right->component && left->variable == right->variable;
+}
