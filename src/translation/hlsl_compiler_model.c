@@ -3406,11 +3406,12 @@ static void register_tent_filter_replacements(HLSLEmitterContext *ctx) {
 }
 
 void emit_compiler_tent_helpers(HLSLEmitterContext *ctx) {
-    if (!ctx || !ctx->program || !ctx->sb || !ctx->compiler_model.tent_starts) {
+    if (!ctx || !ctx->program || !ctx->sb) {
         return;
     }
-    bool needed = false;
-    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+    bool needed = ctx->tent_filter_plan != NULL;
+    for (int index = 0; ctx->compiler_model.tent_starts && index < ctx->program->instruction_count;
+        ++index) {
         needed = needed || ctx->compiler_model.tent_starts[index] != 0;
     }
     if (!needed) {

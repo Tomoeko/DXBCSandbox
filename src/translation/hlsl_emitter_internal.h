@@ -451,6 +451,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLCubicColorPlan *cubic_color_plan;
     struct HLSLCrossProductPlan *cross_product_plan;
     struct HLSLTextureBlendPlan *texture_blend_plan;
+    struct HLSLTentFilterPlan *tent_filter_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */
