@@ -575,3 +575,111 @@ bool hlsl_product_order_reverses_paired_response(HLSLEmitterContext *ctx, int in
            hlsl_scalar_equal(factors[0], factors[1]) &&
            hlsl_scalar_equal(inputs[0], responses[1]) && hlsl_scalar_equal(inputs[1], responses[0]);
 }
+
+static bool squared_vector(
+    HLSLEmitterContext *ctx, int index, const HLSLScalarValue vector[PRODUCT_COMPONENTS]) {
+    if (!shape(ctx, index, USIL_OP_DP3, 3, 1, -1)) {
+        return false;
+    }
+    for (int operand = 1; operand <= 2; ++operand) {
+        for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+            HLSLScalarValue source;
+            if (!hlsl_scalar_value(ctx, index, operand, lane, &source) ||
+                !hlsl_scalar_equal(&source, vector + lane)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool bounded_normal_sum(HLSLEmitterContext *ctx,
+    int index,
+    const HLSLScalarValue vector[PRODUCT_COMPONENTS],
+    const HLSLScalarValue scale[PRODUCT_COMPONENTS]) {
+    if (index > ctx->program->instruction_count - 5 || !shape(ctx, index, USIL_OP_MAD, 4, 3, -1) ||
+        !shape(ctx, index + 2, USIL_OP_MAX, 3, 1, -1) ||
+        !shape(ctx, index + 3, USIL_OP_RSQ, 2, 1, -1) ||
+        !shape(ctx, index + 4, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = index; node < index + 5; ++node) {
+        if (ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    HLSLScalarValue first[PRODUCT_COMPONENTS];
+    HLSLScalarValue second[PRODUCT_COMPONENTS];
+    HLSLScalarValue sum[PRODUCT_COMPONENTS];
+    HLSLScalarValue scalar[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, first) || !values(ctx, index, 2, second) ||
+        !equal(first, vector, 3) || !equal(second, scale, 3) || !destinations(ctx, index, sum) ||
+        !squared_vector(ctx, index + 1, sum) || !destinations(ctx, index + 1, scalar) ||
+        !values(ctx, index + 2, 1, input) || !equal(input, scalar, 1) ||
+        !literal_bits(&ctx->program->instructions[index + 2].operands[2], UINT32_C(0x3a83126f)) ||
+        !destinations(ctx, index + 2, scalar) || !values(ctx, index + 3, 1, input) ||
+        !equal(input, scalar, 1) || !destinations(ctx, index + 3, scalar) ||
+        !values(ctx, index + 4, 1, first) || !values(ctx, index + 4, 2, second) ||
+        !equal(second, sum, 3)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (!hlsl_scalar_equal(first + lane, scalar)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hlsl_product_order_preserves_normal_sum(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 2 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MUL, 3, 3, -1) ||
+        !ctx->use_def.definition_use_counts) {
+        return false;
+    }
+    HLSLScalarValue vector[PRODUCT_COMPONENTS];
+    HLSLScalarValue scale[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, vector) || !values(ctx, index, 2, scale)) {
+        return false;
+    }
+    const int mask = ctx->program->instructions[index].operands[0].destination_mask;
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (vector[lane].operand.type != OPERAND_TYPE_TEMP || vector[lane].variable < 0 ||
+            ctx->ssa.ssa_var_defs[vector[lane].variable] < 0 ||
+            scale[lane].operand.type != OPERAND_TYPE_TEMP || scale[lane].variable < 0 ||
+            !hlsl_scalar_equal(scale, scale + lane)) {
+            return false;
+        }
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if ((mask & (16 << lane)) &&
+            !ctx->use_def.definition_use_counts[(size_t)index * 4u + (unsigned)lane]) {
+            return false;
+        }
+    }
+    const int reciprocal = ctx->ssa.ssa_var_defs[scale[0].variable];
+    HLSLScalarValue length[PRODUCT_COMPONENTS];
+    if (reciprocal < 1 || reciprocal >= index || !shape(ctx, reciprocal, USIL_OP_RSQ, 2, 1, -1) ||
+        !values(ctx, reciprocal, 1, length) || length[0].variable < 0) {
+        return false;
+    }
+    const int dot = ctx->ssa.ssa_var_defs[length[0].variable];
+    const int block = ctx->cfg.instruction_block[index];
+    if (dot < 0 || dot >= reciprocal || block < 0 || ctx->cfg.instruction_block[dot] != block ||
+        ctx->cfg.instruction_block[reciprocal] != block || !squared_vector(ctx, dot, vector)) {
+        return false;
+    }
+    const int remaining = ctx->program->instruction_count - index - 1;
+    const int last = index + (remaining < PRODUCT_SEARCH_LIMIT ? remaining : PRODUCT_SEARCH_LIMIT);
+    for (int later = index + 1; later <= last; ++later) {
+        if (ctx->cfg.instruction_block[later] != block) {
+            return false;
+        }
+        if (bounded_normal_sum(ctx, later, vector, scale)) {
+            return true;
+        }
+    }
+    return false;
+}

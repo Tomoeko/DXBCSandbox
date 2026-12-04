@@ -17,5 +17,7 @@ bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int instru
 /* Paired scalar responses share a weight, base and final factor. The second
  * product transfers the first response into a different packed register. */
 bool hlsl_product_order_reverses_paired_response(HLSLEmitterContext *ctx, int instruction);
+/* Preserve a retained direction product also used in a bounded-normalized sum. */
+bool hlsl_product_order_preserves_normal_sum(HLSLEmitterContext *ctx, int instruction);
 
 #endif

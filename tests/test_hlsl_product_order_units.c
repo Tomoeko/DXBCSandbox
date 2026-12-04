@@ -420,13 +420,81 @@ static bool check_paired_response(unsigned model) {
     return true;
 }
 
+static bool check_normal_sum(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "normal_sum", &fixture));
+    USILProgram *program = &fixture.program;
+    const int product = 6;
+    const int sum = 10;
+    CHECK(program->instruction_count > sum + 4 &&
+          program->instructions[product].opcode == USIL_OP_MUL &&
+          program->instructions[sum].opcode == USIL_OP_MAD);
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_preserves_normal_sum(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+
+    /* The native fixture covers the fallback. Swapping only its commutative
+     * product exercises the alternate decoded order with independent SSA. */
+    USILInstruction *instruction = program->instructions + product;
+    const DXBCOperand first = instruction->operands[1];
+    instruction->operands[1] = instruction->operands[2];
+    instruction->operands[2] = first;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_preserves_normal_sum(ctx, product));
+    CHECK(!hlsl_product_order_preserves_normal_sum(ctx, -1) &&
+          !hlsl_product_order_preserves_normal_sum(ctx, program->instruction_count));
+    const int nodes[] = {4, 5, product, sum, sum + 1, sum + 2, sum + 3, sum + 4};
+    for (unsigned item = 0; item < sizeof(nodes) / sizeof(*nodes); ++item) {
+        const int node = nodes[item];
+        USILInstruction *changed = program->instructions + node;
+        changed->precise_mask = 1;
+        CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+        changed->precise_mask = 0;
+        changed->saturate = true;
+        CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+        changed->saturate = false;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    DXBCOperand *lower_bound = &program->instructions[sum + 2].operands[2];
+    lower_bound->imm_values[0] ^= 1;
+    lower_bound->immediate_words[0] ^= 1;
+    CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+    lower_bound->imm_values[0] ^= 1;
+    lower_bound->immediate_words[0] ^= 1;
+    const unsigned count = ctx->use_def.definition_use_counts[(size_t)product * 4u];
+    CHECK(count > 0);
+    ctx->use_def.definition_use_counts[(size_t)product * 4u] = 0;
+    CHECK(!hlsl_product_order_preserves_normal_sum(ctx, product));
+    ctx->use_def.definition_use_counts[(size_t)product * 4u] = count;
+    CHECK(hlsl_product_order_preserves_normal_sum(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "r1.xyz = r0.xyz * r0.w;"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
                    check_fixture(4, "inplace", true) && check_fixture(5, "inplace", true) &&
                    check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
                    check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5) &&
-                   check_paired_response(4) && check_paired_response(5)
+                   check_paired_response(4) && check_paired_response(5) && check_normal_sum(4) &&
+                   check_normal_sum(5)
                ? 0
                : 1;
 }
