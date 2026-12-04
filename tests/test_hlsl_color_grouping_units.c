@@ -22,6 +22,7 @@ typedef struct {
 } GraphCase;
 
 static uint32_t negate_token = 65;
+static uint32_t absolute_token = 129;
 
 static DXBCOperand temporary(int reg, int mask, const char *swizzle) {
     DXBCOperand operand = {.type = OPERAND_TYPE_TEMP,
@@ -53,6 +54,13 @@ static DXBCOperand negative(DXBCOperand operand) {
     operand.has_neg = true;
     operand.extended_token_count = 1;
     operand.extended_tokens = &negate_token;
+    return operand;
+}
+
+static DXBCOperand absolute(DXBCOperand operand) {
+    operand.has_abs = true;
+    operand.extended_token_count = 1;
+    operand.extended_tokens = &absolute_token;
     return operand;
 }
 
@@ -581,6 +589,109 @@ static int packed_blend_graph(USILInstruction code[32]) {
     return 9;
 }
 
+static int normal_blend_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 6);
+    initialize_register(code + 3, 2);
+    initialize_register(code + 4, 0);
+    code[5] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        negative(temporary(2, 0, "yyyy")),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        negative(temporary(2, 0, "xxxx")),
+        temporary(5, 0, "xyzx"),
+        temporary(0, 0, "xyzx"));
+    code[7] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(2, 0, "zzzz"),
+        temporary(6, 0, "xyzx"),
+        temporary(0, 0, "xyzx"));
+    code[8] = operation(USIL_OP_DP3,
+        3,
+        temporary(1, 128, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        temporary(0, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[9] = operation(USIL_OP_RSQ,
+        2,
+        temporary(1, 128, "xyzw"),
+        temporary(1, 0, "wwww"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[10] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(1, 0, "wwww"),
+        temporary(0, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[11].opcode = USIL_OP_RET;
+    return 12;
+}
+
+static int retained_sample_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    DXBCOperand resource = temporary(0, 0, "xyzw");
+    resource.type = OPERAND_TYPE_RESOURCE;
+    DXBCOperand sampler = temporary(0, 0, "xyzw");
+    sampler.type = OPERAND_TYPE_SAMPLER;
+    code[2] = operation(
+        USIL_OP_SAMPLE, 4, temporary(0, 240, "xyzw"), temporary(4, 0, "xyxx"), resource, sampler);
+    strcpy(code[2].resource_dimension, "2d");
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 32, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        literal(UINT32_C(0x3f200000), 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_DP3,
+        3,
+        temporary(1, 64, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        literal(UINT32_C(0x3e800000), UINT32_C(0x3f000000), UINT32_C(0x3e800000), 0, false),
+        (DXBCOperand){0});
+    code[4].saturate = true;
+    code[5] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 128, "xyzw"),
+        temporary(4, 0, "xxxx"),
+        temporary(4, 0, "yyyy"),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_DERIV_RTX_COARSE,
+        2,
+        temporary(2, 16, "xyzw"),
+        temporary(1, 0, "wwww"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_DERIV_RTY_COARSE,
+        2,
+        temporary(2, 32, "xyzw"),
+        temporary(1, 0, "wwww"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_ADD,
+        3,
+        temporary(2, 64, "xyzw"),
+        absolute(temporary(2, 0, "xxxx")),
+        absolute(temporary(2, 0, "yyyy")),
+        (DXBCOperand){0});
+    code[9] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 32, "xyzw"),
+        temporary(1, 0, "yyyy"),
+        temporary(2, 0, "zzzz"),
+        literal(UINT32_C(0x3e000000), 0, 0, 0, true));
+    code[10].opcode = USIL_OP_RET;
+    return 11;
+}
+
 static bool lifetime_match(HLSLEmitterContext *ctx, int index) {
     DXBCOperand preserved;
     return hlsl_scalar_lifetime_fence(ctx, index, &preserved);
@@ -610,7 +721,9 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_reverses_buffer_blend_product, buffer_blend_graph, 3, 7},
         {hlsl_product_order_reverses_merged_minimum, sampled_minimum_graph, 6, 6},
         {hlsl_product_order_fences_half_blend, half_blend_graph, 3, 5},
-        {hlsl_product_order_reverses_packed_blend_product, packed_blend_graph, 5, 7}};
+        {hlsl_product_order_reverses_packed_blend_product, packed_blend_graph, 5, 7},
+        {hlsl_product_order_fences_normal_blend, normal_blend_graph, 5, 6},
+        {lifetime_match, retained_sample_graph, 3, 6}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -659,8 +772,8 @@ static bool check_graphs(unsigned model) {
         CHECK(!test->matches(ctx, test->selected));
         ctx->cfg.instruction_block[test->selected] = block;
         CHECK(test->matches(ctx, test->selected));
-        const int literal_instruction[] = {13, 3, 7, 2, 6, -1, -1, 4, -1, 7, -1, 3, -1};
-        const int literal_operand[] = {2, 2, 1, 1, 2, -1, -1, 2, -1, 2, -1, 1, -1};
+        const int literal_instruction[] = {13, 3, 7, 2, 6, -1, -1, 4, -1, 7, -1, 3, -1, -1, 3};
+        const int literal_operand[] = {2, 2, 1, 1, 2, -1, -1, 2, -1, 2, -1, 1, -1, -1, 2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
                 &code[literal_instruction[kind]].operands[literal_operand[kind]];
@@ -671,13 +784,14 @@ static bool check_graphs(unsigned model) {
             buffer.size = 0;
             CHECK(!test->matches(ctx, test->selected));
             buffer.size = 4;
-        } else if (kind == 12) {
-            const DXBCOperand saved = code[6].operands[3];
-            code[6].operands[3].has_neg = false;
-            code[6].operands[3].extended_token_count = 0;
-            code[6].operands[3].extended_tokens = NULL;
+        } else if (kind == 12 || kind == 13) {
+            const int operand = kind == 12 ? 3 : 1;
+            const DXBCOperand saved = code[6].operands[operand];
+            code[6].operands[operand].has_neg = false;
+            code[6].operands[operand].extended_token_count = 0;
+            code[6].operands[operand].extended_tokens = NULL;
             CHECK(!test->matches(ctx, test->selected));
-            code[6].operands[3] = saved;
+            code[6].operands[operand] = saved;
         } else {
             const int clamp = kind == 10 ? 5 : 8;
             code[clamp].saturate = false;

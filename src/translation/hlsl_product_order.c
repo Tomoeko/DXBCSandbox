@@ -1399,3 +1399,66 @@ bool hlsl_product_order_reverses_packed_blend_product(HLSLEmitterContext *ctx, i
     return code[1].operands[0].destination_mask == 112 &&
            code[2].operands[0].destination_mask == 112;
 }
+
+bool hlsl_product_order_fences_normal_blend(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
+        index > ctx->program->instruction_count - 6 || !shape(ctx, index, USIL_OP_MUL, 3, 3, 2) ||
+        !shape(ctx, index + 1, USIL_OP_MAD, 4, 3, 1) ||
+        !shape(ctx, index + 2, USIL_OP_MAD, 4, 3, -1) ||
+        !shape(ctx, index + 4, USIL_OP_RSQ, 2, 1, -1) ||
+        !shape(ctx, index + 5, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const int block = ctx->cfg.instruction_block[index];
+    for (int offset = 0; offset < 6; ++offset) {
+        if (block < 0 || ctx->cfg.instruction_block[index + offset] != block ||
+            (offset < 3 && code[offset].operands[0].destination_mask != 112)) {
+            return false;
+        }
+    }
+    HLSLScalarValue weight[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue output[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue sum[PRODUCT_COMPONENTS];
+    HLSLScalarValue length[PRODUCT_COMPONENTS];
+    HLSLScalarValue inverse[PRODUCT_COMPONENTS];
+    HLSLScalarValue normalized_left[PRODUCT_COMPONENTS];
+    HLSLScalarValue normalized_right[PRODUCT_COMPONENTS];
+    HLSLScalarValue incoming[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, incoming) || !values(ctx, index, 2, weight[0]) ||
+        !values(ctx, index + 1, 1, weight[1]) || !destinations(ctx, index, output) ||
+        !values(ctx, index + 1, 3, input) || !equal(output, input, 3) ||
+        !destinations(ctx, index + 1, output) || !values(ctx, index + 2, 3, input) ||
+        !equal(output, input, 3) || !destinations(ctx, index + 2, sum) ||
+        !squared_vector(ctx, index + 3, sum) || !destinations(ctx, index + 3, length) ||
+        !values(ctx, index + 4, 1, input) || !hlsl_scalar_equal(length, input) ||
+        !destinations(ctx, index + 4, inverse) || !values(ctx, index + 5, 1, normalized_left) ||
+        !values(ctx, index + 5, 2, normalized_right)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (incoming[lane].operand.type != OPERAND_TYPE_TEMP || incoming[lane].component != lane ||
+            incoming[lane].operand.register_index != code[0].operands[0].register_index ||
+            incoming[lane].variable < 0 || ctx->ssa.ssa_var_defs[incoming[lane].variable] < 0) {
+            return false;
+        }
+    }
+    for (int side = 0; side < 2; ++side) {
+        if (weight[side][0].operand.type != OPERAND_TYPE_TEMP || weight[side][0].variable < 0 ||
+            ctx->ssa.ssa_var_defs[weight[side][0].variable] < 0 ||
+            !hlsl_scalar_equal(weight[side], weight[side] + 1) ||
+            !hlsl_scalar_equal(weight[side], weight[side] + 2)) {
+            return false;
+        }
+    }
+    if (weight[0][0].operand.register_index != weight[1][0].operand.register_index ||
+        weight[0][0].component == weight[1][0].component) {
+        return false;
+    }
+    const HLSLScalarValue *factor = equal(normalized_left, sum, 3)    ? normalized_right
+                                    : equal(normalized_right, sum, 3) ? normalized_left
+                                                                      : NULL;
+    return factor && hlsl_scalar_equal(factor, inverse) && hlsl_scalar_equal(factor + 1, inverse) &&
+           hlsl_scalar_equal(factor + 2, inverse);
+}

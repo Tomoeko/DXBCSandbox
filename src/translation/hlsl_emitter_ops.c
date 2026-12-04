@@ -1012,7 +1012,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         }
         if (!split_mask && dest_storage == HLSL_BACKING_STORAGE_UINT &&
             (hlsl_product_order_fences_retained_scale(ctx, i) ||
-             hlsl_product_order_fences_half_blend(ctx, i))) {
+             hlsl_product_order_fences_half_blend(ctx, i) ||
+             hlsl_product_order_fences_normal_blend(ctx, i))) {
           DXBCOperand component = inst->operands[0];
           component.destination_mask = 16;
           char scalar[128];

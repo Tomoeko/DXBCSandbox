@@ -33,6 +33,10 @@ static bool scalar_literal(const DXBCOperand *operand, uint32_t bits) {
 
 static bool output(HLSLEmitterContext *ctx, int index, HLSLScalarValue *value) {
     const DXBCOperand *destination = ctx->program->instructions[index].operands;
+    if (destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
+        !hlsl_scalar_modifier(destination, 0) || (destination->destination_mask & ~240)) {
+        return false;
+    }
     for (int lane = 0; lane < 4; ++lane) {
         if (destination->destination_mask != (16 << lane)) {
             continue;
@@ -87,9 +91,102 @@ static bool complement_power(HLSLEmitterContext *ctx, int index, const HLSLScala
            source_equals(ctx, index + 3, 2, root->component, &fourth);
 }
 
+static bool absolute_sum(
+    HLSLEmitterContext *ctx, int index, const HLSLScalarValue *dx, const HLSLScalarValue *dy) {
+    const USILInstruction *code = ctx->program->instructions + index;
+    HLSLScalarValue destination;
+    if (code->opcode != USIL_OP_ADD || code->operand_count != 3 || code->saturate ||
+        code->precise_mask || code->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index] || !hlsl_scalar_modifier(code->operands, 0) ||
+        !hlsl_scalar_modifier(code->operands + 1, 2) ||
+        !hlsl_scalar_modifier(code->operands + 2, 2) || !output(ctx, index, &destination)) {
+        return false;
+    }
+    return (source_equals(ctx, index, 1, destination.component, dx) &&
+               source_equals(ctx, index, 2, destination.component, dy)) ||
+           (source_equals(ctx, index, 2, destination.component, dx) &&
+               source_equals(ctx, index, 1, destination.component, dy));
+}
+
+static bool saturated_dot(HLSLEmitterContext *ctx, int index) {
+    const USILInstruction *code = ctx->program->instructions + index;
+    HLSLScalarValue destination;
+    if (code->opcode != USIL_OP_DP3 || code->operand_count != 3 || !code->saturate ||
+        code->precise_mask || code->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index] || !output(ctx, index, &destination)) {
+        return false;
+    }
+    for (int operand = 0; operand < 3; ++operand) {
+        if (!hlsl_scalar_modifier(code->operands + operand, 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool retained_sample_product(HLSLEmitterContext *ctx, int index) {
+    if (index < 1 || index > ctx->program->instruction_count - 7 ||
+        !instruction(ctx, index - 1, USIL_OP_SAMPLE, 4, 4, -1) ||
+        !instruction(ctx, index, USIL_OP_MUL, 3, 1, -1) || !saturated_dot(ctx, index + 1) ||
+        !instruction(ctx, index + 2, USIL_OP_MUL, 3, 1, -1) ||
+        !instruction(ctx, index + 3, USIL_OP_DERIV_RTX_COARSE, 2, 1, -1) ||
+        !instruction(ctx, index + 4, USIL_OP_DERIV_RTY_COARSE, 2, 1, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = index - 1; node < index + 6; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    const DXBCOperand *literal = ctx->program->instructions[index].operands + 2;
+    if (literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->register_index_dim ||
+        literal->imm_value_count != 1 || literal->immediate_word_count != 1 ||
+        !literal->imm_values[0] || literal->imm_values[0] >= UINT32_C(0x3f800000) ||
+        literal->imm_values[0] != literal->immediate_words[0]) {
+        return false;
+    }
+    HLSLScalarValue value;
+    HLSLScalarValue sample;
+    HLSLScalarValue gradient;
+    HLSLScalarValue dx;
+    HLSLScalarValue dy;
+    if (!output(ctx, index, &value) ||
+        !hlsl_scalar_value(ctx, index, 1, value.component, &sample) || sample.variable < 0 ||
+        ctx->ssa.ssa_var_defs[sample.variable] != index - 1 || !output(ctx, index + 2, &gradient) ||
+        !output(ctx, index + 3, &dx) || !output(ctx, index + 4, &dy) ||
+        !source_equals(ctx, index + 3, 1, dx.component, &gradient) ||
+        !source_equals(ctx, index + 4, 1, dy.component, &gradient) ||
+        !absolute_sum(ctx, index + 5, &dx, &dy)) {
+        return false;
+    }
+    const int remaining = ctx->program->instruction_count - index - 1;
+    const int last =
+        index +
+        (remaining < SCALAR_LIFETIME_SEARCH_LIMIT ? remaining : SCALAR_LIFETIME_SEARCH_LIMIT);
+    for (int later = index + 6; later <= last; ++later) {
+        if (ctx->cfg.instruction_block[later] != block) {
+            return false;
+        }
+        HLSLScalarValue destination;
+        if (instruction(ctx, later, USIL_OP_MAD, 4, 1, -1) && output(ctx, later, &destination) &&
+            source_equals(ctx, later, 1, destination.component, &value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool hlsl_scalar_lifetime_fence(HLSLEmitterContext *ctx, int index, DXBCOperand *preserved) {
-    if (!preserved || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 2 ||
-        index > ctx->program->instruction_count - 5 ||
+    if (!preserved || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
+        index >= ctx->program->instruction_count) {
+        return false;
+    }
+    if (retained_sample_product(ctx, index)) {
+        *preserved = ctx->program->instructions[index].operands[0];
+        return true;
+    }
+    if (index < 2 || index > ctx->program->instruction_count - 5 ||
         !instruction(ctx, index - 2, USIL_OP_DP3, 3, 1, -1) ||
         !instruction(ctx, index - 1, USIL_OP_MAD, 4, 1, -1) ||
         !instruction(ctx, index, USIL_OP_ADD, 3, 2, 1)) {
