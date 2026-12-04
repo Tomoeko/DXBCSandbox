@@ -96,18 +96,47 @@ static bool shape(const USILInstruction *instruction, USILOpcode opcode, int ope
            !instruction->saturate && !instruction->precise_mask;
 }
 
-static int single_lane(int mask) {
+typedef struct {
+    int reg;
+    int mask;
+    int width;
+    int components[3];
+} NormalVector;
+
+static bool vector_destination(const DXBCOperand *operand, int width, NormalVector *value) {
+    if (!plain(operand, false) || !fixed_register(operand, OPERAND_TYPE_TEMP, 1) ||
+        (operand->destination_mask & ~240) ||
+        get_mask_component_count(operand->destination_mask) != width) {
+        return false;
+    }
+    *value = (NormalVector){
+        .reg = operand->register_index, .mask = operand->destination_mask, .width = width};
+    int next = 0;
     for (int lane = 0; lane < 4; ++lane) {
-        if (mask == (16 << lane)) {
-            return lane;
+        if (operand->destination_mask & (16 << lane)) {
+            value->components[next++] = lane;
         }
     }
-    return -1;
+    return true;
 }
 
-/* This fixed lane topology is the released scaled-normal graph. No source
- * spelling, shader name, resource name, or cbuffer offset is inferred. The
- * same-block writes keep all input definitions stable through the reused MAD. */
+static bool vector_source(const DXBCOperand *operand, const NormalVector *value, int mask) {
+    if (get_mask_component_count(mask) != value->width) {
+        return false;
+    }
+    unsigned components = 0;
+    int next = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (mask & (16 << lane)) {
+            components |= (unsigned)value->components[next++] << (2 * lane);
+        }
+    }
+    return source(operand, value->reg, mask, components, false);
+}
+
+/* Track the two decoded axes, product lanes, radial scalar and normalized
+ * tuple independently. The compiler may pack them into different registers
+ * or masks while preserving this bounded same-block dependency graph. */
 static bool matches(HLSLEmitterContext *ctx, int start) {
     const USILProgram *program = ctx->program;
     if (start < 1 || start > program->instruction_count - NORMAL_REGION_LENGTH ||
@@ -117,8 +146,6 @@ static bool matches(HLSLEmitterContext *ctx, int start) {
     const USILInstruction *physical = &program->instructions[start];
     const bool early_sum = physical[3].opcode == USIL_OP_MAD;
     const int sum_index = early_sum ? 3 : 7;
-    /* Canonical roles are a matcher view. Emission retains physical order
-     * and every original write, including the scaled product's destination. */
     USILInstruction ordered[NORMAL_REGION_LENGTH];
     for (int index = 0; index < NORMAL_REGION_LENGTH; ++index) {
         int selected = index;
@@ -144,48 +171,32 @@ static bool matches(HLSLEmitterContext *ctx, int start) {
         USIL_OP_RSQ,
         USIL_OP_MUL};
     static const int operands[NORMAL_REGION_LENGTH] = {3, 4, 3, 3, 3, 3, 2, 4, 3, 3, 2, 3};
-    const int packed = code[0].operands[0].register_index;
-    const int combined = code[7].operands[0].register_index;
-    const int base = code[7].operands[3].register_index;
-    const int scalar = code[3].operands[0].register_index;
-    const int scalar_mask = code[3].operands[0].destination_mask;
-    const int scalar_lane = single_lane(scalar_mask);
-    const int length_reg = code[9].operands[0].register_index;
-    const int length_mask = code[9].operands[0].destination_mask;
-    const int length_lane = single_lane(length_mask);
-    const int normalized = code[11].operands[0].register_index;
-    const int alpha = usil_operand_source_component(&code[0].operands[2], 0);
-    if (scalar_lane < 0 || length_lane < 0 || alpha < 2 || alpha > 3) {
-        return false;
-    }
-    const unsigned scalar_components = (unsigned)scalar_lane * 0x55;
-    const unsigned length_components = (unsigned)length_lane * 0x55;
-    if (packed == combined || packed == base || combined == base || packed < 0 || combined < 0 ||
-        base < 0 || packed >= ctx->temp_state_count || combined >= ctx->temp_state_count ||
-        base >= ctx->temp_state_count || is_register_decomposed(ctx, packed) ||
-        is_register_decomposed(ctx, combined) || is_register_decomposed(ctx, base) || scalar < 0 ||
-        scalar >= ctx->temp_state_count || length_reg < 0 || length_reg >= ctx->temp_state_count ||
-        normalized < 0 || normalized >= ctx->temp_state_count ||
-        is_register_decomposed(ctx, scalar) || is_register_decomposed(ctx, length_reg) ||
-        is_register_decomposed(ctx, normalized)) {
-        return false;
-    }
     const int block = ctx->cfg.instruction_block[start];
     for (int index = 0; index < NORMAL_REGION_LENGTH; ++index) {
-        if (!shape(code + index, opcodes[index], operands[index]) || block < 0 ||
-            ctx->cfg.instruction_block[start + index] != block ||
-            (ctx->inst_reg_is_scrambled &&
-                (hlsl_register_is_scrambled(ctx, start + index, packed) ||
-                    hlsl_register_is_scrambled(ctx, start + index, combined) ||
-                    hlsl_register_is_scrambled(ctx, start + index, base) ||
-                    hlsl_register_is_scrambled(ctx, start + index, scalar) ||
-                    hlsl_register_is_scrambled(ctx, start + index, length_reg) ||
-                    hlsl_register_is_scrambled(ctx, start + index, normalized)))) {
+        if (physical[index].operand_count < 0 ||
+            physical[index].operand_count > DXBC_MAX_OPERANDS ||
+            !shape(code + index, opcodes[index], operands[index]) || block < 0 ||
+            ctx->cfg.instruction_block[start + index] != block) {
             return false;
         }
+        for (int operand = 0; operand < physical[index].operand_count; ++operand) {
+            const DXBCOperand *value = &physical[index].operands[operand];
+            if (value->type != OPERAND_TYPE_TEMP) {
+                continue;
+            }
+            const int reg = value->register_index;
+            if (reg < 0 || reg >= ctx->temp_state_count || is_register_decomposed(ctx, reg) ||
+                (ctx->inst_reg_is_scrambled &&
+                    hlsl_register_is_scrambled(ctx, start + index, reg))) {
+                return false;
+            }
+        }
     }
+    const int packed = code[0].operands[0].register_index;
+    const int alpha = usil_operand_source_component(&code[0].operands[2], 0);
     const USILInstruction *sample = physical - 1;
-    if (!shape(sample, USIL_OP_SAMPLE_L, 5) || !plain(&sample->operands[0], false) ||
+    if (alpha < 2 || alpha > 3 || !shape(sample, USIL_OP_SAMPLE_L, 5) ||
+        !plain(&sample->operands[0], false) ||
         !fixed_register(&sample->operands[0], OPERAND_TYPE_TEMP, 1) ||
         sample->operands[0].register_index != packed ||
         (sample->operands[0].destination_mask & (48 | (16 << alpha))) != (48 | (16 << alpha)) ||
@@ -195,49 +206,69 @@ static bool matches(HLSLEmitterContext *ctx, int start) {
         ctx->cfg.instruction_block[start - 1] != block) {
         return false;
     }
+    NormalVector decoded;
+    NormalVector product;
+    NormalVector combined;
+    NormalVector scalar;
+    NormalVector length;
+    NormalVector normalized;
+    NormalVector last_axis;
+    if (!vector_destination(&code[1].operands[0], 2, &decoded) ||
+        !vector_destination(&code[2].operands[0], 2, &product) ||
+        !vector_destination(&code[3].operands[0], 1, &scalar) ||
+        !vector_destination(&code[7].operands[0], 2, &combined) ||
+        !vector_destination(&code[8].operands[0], 1, &last_axis) || last_axis.reg != combined.reg ||
+        (last_axis.mask & combined.mask) || !vector_destination(&code[9].operands[0], 1, &length) ||
+        !vector_destination(&code[11].operands[0], 3, &normalized)) {
+        return false;
+    }
+    const NormalVector sampled_axes = {.reg = packed, .width = 2, .components = {0, 1}};
+    const NormalVector base = {
+        .reg = code[7].operands[3].register_index, .width = 2, .components = {0, 1}};
+    NormalVector result = combined;
+    result.width = 3;
+    result.components[2] = last_axis.components[0];
+    const unsigned scalar_components = (unsigned)scalar.components[0] * 0x55;
+    const unsigned length_components = (unsigned)length.components[0] * 0x55;
     if (!destination(&code[0].operands[0], packed, 16) ||
         !source(&code[0].operands[1], packed, 16, 0x00, false) ||
         !source(&code[0].operands[2], packed, 16, (unsigned)alpha * 0x55, false) ||
-        !destination(&code[1].operands[0], packed, 48) ||
-        !source(&code[1].operands[1], packed, 48, 0xe4, false) ||
-        !literal(&code[1].operands[2], 48, UINT32_C(0x40000000)) ||
-        !literal(&code[1].operands[3], 48, UINT32_C(0xbf800000)) ||
-        !destination(&code[2].operands[0], packed, 192) ||
-        !source(&code[2].operands[1], packed, 192, 0x40, false) || !scale(&code[2].operands[2]) ||
-        !destination(&code[3].operands[0], scalar, scalar_mask) ||
-        !source(&code[3].operands[1], packed, 48, 0x0e, false) ||
-        !source(&code[3].operands[2], packed, 48, 0x0e, false) ||
-        !destination(&code[4].operands[0], scalar, scalar_mask) ||
-        !source(&code[4].operands[1], scalar, scalar_mask, scalar_components, false) ||
-        !literal(&code[4].operands[2], scalar_mask, UINT32_C(0x3f800000)) ||
-        !destination(&code[5].operands[0], scalar, scalar_mask) ||
-        !source(&code[5].operands[1], scalar, scalar_mask, scalar_components, true) ||
-        !literal(&code[5].operands[2], scalar_mask, UINT32_C(0x3f800000)) ||
-        !destination(&code[6].operands[0], scalar, scalar_mask) ||
-        !source(&code[6].operands[1], scalar, scalar_mask, scalar_components, false) ||
-        !destination(&code[7].operands[0], combined, 48) ||
-        !source(&code[7].operands[1], packed, 48, 0xe4, false) || !scale(&code[7].operands[2]) ||
+        !vector_source(&code[1].operands[1], &sampled_axes, decoded.mask) ||
+        !literal(&code[1].operands[2], decoded.mask, UINT32_C(0x40000000)) ||
+        !literal(&code[1].operands[3], decoded.mask, UINT32_C(0xbf800000)) ||
+        !vector_source(&code[2].operands[1], &decoded, product.mask) ||
+        !scale(&code[2].operands[2]) || !vector_source(&code[3].operands[1], &product, 48) ||
+        !vector_source(&code[3].operands[2], &product, 48) ||
+        !destination(&code[4].operands[0], scalar.reg, scalar.mask) ||
+        !source(&code[4].operands[1], scalar.reg, scalar.mask, scalar_components, false) ||
+        !literal(&code[4].operands[2], scalar.mask, UINT32_C(0x3f800000)) ||
+        !destination(&code[5].operands[0], scalar.reg, scalar.mask) ||
+        !source(&code[5].operands[1], scalar.reg, scalar.mask, scalar_components, true) ||
+        !literal(&code[5].operands[2], scalar.mask, UINT32_C(0x3f800000)) ||
+        !destination(&code[6].operands[0], scalar.reg, scalar.mask) ||
+        !source(&code[6].operands[1], scalar.reg, scalar.mask, scalar_components, false) ||
+        !vector_source(&code[7].operands[1], &decoded, combined.mask) ||
+        !scale(&code[7].operands[2]) ||
         code[2].operands[2].register_index != code[7].operands[2].register_index ||
         code[2].operands[2].index_values[1] != code[7].operands[2].index_values[1] ||
         code[2].operands[2].swizzle[0] != code[7].operands[2].swizzle[0] ||
-        !source(&code[7].operands[3], base, 48, 0xe4, false) ||
-        !destination(&code[8].operands[0], combined, 64) ||
-        !source(&code[8].operands[1], scalar, 64, scalar_components, false) ||
-        !source(&code[8].operands[2], base, 64, 0xaa, false) ||
-        !destination(&code[9].operands[0], length_reg, length_mask) ||
-        !source(&code[9].operands[1], combined, 112, 0xe4, false) ||
-        !source(&code[9].operands[2], combined, 112, 0xe4, false) ||
-        !destination(&code[10].operands[0], length_reg, length_mask) ||
-        !source(&code[10].operands[1], length_reg, length_mask, length_components, false) ||
-        !destination(&code[11].operands[0], normalized, 112) ||
-        !source(&code[11].operands[1], length_reg, 112, length_components, false) ||
-        !source(&code[11].operands[2], combined, 112, 0xe4, false)) {
+        !vector_source(&code[7].operands[3], &base, combined.mask) ||
+        !source(&code[8].operands[1], scalar.reg, last_axis.mask, scalar_components, false) ||
+        !source(&code[8].operands[2], base.reg, last_axis.mask, 0xaa, false) ||
+        !vector_source(&code[9].operands[1], &result, 112) ||
+        !vector_source(&code[9].operands[2], &result, 112) ||
+        !destination(&code[10].operands[0], length.reg, length.mask) ||
+        !source(&code[10].operands[1], length.reg, length.mask, length_components, false) ||
+        !source(&code[11].operands[1], length.reg, normalized.mask, length_components, false) ||
+        !vector_source(&code[11].operands[2], &result, normalized.mask)) {
         return false;
     }
     for (int lane = 0; lane < 2; ++lane) {
-        const int product = hlsl_operand_definition(ctx, start + 2, 1, lane + 2);
-        const int sum = hlsl_operand_definition(ctx, start + sum_index, 1, lane);
-        if (product != start + 1 || sum != product) {
+        const int product_definition =
+            hlsl_operand_definition(ctx, start + 2, 1, product.components[lane]);
+        const int sum_definition =
+            hlsl_operand_definition(ctx, start + sum_index, 1, combined.components[lane]);
+        if (product_definition != start + 1 || sum_definition != product_definition) {
             return false;
         }
     }

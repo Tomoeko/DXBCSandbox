@@ -157,6 +157,43 @@ static bool check_graph(Fixture *fixture) {
     return true;
 }
 
+static void set_register(DXBCOperand *operand, int reg) {
+    operand->register_index = reg;
+    operand->index_values[0] = (unsigned)reg;
+    operand->rel_offset1 = reg;
+}
+
+/* A controlled IR permutation separates decoded axes from sampled storage.
+ * The emitted candidate remains explicitly unverified; this checks that the
+ * recognizer follows lane definitions instead of a particular allocation. */
+static bool check_repacked_axes(void) {
+    Fixture fixture;
+    CHECK(load_fixture(&fixture, 4));
+    USILProgram *program = &fixture.program;
+    const int fresh_register = program->temp_count++;
+    USILInstruction *decode = &program->instructions[5];
+    CHECK(decode->opcode == USIL_OP_MAD);
+    set_register(&decode->operands[0], fresh_register);
+    decode->operands[0].destination_mask = 96;
+    decode->operands[1].swizzle[1] = 0;
+    decode->operands[1].swizzle[2] = 1;
+    for (int operand = 2; operand < 4; ++operand) {
+        decode->operands[operand].imm_values[2] = decode->operands[operand].imm_values[1];
+        decode->operands[operand].immediate_words[2] = decode->operands[operand].immediate_words[1];
+    }
+    DXBCOperand *product_input = &program->instructions[6].operands[1];
+    set_register(product_input, fresh_register);
+    product_input->swizzle[2] = 1;
+    product_input->swizzle[3] = 2;
+    DXBCOperand *sum_input = &program->instructions[7].operands[1];
+    set_register(sum_input, fresh_register);
+    sum_input->swizzle[0] = 1;
+    sum_input->swizzle[1] = 2;
+    CHECK(check_emission(&fixture));
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
         Fixture fixture;
@@ -165,5 +202,5 @@ int main(void) {
         }
         dispose_fixture(&fixture);
     }
-    return 0;
+    return check_repacked_axes() ? 0 : 1;
 }
