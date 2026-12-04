@@ -80,6 +80,7 @@ typedef struct HLSLCompilerModelProgram {
     int *claim_owner;
     int replacement_count;
     int conflict_count;
+    bool sampled_color_output;
     unsigned char *dot_sum_triplets;
     /* Zero means absent; otherwise stores the matching start index plus one. */
     int *lobe_starts;

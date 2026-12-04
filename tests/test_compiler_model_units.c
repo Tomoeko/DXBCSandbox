@@ -3,6 +3,7 @@
 #include "fixtures/compiler_lobe_fixture.h"
 #include "fixtures/compiler_tent_fixture.h"
 #include "fixtures/compiler_gradient_fixture.h"
+#include "fixtures/compiler_sampled_color_fixture.h"
 #include "dxbc/dxbc_document.h"
 
 #include <limits.h>
@@ -4282,6 +4283,175 @@ static void init_literal_vector_output_program(
     program->shader_model_major = 5;
 }
 
+static int verify_controlled_sampled_color_output(void) {
+    DXBCDocument document;
+    DXBCDocumentDiagnostic diagnostic;
+    DXBCContainer container;
+    DXBCStageContract contract;
+    DXBCStageContractDiagnostic failure;
+    USILProgram program;
+    dxbc_document_init(&document);
+    dxbc_stage_contract_init(&contract);
+    CHECK(dxbc_document_parse(&document,
+        COMPILER_SAMPLED_COLOR_FIXTURE,
+        sizeof(COMPILER_SAMPLED_COLOR_FIXTURE),
+        &diagnostic));
+    CHECK(dxbc_document_decode_semantic(&document, &container));
+    CHECK(dxbc_stage_contract_decode(&document, &container, &contract, &failure));
+    CHECK(usil_translate_with_stage_contract(&program, &container, &contract));
+    CHECK(hlsl_compiler_sampled_color_output_matches(&program));
+    StringBuilder source;
+    sb_init(&source);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    HLSLEmitDiagnostic emission;
+    CHECK(hlsl_emit_with_options_diagnostic(
+        &program, &source, NULL, NULL, NULL, &options, &emission));
+    CHECK(strstr(source.buf, "float4(r0.xyz, 1.0f) + float4(r0.xyz * ") != NULL);
+    CHECK(strstr(source.buf, "o0.w =") == NULL);
+    sb_free(&source);
+    usil_free(&program);
+    dxbc_stage_contract_free(&contract);
+    dxbc_free(&container);
+    dxbc_document_free(&document);
+    return 0;
+}
+
+static void init_sampled_color_output_program(
+    USILProgram *program, USILInstruction instructions[4], DXBCSignatureElement *output) {
+    USILInstruction seed[5];
+    init_literal_vector_output_program(program, seed);
+    instructions[1] = seed[2];
+    instructions[2] = seed[3];
+    instructions[3] = seed[4];
+    instructions[1].operands[3] = instructions[1].operands[1];
+    instructions[1].operands[2].imm_values[3] = 0;
+    instructions[1].operands[2].immediate_words[3] = 0;
+    init_instruction(&instructions[0], USIL_OP_SAMPLE, 4);
+    init_register_operand(&instructions[0].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[0].operands[0].destination_mask = MASK_XYZ;
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_INPUT, 0);
+    init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_RESOURCE, 0);
+    init_register_operand(&instructions[0].operands[3], OPERAND_TYPE_SAMPLER, 0);
+    memset(output, 0, sizeof(*output));
+    output->component_type = 3;
+    output->mask = 15;
+    program->outputs = output;
+    program->output_count = 1;
+    program->instructions = instructions;
+    program->instruction_count = program->instruction_alloc = 4;
+    snprintf(program->shader_type_model, sizeof(program->shader_type_model), "ps_5_0");
+}
+
+static int verify_sampled_color_output_inverse(void) {
+    for (int mutation = 0; mutation < 22; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[4];
+        DXBCSignatureElement output;
+        init_sampled_color_output_program(&program, instructions, &output);
+        switch (mutation) {
+            case 1:
+                program.instruction_count = 3;
+                break;
+            case 2:
+                program.instruction_alloc = 3;
+                break;
+            case 3:
+                program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+                break;
+            case 4:
+                program.shader_model_major = 6;
+                break;
+            case 5:
+                instructions[0].opcode = USIL_OP_SAMPLE_L;
+                break;
+            case 6:
+                instructions[0].precise_mask = 1;
+                break;
+            case 7:
+                instructions[1].saturate = true;
+                break;
+            case 8:
+                instructions[1].operands[0].destination_mask = MASK_XY;
+                break;
+            case 9:
+                instructions[1].operands[3].register_index = 1;
+                break;
+            case 10:
+                instructions[1].operands[3].swizzle[1] = 0;
+                break;
+            case 11:
+                instructions[2].operands[1].imm_values[0] = 0x80000000u;
+                break;
+            case 12:
+                instructions[2].operands[0].register_index = 1;
+                break;
+            case 13:
+                instructions[3].opcode = USIL_OP_DISCARD;
+                break;
+            case 14:
+                output.mask = 7;
+                break;
+            case 15:
+                output.component_type = 1;
+                break;
+            case 16:
+                output.stream_index = 1;
+                break;
+            case 17:
+                program.output_count = 2;
+                break;
+            case 18:
+                instructions[1].operands[1].index_representations[0] = 2;
+                break;
+            case 19:
+                instructions[1].operands[2].immediate_words[0] ^= 1;
+                break;
+            case 20:
+                instructions[1].operands[2].immediate_words[0] = 0x7fc00000u;
+                instructions[1].operands[2].imm_values[0] = 0x7fc00000u;
+                break;
+            case 21:
+                instructions[1].operands[2].imm_values[3] = 1;
+                break;
+            default:
+                break;
+        }
+        CHECK(hlsl_compiler_sampled_color_output_matches(&program) == (mutation == 0));
+    }
+    CHECK(!hlsl_compiler_sampled_color_output_matches(NULL));
+    USILProgram program;
+    USILInstruction instructions[4];
+    DXBCSignatureElement output;
+    init_sampled_color_output_program(&program, instructions, &output);
+    const HLSLEmitMode modes[] = {
+        HLSL_EMIT_MODE_RECOMPILE, HLSL_EMIT_MODE_READABLE, HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE};
+    for (size_t mode_index = 0; mode_index < sizeof(modes) / sizeof(*modes); ++mode_index) {
+        const HLSLEmitMode mode = modes[mode_index];
+        bool skipped[4] = {0};
+        StringBuilder source;
+        sb_init(&source);
+        HLSLEmitterContext ctx = {0};
+        ctx.program = &program;
+        ctx.sb = &source;
+        ctx.skip_instruction = skipped;
+        ctx.emit_mode = mode;
+        CHECK(analyze_d3dcompiler_model(&ctx));
+        CHECK(ctx.compiler_model.sampled_color_output == (mode == HLSL_EMIT_MODE_RECOMPILE));
+        CHECK(skipped[2] == (mode == HLSL_EMIT_MODE_RECOMPILE));
+        if (mode == HLSL_EMIT_MODE_RECOMPILE) {
+            CHECK(ctx.compiler_model.claim_owner[1] >= 0);
+            CHECK(ctx.compiler_model.claim_owner[1] == ctx.compiler_model.claim_owner[2]);
+        } else {
+            CHECK(!emit_compiler_sampled_color_output(&ctx, 1));
+        }
+        CHECK(!emit_compiler_sampled_color_output(&ctx, 0));
+        free_d3dcompiler_model(&ctx);
+        CHECK(!ctx.compiler_model.sampled_color_output);
+        sb_free(&source);
+    }
+    return 0;
+}
+
 static int verify_literal_vector_output_inverse(void) {
     for (int mutation = 0; mutation < 14; ++mutation) {
         USILProgram program;
@@ -5168,6 +5338,8 @@ int main(void) {
     CHECK(verify_cfg_lane_liveness() == 0);
     CHECK(verify_tent_filter_inverse() == 0);
     CHECK(verify_lobe_response_inverse() == 0);
+    CHECK(verify_controlled_sampled_color_output() == 0);
+    CHECK(verify_sampled_color_output_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_inplace_literal_vector_output() == 0);
     CHECK(verify_half_gradient_boundary() == 0);

@@ -2297,6 +2297,15 @@ void emit_instructions(HLSLEmitterContext* ctx) {
         return;
     }
 
+    const bool sampled_color_lowered = emit_compiler_sampled_color_output(ctx, i);
+    if (!sb_ok(sb)) {
+        hlsl_emit_fail_instruction(
+            ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+        return;
+    }
+    if (sampled_color_lowered) {
+        continue;
+    }
     const bool tent_lowered = emit_compiler_tent_filter(ctx, i);
     if (!sb_ok(sb)) {
         hlsl_emit_fail_instruction(
