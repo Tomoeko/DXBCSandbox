@@ -4790,6 +4790,40 @@ static int verify_inplace_literal_vector_output(void) {
     return 0;
 }
 
+static int verify_shifted_literal_vector_output(void) {
+    USILProgram program;
+    USILInstruction instructions[5];
+    init_literal_vector_output_program(&program, instructions);
+    instructions[1].saturate = false;
+    instructions[0].operands[1].register_index = 1;
+    instructions[0].operands[1].index_values[0] = 1;
+    set_swizzle(&instructions[0].operands[2], 1, 2, 3, 1);
+    set_swizzle(&instructions[1].operands[3], 1, 2, 3, 1);
+    CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
+    for (int item = 0; item < 5; ++item) {
+        const USILInstruction saved = instructions[item];
+        instructions[item].precise_mask = MASK_X;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+        instructions[item].saturate = true;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+        instructions[item].opcode = USIL_OP_NOP;
+        CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+        instructions[item] = saved;
+    }
+    for (int item = 0; item < 2; ++item) {
+        DXBCOperand *base = &instructions[item].operands[item ? 3 : 2];
+        const DXBCOperand saved = *base;
+        for (int lane = 0; lane < 3; ++lane) {
+            base->swizzle[lane] = 0;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            *base = saved;
+        }
+    }
+    return 0;
+}
+
 static int verify_lobe_response_inverse(void) {
     DXBCContainer container;
     USILProgram program;
@@ -5605,6 +5639,7 @@ int main(void) {
     CHECK(verify_sampled_color_output_inverse() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_inplace_literal_vector_output() == 0);
+    CHECK(verify_shifted_literal_vector_output() == 0);
     CHECK(verify_half_gradient_boundary() == 0);
     CHECK(verify_controlled_gradient_boundary() == 0);
     CHECK(verify_blend_difference_inverse() == 0);

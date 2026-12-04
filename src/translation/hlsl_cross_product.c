@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "hlsl_cross_product.h"
+#include "hlsl_scalar_value.h"
+#include "translation/usil_validation.h"
+
+#include <stdlib.h>
+
+enum { CROSS_PLAN_LIMIT = 16 };
+
+typedef struct {
+    int first;
+    DXBCOperand inputs[2];
+    DXBCOperand destination;
+} CrossEntry;
+
+struct HLSLCrossProductPlan {
+    CrossEntry entries[CROSS_PLAN_LIMIT];
+    unsigned count;
+};
+
+static bool destination(HLSLEmitterContext *ctx, int index) {
+    const DXBCOperand *write = &ctx->program->instructions[index].operands[0];
+    if (!hlsl_scalar_modifier(write, 0) || write->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, write) || write->destination_mask != 112) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        const int variable = hlsl_scalar_variable(ctx, index, 0, lane);
+        if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
+            ctx->ssa.ssa_var_defs[variable] != index) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool source_values(
+    HLSLEmitterContext *ctx, int index, int operand, unsigned modifier, HLSLScalarValue values[3]) {
+    const DXBCOperand *source = &ctx->program->instructions[index].operands[operand];
+    if (!hlsl_scalar_modifier(source, modifier) || source->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, source) ||
+        (ctx->inst_reg_is_scrambled &&
+            hlsl_register_is_scrambled(ctx, index, source->register_index))) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        if (!hlsl_scalar_value(ctx, index, operand, lane, &values[lane])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool vector_operand(const HLSLScalarValue values[3], DXBCOperand *operand) {
+    unsigned components = 0;
+    *operand = values[0].operand;
+    operand->swizzle_mode = 1;
+    for (int lane = 0; lane < 3; ++lane) {
+        const HLSLScalarValue *value = &values[lane];
+        if (value->operand.type != operand->type ||
+            value->operand.register_index != operand->register_index ||
+            (components & (1u << value->component))) {
+            return false;
+        }
+        components |= 1u << value->component;
+        operand->swizzle[lane] = (uint8_t)value->component;
+    }
+    operand->swizzle[3] = operand->swizzle[0];
+    return true;
+}
+
+static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
+    if (first < 0 || first > ctx->program->instruction_count - 2) {
+        return false;
+    }
+    const USILInstruction *code = &ctx->program->instructions[first];
+    if (code[0].opcode != USIL_OP_MUL || code[0].operand_count != 3 ||
+        code[1].opcode != USIL_OP_MAD || code[1].operand_count != 4 || code[0].saturate ||
+        code[1].saturate || code[0].precise_mask || code[1].precise_mask ||
+        ctx->skip_instruction[first] || ctx->skip_instruction[first + 1] ||
+        ctx->cfg.instruction_block[first] < 0 ||
+        ctx->cfg.instruction_block[first] != ctx->cfg.instruction_block[first + 1] ||
+        !destination(ctx, first) || !destination(ctx, first + 1)) {
+        return false;
+    }
+    const int scratch = code[0].operands[0].register_index;
+    const int result = code[1].operands[0].register_index;
+    if (scratch == result ||
+        (ctx->inst_reg_is_scrambled && (hlsl_register_is_scrambled(ctx, first, scratch) ||
+                                           hlsl_register_is_scrambled(ctx, first + 1, result)))) {
+        return false;
+    }
+    HLSLScalarValue positive[2][3];
+    HLSLScalarValue negative[2][3];
+    HLSLScalarValue product[3];
+    if (!source_values(ctx, first, 1, 0, negative[0]) ||
+        !source_values(ctx, first, 2, 0, negative[1]) ||
+        !source_values(ctx, first + 1, 1, 0, positive[0]) ||
+        !source_values(ctx, first + 1, 2, 0, positive[1]) ||
+        !source_values(ctx, first + 1, 3, 1, product)) {
+        return false;
+    }
+    HLSLScalarValue inputs[2][3];
+    /* A.yzx * B.zxy - B.yzx * A.zxy. These are lane identities,
+     * independent of register packing and either MUL source order. */
+    for (int lane = 0; lane < 3; ++lane) {
+        if (product[lane].operand.register_index != scratch || product[lane].component != lane ||
+            product[lane].variable != hlsl_scalar_variable(ctx, first, 0, lane)) {
+            return false;
+        }
+        inputs[0][lane] = positive[0][(lane + 2) % 3];
+        inputs[1][lane] = positive[1][(lane + 1) % 3];
+        if (inputs[0][lane].operand.register_index == scratch ||
+            inputs[1][lane].operand.register_index == scratch) {
+            return false;
+        }
+    }
+    bool product_matches = false;
+    for (unsigned swap = 0; !product_matches && swap < 2; ++swap) {
+        product_matches = true;
+        for (int lane = 0; lane < 3; ++lane) {
+            if (!hlsl_scalar_equal(&negative[swap][lane], &inputs[1][(lane + 1) % 3]) ||
+                !hlsl_scalar_equal(&negative[1u - swap][lane], &inputs[0][(lane + 2) % 3])) {
+                product_matches = false;
+            }
+        }
+    }
+    CrossEntry candidate = {.first = first, .destination = code[1].operands[0]};
+    if (!product_matches || !vector_operand(inputs[0], &candidate.inputs[0]) ||
+        !vector_operand(inputs[1], &candidate.inputs[1]) ||
+        !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, first + 2, scratch, 7u)) {
+        return false;
+    }
+    *entry = candidate;
+    return true;
+}
+
+bool hlsl_cross_product_matches(HLSLEmitterContext *ctx, int first) {
+    CrossEntry entry;
+    return hlsl_scalar_graph_supported(ctx) && matches(ctx, first, &entry);
+}
+
+bool hlsl_cross_product_prepare(HLSLEmitterContext *ctx) {
+    if (!ctx || !ctx->program || ctx->cross_product_plan) {
+        return false;
+    }
+    if (!hlsl_scalar_graph_supported(ctx)) {
+        return true;
+    }
+    struct HLSLCrossProductPlan *plan = NULL;
+    for (int first = 0; first + 1 < ctx->program->instruction_count; ++first) {
+        if (plan && plan->count == CROSS_PLAN_LIMIT) {
+            break;
+        }
+        CrossEntry entry;
+        if (!matches(ctx, first, &entry)) {
+            continue;
+        }
+        if (!plan) {
+            plan = calloc(1, sizeof(*plan));
+            if (!plan) {
+                return false;
+            }
+        }
+        plan->entries[plan->count++] = entry;
+    }
+    if (!plan) {
+        return true;
+    }
+    unsigned claimed = 0;
+    for (unsigned index = 0; index < plan->count; ++index) {
+        const CrossEntry entry = plan->entries[index];
+        if (hlsl_compiler_claim_region(ctx, entry.first, entry.first + 1)) {
+            plan->entries[claimed++] = entry;
+        }
+    }
+    if (!claimed) {
+        free(plan);
+        return true;
+    }
+    plan->count = claimed;
+    ctx->cross_product_plan = plan;
+    return true;
+}
+
+void hlsl_cross_product_dispose(HLSLEmitterContext *ctx) {
+    if (ctx) {
+        free(ctx->cross_product_plan);
+        ctx->cross_product_plan = NULL;
+    }
+}
+
+int hlsl_cross_product_instruction(HLSLEmitterContext *ctx, int instruction) {
+    const struct HLSLCrossProductPlan *plan = ctx->cross_product_plan;
+    if (!plan) {
+        return 0;
+    }
+    for (unsigned index = 0; index < plan->count; ++index) {
+        const CrossEntry *entry = &plan->entries[index];
+        if (instruction != entry->first) {
+            continue;
+        }
+        char inputs[2][256];
+        char output[256];
+        for (unsigned input = 0; input < 2; ++input) {
+            format_operand_hlsl(ctx,
+                &entry->inputs[input],
+                false,
+                false,
+                112,
+                true,
+                inputs[input],
+                sizeof(inputs[input]));
+        }
+        format_native_dest_operand_hlsl(
+            ctx, &entry->destination, 112, false, output, sizeof(output));
+        const HLSLBackingStorage storage =
+            hlsl_operand_backing_storage(ctx, &entry->destination, 112, true);
+        if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
+            return -1;
+        }
+        const char *cast = storage == HLSL_BACKING_STORAGE_UINT   ? "asuint("
+                           : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
+                                                                  : "";
+        sb_append_spaces(ctx->sb, ctx->indent);
+        sb_appendf(ctx->sb,
+            "%s = %scross(%s, %s)%s;\n",
+            output,
+            cast,
+            inputs[0],
+            inputs[1],
+            cast[0] ? ")" : "");
+        return sb_ok(ctx->sb) ? 1 : -1;
+    }
+    return 0;
+}

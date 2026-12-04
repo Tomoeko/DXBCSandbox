@@ -4911,6 +4911,7 @@ static bool is_vector_output_mad_lowering(const USILInstruction *inst) {
  * the authority for this candidate spelling. */
 bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int index) {
     static const int xyzx[4] = {0, 1, 2, 0};
+    static const int yzwy[4] = {1, 2, 3, 1};
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 || index < 2 || program->instruction_count < 4 ||
@@ -4936,19 +4937,26 @@ bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int
     const int color = output->operands[1].register_index;
     const int mask = mul->operands[1].register_index;
     const int result = output->operands[0].register_index;
+    const bool shifted_base = !accumulation->saturate && scratch != bias && bias == base &&
+                              bias == mask && color != scratch && color != bias;
     if (accumulation->saturate) {
         if (base != bias || scratch == bias || scratch == color || scratch == mask ||
             bias == color || bias == mask || color == mask) {
             return false;
         }
-    } else if (program->shader_model_major != 5 || scratch != bias || scratch != mask ||
-               scratch == base || scratch == color || base == color ||
-               index > program->instruction_count - 3 ||
-               !compiler_instruction_shape(alpha + 1, USIL_OP_RET, 0)) {
-        /* The nonsaturated form overwrites the mask in place. Keep this
-         * candidate confined to a complete terminal color/alpha tail. */
-        return false;
+    } else {
+        const bool inplace_mask = scratch == bias && scratch == mask && scratch != base &&
+                                  scratch != color && base != color;
+        if (program->shader_model_major != 5 || (!inplace_mask && !shifted_base) ||
+            index > program->instruction_count - 3 ||
+            !compiler_instruction_shape(alpha + 1, USIL_OP_RET, 0)) {
+            return false;
+        }
     }
+    /* The shifted form packs the mask in x and the base in yzw, then writes
+     * its three-channel accumulation into xyz. Both nonsaturated forms are
+     * confined to a complete terminal color/alpha tail. */
+    const int *base_components = shifted_base ? yzwy : xyzx;
     for (int item = 0; item < 4; ++item) {
         for (int operand = 0; operand < mul[item].operand_count; ++operand) {
             const DXBCOperand *value = &mul[item].operands[operand];
@@ -4964,12 +4972,12 @@ bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int
     if (scratch < 0 || bias < 0 || color < 0 || mask < 0 || result < 0 ||
         !compiler_destination(&mul->operands[0], OPERAND_TYPE_TEMP, scratch, HLSL_XYZ_MASK) ||
         !compiler_scalar_source(&mul->operands[1], OPERAND_TYPE_TEMP, mask, 0) ||
-        !compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, base, xyzx) ||
+        !compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, base, base_components) ||
         !compiler_destination(&accumulation->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
         !compiler_vector4_source(&accumulation->operands[1], OPERAND_TYPE_TEMP, scratch, xyzx) ||
         !compiler_screen_literal4(
             &accumulation->operands[2], accumulation->operands[2].imm_values) ||
-        !compiler_vector4_source(&accumulation->operands[3], OPERAND_TYPE_TEMP, base, xyzx) ||
+        !compiler_vector4_source(&accumulation->operands[3], OPERAND_TYPE_TEMP, base, base_components) ||
         !compiler_destination(&output->operands[0], OPERAND_TYPE_OUTPUT, result, HLSL_XYZ_MASK) ||
         !compiler_vector4_source(&output->operands[1], OPERAND_TYPE_TEMP, color, xyzx) ||
         !compiler_screen_literal4(&output->operands[2], output->operands[2].imm_values) ||

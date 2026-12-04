@@ -8,6 +8,7 @@
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_cubic_color.h"
+#include "hlsl_cross_product.h"
 #include <limits.h>
 #include <string.h>
 
@@ -2339,6 +2340,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
       return;
     }
     if (cubic_color > 0) continue;
+    const int cross_product = hlsl_cross_product_instruction(ctx, i);
+    if (cross_product < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (cross_product > 0) continue;
     if (!emit_matrix_index_capture(ctx, i)) {
         hlsl_emit_fail_instruction(
             ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);

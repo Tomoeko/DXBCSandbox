@@ -371,44 +371,16 @@ static bool matches(HLSLEmitterContext *ctx, int first, PolarEntry *candidate) {
     return false;
 }
 
-static bool supported_context(HLSLEmitterContext *ctx) {
-    if (!ctx || !ctx->program) {
-        return false;
-    }
-    const USILProgram *program = ctx->program;
-    if (!program->instructions || program->instruction_alloc < program->instruction_count ||
-        ctx->cfg.instruction_count != program->instruction_count ||
-        ctx->ssa.instruction_count != program->instruction_count ||
-        ctx->use_def.instruction_count != program->instruction_count ||
-        ctx->temp_state_count < program->temp_count || ctx->temp_state_count > 4096 ||
-        ctx->ssa.ssa_var_count <= 0 || ctx->ssa.ssa_var_count > 65536 ||
-        (ctx->emit_mode == HLSL_EMIT_MODE_READABLE &&
-            (!ctx->has_decomposition || !ctx->decompositions)) ||
-        (ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE && ctx->emit_mode != HLSL_EMIT_MODE_READABLE) ||
-        program->program_type != DXBC_PROGRAM_TYPE_PIXEL || !program->has_stage_contract ||
-        !program->has_parsed_signature_authority || program->shader_model_minor ||
-        ((program->shader_model_major != 4 || strcmp(program->shader_type_model, "ps_4_0")) &&
-            (program->shader_model_major != 5 || strcmp(program->shader_type_model, "ps_5_0"))) ||
-        program->instruction_count <= 0 || program->instruction_count > 4096 ||
-        !ctx->ssa.operand_ssa_vars || !ctx->ssa.ssa_var_defs || !ctx->cfg.instruction_block ||
-        !ctx->cfg.blocks || ctx->cfg.block_count <= 0 || !ctx->skip_instruction ||
-        ctx->expression_source_map || ctx->matrix_use_capture || ctx->stage_coverage ||
-        ctx->source_quality_forward_observer) {
-        return false;
-    }
-    return true;
-}
-
 bool hlsl_polar_matches(HLSLEmitterContext *ctx, int first) {
     PolarEntry entry;
-    return supported_context(ctx) && matches(ctx, first, &entry);
+    return hlsl_scalar_graph_supported(ctx) && matches(ctx, first, &entry);
 }
 
 bool hlsl_polar_prepare(HLSLEmitterContext *ctx) {
     if (!ctx || !ctx->program || ctx->polar_plan) {
         return false;
     }
-    if (!supported_context(ctx)) {
+    if (!hlsl_scalar_graph_supported(ctx)) {
         return true;
     }
     const USILProgram *program = ctx->program;

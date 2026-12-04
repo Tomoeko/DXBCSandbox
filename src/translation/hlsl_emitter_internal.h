@@ -449,6 +449,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLBitfieldSumPlan *bitfield_sum_plan;
     struct HLSLPolarPlan *polar_plan;
     struct HLSLCubicColorPlan *cubic_color_plan;
+    struct HLSLCrossProductPlan *cross_product_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */

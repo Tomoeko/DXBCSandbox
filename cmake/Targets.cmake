@@ -97,6 +97,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_geometry_flow.c
     src/translation/hlsl_affine_expression.c
     src/translation/hlsl_scalar_value.c
+    src/translation/hlsl_cross_product.c
     src/translation/hlsl_cubic_color.c
     src/translation/hlsl_polar.c
     src/translation/hlsl_bitfield_sum.c

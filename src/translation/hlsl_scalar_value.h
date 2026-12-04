@@ -20,6 +20,10 @@ bool hlsl_scalar_value(
 bool hlsl_scalar_equal(const HLSLScalarValue *left, const HLSLScalarValue *right);
 bool hlsl_scalar_register(HLSLEmitterContext *ctx, const DXBCOperand *operand);
 int hlsl_scalar_variable(const HLSLEmitterContext *ctx, int instruction, int operand, int lane);
+/* Parsed PS4/PS5, bounded current analysis and ordinary candidate emission.
+ * Excludes callbacks and evidence modes whose inventories cannot own a lift. */
+bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx);
+
 /* Modifier bits: 1 negates, 2 takes absolute value. Rejects unrelated metadata. */
 bool hlsl_scalar_modifier(const DXBCOperand *operand, unsigned expected);
 

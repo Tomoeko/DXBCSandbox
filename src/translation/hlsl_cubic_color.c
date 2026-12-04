@@ -38,33 +38,6 @@ struct HLSLCubicColorPlan {
     unsigned count;
 };
 
-static bool supported_context(HLSLEmitterContext *ctx) {
-    if (!ctx || !ctx->program) {
-        return false;
-    }
-    const USILProgram *program = ctx->program;
-    return program->instructions && program->instruction_count > 0 &&
-           program->instruction_count <= 4096 &&
-           program->instruction_alloc >= program->instruction_count &&
-           program->program_type == DXBC_PROGRAM_TYPE_PIXEL && program->has_stage_contract &&
-           program->has_parsed_signature_authority && !program->shader_model_minor &&
-           ((program->shader_model_major == 4 && !strcmp(program->shader_type_model, "ps_4_0")) ||
-               (program->shader_model_major == 5 &&
-                   !strcmp(program->shader_type_model, "ps_5_0"))) &&
-           (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE ||
-               (ctx->emit_mode == HLSL_EMIT_MODE_READABLE && ctx->has_decomposition &&
-                   ctx->decompositions)) &&
-           ctx->cfg.instruction_count == program->instruction_count &&
-           ctx->ssa.instruction_count == program->instruction_count &&
-           ctx->use_def.instruction_count == program->instruction_count &&
-           ctx->temp_state_count >= program->temp_count && ctx->temp_state_count <= 4096 &&
-           ctx->ssa.ssa_var_count > 0 && ctx->ssa.ssa_var_count <= 65536 &&
-           ctx->cfg.instruction_block && ctx->cfg.blocks && ctx->cfg.block_count > 0 &&
-           ctx->ssa.operand_ssa_vars && ctx->ssa.ssa_var_defs && ctx->skip_instruction &&
-           !ctx->expression_source_map && !ctx->matrix_use_capture && !ctx->stage_coverage &&
-           !ctx->source_quality_forward_observer;
-}
-
 static bool destination(HLSLEmitterContext *ctx, const DXBCOperand *operand) {
     return hlsl_scalar_modifier(operand, 0) &&
            (operand->type == OPERAND_TYPE_TEMP || operand->type == OPERAND_TYPE_OUTPUT) &&
@@ -365,14 +338,14 @@ static bool matches(HLSLEmitterContext *ctx, int last, CubicEntry *entry) {
 
 bool hlsl_cubic_color_matches(HLSLEmitterContext *ctx, int last) {
     CubicEntry entry;
-    return supported_context(ctx) && matches(ctx, last, &entry);
+    return hlsl_scalar_graph_supported(ctx) && matches(ctx, last, &entry);
 }
 
 bool hlsl_cubic_color_prepare(HLSLEmitterContext *ctx) {
     if (!ctx || !ctx->program || ctx->cubic_color_plan) {
         return false;
     }
-    if (!supported_context(ctx)) {
+    if (!hlsl_scalar_graph_supported(ctx)) {
         return true;
     }
     struct HLSLCubicColorPlan *plan = NULL;
