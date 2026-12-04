@@ -297,6 +297,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         if (hlsl_product_order_preserves_shared(ctx, i)) {
           swap = false;
         }
+        if (hlsl_product_order_reverses_clamp(ctx, i)) {
+          swap = true;
+        }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
@@ -402,6 +405,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         break;
       case USIL_OP_MIN: {
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
+        if (hlsl_product_order_reverses_clamp(ctx, i)) {
+          swap = true;
+        }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         hlsl_format_checked(ctx, rhs_expr, rhs_len, "min(%s, %s)", final_src0, final_src1);

@@ -255,11 +255,157 @@ bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int index) {
             right[lane].operand.type != OPERAND_TYPE_TEMP ||
             base[lane].operand.type != OPERAND_TYPE_TEMP ||
             weight[lane].operand.type != OPERAND_TYPE_TEMP ||
-            base[lane].operand.register_index != color || base[lane].component != lane ||
-            weight[lane].operand.register_index != color || weight[lane].component != 3 ||
-            !hlsl_scalar_equal(weight, weight + lane) || !hlsl_scalar_equal(right, right + lane)) {
+            (base[lane].operand.register_index != color &&
+                left[lane].operand.register_index != color) ||
+            base[lane].component != lane ||
+            weight[lane].operand.register_index != base[lane].operand.register_index ||
+            weight[lane].component != 3 || !hlsl_scalar_equal(weight, weight + lane) ||
+            !hlsl_scalar_equal(right, right + lane)) {
             return false;
         }
     }
     return true;
+}
+
+static bool vector_product(HLSLEmitterContext *ctx,
+    int index,
+    HLSLScalarValue left[PRODUCT_COMPONENTS],
+    HLSLScalarValue right[PRODUCT_COMPONENTS],
+    HLSLScalarValue output[PRODUCT_COMPONENTS]) {
+    if (!shape(ctx, index, USIL_OP_MUL, 3, 3, -1) || !values(ctx, index, 1, left) ||
+        !values(ctx, index, 2, right) || !destinations(ctx, index, output)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (left[lane].operand.type != OPERAND_TYPE_TEMP ||
+            right[lane].operand.type != OPERAND_TYPE_TEMP || left[lane].variable < 0 ||
+            right[lane].variable < 0 || left[lane].component != lane ||
+            right[lane].component != lane || ctx->ssa.ssa_var_defs[left[lane].variable] < 0 ||
+            ctx->ssa.ssa_var_defs[right[lane].variable] < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool clamp_blends(HLSLEmitterContext *ctx,
+    int minimum,
+    int last,
+    const HLSLScalarValue left[PRODUCT_COMPONENTS],
+    const HLSLScalarValue right[PRODUCT_COMPONENTS]) {
+    HLSLScalarValue base[PRODUCT_COMPONENTS];
+    HLSLScalarValue difference[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, minimum, base)) {
+        return false;
+    }
+    int cursor = minimum + 1;
+    const int block = ctx->cfg.instruction_block[minimum];
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        const bool subtract = (phase & 1u) == 0;
+        bool found = false;
+        for (; cursor <= last; ++cursor) {
+            if (ctx->cfg.instruction_block[cursor] != block) {
+                return false;
+            }
+            if (!shape(ctx, cursor, USIL_OP_MAD, 4, 3, subtract ? 3 : -1)) {
+                continue;
+            }
+            HLSLScalarValue first[PRODUCT_COMPONENTS];
+            HLSLScalarValue second[PRODUCT_COMPONENTS];
+            HLSLScalarValue added[PRODUCT_COMPONENTS];
+            if (!values(ctx, cursor, 1, first) || !values(ctx, cursor, 2, second) ||
+                !values(ctx, cursor, 3, added) || !equal(added, base, 3) ||
+                (subtract ? !equal(first, right, 3) || !equal(second, left, 3)
+                          : !equal(second, difference, 3)) ||
+                (phase == 3 && (!hlsl_scalar_equal(first, first + 1) ||
+                                   !hlsl_scalar_equal(first, first + 2)))) {
+                continue;
+            }
+            if (!destinations(ctx, cursor, subtract ? difference : base)) {
+                return false;
+            }
+            ++cursor;
+            found = true;
+            break;
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool clamped_product(HLSLEmitterContext *ctx, int product, int *minimum) {
+    HLSLScalarValue left[PRODUCT_COMPONENTS];
+    HLSLScalarValue right[PRODUCT_COMPONENTS];
+    HLSLScalarValue output[PRODUCT_COMPONENTS];
+    if (!vector_product(ctx, product, left, right, output)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[product];
+    const int remaining = ctx->program->instruction_count - product - 1;
+    const int last =
+        product + (remaining < PRODUCT_SEARCH_LIMIT ? remaining : PRODUCT_SEARCH_LIMIT);
+    for (int index = product + 1; index <= last; ++index) {
+        if (block < 0 || ctx->cfg.instruction_block[index] != block) {
+            return false;
+        }
+        if (!shape(ctx, index, USIL_OP_MIN, 3, 3, -1)) {
+            continue;
+        }
+        HLSLScalarValue first[PRODUCT_COMPONENTS];
+        HLSLScalarValue second[PRODUCT_COMPONENTS];
+        if (!values(ctx, index, 1, first) || !values(ctx, index, 2, second)) {
+            continue;
+        }
+        const HLSLScalarValue *other = equal(first, output, 3)    ? second
+                                       : equal(second, output, 3) ? first
+                                                                  : NULL;
+        if (!other || other[0].variable < 0) {
+            continue;
+        }
+        const int producer = ctx->ssa.ssa_var_defs[other[0].variable];
+        HLSLScalarValue other_left[PRODUCT_COMPONENTS];
+        HLSLScalarValue other_right[PRODUCT_COMPONENTS];
+        HLSLScalarValue other_output[PRODUCT_COMPONENTS];
+        if (producer < 0 || producer == product || producer >= index ||
+            ctx->cfg.instruction_block[producer] != block ||
+            !vector_product(ctx, producer, other_left, other_right, other_output) ||
+            !equal(other, other_output, 3) ||
+            (!equal(left, other_left, 3) && !equal(left, other_right, 3))) {
+            continue;
+        }
+        if (!clamp_blends(ctx, index, last, left, right)) {
+            return false;
+        }
+        *minimum = index;
+        return true;
+    }
+    return false;
+}
+
+bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 0 ||
+        index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *instruction = ctx->program->instructions + index;
+    int minimum = -1;
+    if (instruction->opcode == USIL_OP_MUL) {
+        return clamped_product(ctx, index, &minimum);
+    }
+    if (!shape(ctx, index, USIL_OP_MIN, 3, 3, -1)) {
+        return false;
+    }
+    for (int operand = 1; operand <= 2; ++operand) {
+        HLSLScalarValue source[PRODUCT_COMPONENTS];
+        if (values(ctx, index, operand, source) && source[0].variable >= 0) {
+            const int product = ctx->ssa.ssa_var_defs[source[0].variable];
+            if (product >= 0 && product < index && clamped_product(ctx, product, &minimum) &&
+                minimum == index) {
+                return true;
+            }
+        }
+    }
+    return false;
 }

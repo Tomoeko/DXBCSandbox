@@ -118,25 +118,110 @@ static bool check_emission(USILProgram *program, bool blend) {
     return true;
 }
 
-static bool check_fixture(unsigned model, bool blend) {
+static bool check_inplace(USILProgram *program) {
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_explicit_blend(ctx, 10));
+    USILInstruction *difference = program->instructions + 10;
+    CHECK(difference->operands[0].register_index == difference->operands[1].register_index &&
+          difference->operands[0].register_index != difference->operands[3].register_index);
+    for (int node = 10; node <= 11; ++node) {
+        program->instructions[node].precise_mask = 1;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 10));
+        program->instructions[node].precise_mask = 0;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 10));
+        ctx->skip_instruction[node] = false;
+    }
+    difference->operands[1].has_neg = false;
+    CHECK(!hlsl_product_order_explicit_blend(ctx, 10));
+    difference->operands[1].has_neg = true;
+    CHECK(hlsl_product_order_explicit_blend(ctx, 10));
+    test_hlsl_analysis_destroy(ctx);
+    return true;
+}
+
+static bool check_fixture(unsigned model, const char *name, bool blend) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
         "%s/compiler_product_order_%s_sm%u.dxbc.b64",
         DXBC_PRODUCT_FIXTURE_DIRECTORY,
-        blend ? "blend" : "alpha",
+        name,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
-    CHECK(check_guards(&fixture.program, blend) && check_emission(&fixture.program, blend));
+    CHECK((!strcmp(name, "inplace") ? check_inplace(&fixture.program)
+                                    : check_guards(&fixture.program, blend)) &&
+          check_emission(&fixture.program, blend));
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+static bool check_clamped(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_product_order_clamped_sm%u.dxbc.b64",
+        DXBC_PRODUCT_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx && !hlsl_product_order_reverses_clamp(ctx, -1) &&
+          !hlsl_product_order_reverses_clamp(ctx, fixture.program.instruction_count));
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        CHECK(hlsl_product_order_reverses_clamp(ctx, index) == (index == 4 || index == 5));
+    }
+    const int protected_nodes[] = {2, 4, 5, 6, 8, 9, 10};
+    for (unsigned item = 0; item < sizeof(protected_nodes) / sizeof(*protected_nodes); ++item) {
+        const int index = protected_nodes[item];
+        USILInstruction *instruction = fixture.program.instructions + index;
+        for (unsigned mutation = 0; mutation < 4; ++mutation) {
+            const int block = ctx->cfg.instruction_block[index];
+            instruction->precise_mask = mutation == 0 ? 1 : 0;
+            instruction->saturate = mutation == 1;
+            ctx->skip_instruction[index] = mutation == 2;
+            if (mutation == 3) {
+                ctx->cfg.instruction_block[index] = -1;
+            }
+            CHECK(!hlsl_product_order_reverses_clamp(ctx, 4) &&
+                  !hlsl_product_order_reverses_clamp(ctx, 5));
+            instruction->precise_mask = 0;
+            instruction->saturate = false;
+            ctx->skip_instruction[index] = false;
+            ctx->cfg.instruction_block[index] = block;
+        }
+    }
+    DXBCOperand *factor = &fixture.program.instructions[6].operands[1];
+    factor->has_abs = true;
+    CHECK(!hlsl_product_order_reverses_clamp(ctx, 4));
+    factor->has_abs = false;
+    fixture.program.has_parsed_signature_authority = false;
+    CHECK(!hlsl_product_order_reverses_clamp(ctx, 4));
+    fixture.program.has_parsed_signature_authority = true;
+    CHECK(hlsl_product_order_reverses_clamp(ctx, 4));
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "r3.xyz = r2.xyz * r1.xyz;") &&
+              strstr(source.buf, "r0.xyz = min(r3.xyz, r0.xyz);"));
+        sb_free(&source);
+    }
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
 }
 
 int main(void) {
-    return check_fixture(4, false) && check_fixture(5, false) && check_fixture(4, true) &&
-                   check_fixture(5, true)
+    return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
+                   check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
+                   check_fixture(4, "inplace", true) && check_fixture(5, "inplace", true) &&
+                   check_clamped(4) && check_clamped(5)
                ? 0
                : 1;
 }

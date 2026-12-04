@@ -9,5 +9,8 @@
  * instructions and grant no certificate. Searches are bounded. */
 bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
+/* Reverse source order for the retained product or minimum of a clamped pair
+ * of blends. Both complete SSA-linked blends must lie within the search bound. */
+bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int instruction);
 
 #endif
