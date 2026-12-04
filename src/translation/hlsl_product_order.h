@@ -34,5 +34,10 @@ bool hlsl_product_order_fences_normal_blend(HLSLEmitterContext *ctx, int instruc
 bool hlsl_product_order_reverses_light_product(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_difference_blend(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_selected_normal_sum(HLSLEmitterContext *ctx, int instruction);
+/* Copies the retained TEMP weight as a destination operand on success.
+ * Failure leaves weight unchanged. No instructions are moved or certified. */
+bool hlsl_product_order_normal_weight(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *weight);
 
 #endif

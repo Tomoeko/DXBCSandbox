@@ -996,7 +996,6 @@ bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int inde
         end->operand_count || end->precise_mask || end->saturate ||
         end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index + 1] ||
         code[0].operands[0].destination_mask != 112 ||
-        !is_mask_non_contiguous(code[-1].operands[0].destination_mask) ||
         code[0].operands[0].register_index == code[-1].operands[0].register_index ||
         !buffer_scalar(ctx, &code[-1].operands[2])) {
         return false;
@@ -1011,14 +1010,21 @@ bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int inde
         !values(ctx, index, 1, color)) {
         return false;
     }
+    unsigned color_mask = 0;
+    int previous = -1;
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
-        if (color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component != lane ||
+        if (color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component <= previous ||
             color[lane].variable < 0 || ctx->ssa.ssa_var_defs[color[lane].variable] < 0 ||
             ctx->ssa.ssa_var_defs[color[lane].variable] >= index - 2) {
             return false;
         }
+        previous = color[lane].component;
+        color_mask |= 16u << (unsigned)color[lane].component;
     }
-    return true;
+    return is_mask_non_contiguous(code[-1].operands[0].destination_mask)
+               ? color_mask == 112
+               : code[-1].operands[0].destination_mask == 112 &&
+                     is_mask_non_contiguous((int)color_mask);
 }
 
 static bool merged_unit_scalar(HLSLEmitterContext *ctx, int index, const HLSLScalarValue *value) {
@@ -1155,7 +1161,8 @@ bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int index
         !shape(ctx, index + 1, USIL_OP_MUL, 3, 3, -1) ||
         !shape(ctx, index + 2, USIL_OP_MAX, 3, 3, -1) ||
         !shape(ctx, index + 3, USIL_OP_MAD, 4, 3, -1) ||
-        !shape(ctx, index + 4, USIL_OP_MAD, 4, 3, -1)) {
+        (!shape(ctx, index + 4, USIL_OP_MAD, 4, 3, -1) &&
+            !shape(ctx, index + 4, USIL_OP_MUL, 3, 3, -1))) {
         return false;
     }
     const int block = ctx->cfg.instruction_block[index];
@@ -1193,8 +1200,7 @@ bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int index
         !values(ctx, index + 3, 1, input) || !equal(scaled, input, 3) ||
         !values(ctx, index + 3, 2, factor) || !values(ctx, index + 3, 3, input) ||
         !equal(base, input, 3) || !destinations(ctx, index + 3, first_blend) ||
-        !values(ctx, index + 4, 1, input) || !equal(other, input, 3) ||
-        !values(ctx, index + 4, 3, input) || !equal(first_blend, input, 3)) {
+        !values(ctx, index + 4, 1, input) || !equal(other, input, 3)) {
         return false;
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
@@ -1206,7 +1212,31 @@ bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int index
             return false;
         }
     }
-    return true;
+    if (code[4].opcode == USIL_OP_MAD) {
+        return values(ctx, index + 4, 3, input) && equal(first_blend, input, 3);
+    }
+    const DXBCOperand *other_scale = code[4].operands + 2;
+    if (code[4].operands[0].destination_mask != 112 || !other_scale->imm_values[0] ||
+        other_scale->imm_values[0] >= UINT32_C(0x3f800000) ||
+        !vector_literal_bits(other_scale, 112, other_scale->imm_values[0]) ||
+        !destinations(ctx, index + 4, other)) {
+        return false;
+    }
+    const int remaining = ctx->program->instruction_count - index - 1;
+    const int last = index + (remaining < 16 ? remaining : 16);
+    for (int later = index + 5; later <= last; ++later) {
+        if (ctx->cfg.instruction_block[later] != block) {
+            return false;
+        }
+        HLSLScalarValue weight[PRODUCT_COMPONENTS];
+        if (shape(ctx, later, USIL_OP_MAD, 4, 3, -1) && values(ctx, later, 1, weight) &&
+            hlsl_scalar_equal(weight, weight + 1) && hlsl_scalar_equal(weight, weight + 2) &&
+            values(ctx, later, 2, input) && equal(other, input, 3) &&
+            values(ctx, later, 3, input) && equal(first_blend, input, 3)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool same_buffer_vector(HLSLEmitterContext *ctx,
@@ -1258,6 +1288,37 @@ static bool same_buffer_vector(HLSLEmitterContext *ctx,
     return true;
 }
 
+static bool buffer_blend_join(
+    HLSLEmitterContext *ctx, int index, const HLSLScalarValue first_blend[PRODUCT_COMPONENTS]) {
+    if (!shape(ctx, index, USIL_OP_MAD, 4, 3, 3) || !shape(ctx, index + 1, USIL_OP_MAD, 4, 3, -1) ||
+        !shape(ctx, index + 2, USIL_OP_ADD, 3, 3, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    const USILInstruction *code = ctx->program->instructions + index;
+    if (block < 0 || ctx->cfg.instruction_block[index + 1] != block ||
+        ctx->cfg.instruction_block[index + 2] != block ||
+        !same_buffer_vector(ctx,
+            code[0].operands + 3,
+            code[0].operands[0].destination_mask,
+            code[1].operands + 3,
+            code[1].operands[0].destination_mask)) {
+        return false;
+    }
+    HLSLScalarValue difference[PRODUCT_COMPONENTS];
+    HLSLScalarValue weight[PRODUCT_COMPONENTS];
+    HLSLScalarValue blended[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue other[PRODUCT_COMPONENTS];
+    return destinations(ctx, index, difference) && values(ctx, index + 1, 2, input) &&
+           equal(difference, input, 3) && values(ctx, index + 1, 1, weight) &&
+           hlsl_scalar_equal(weight, weight + 1) && hlsl_scalar_equal(weight, weight + 2) &&
+           destinations(ctx, index + 1, blended) && values(ctx, index + 2, 1, input) &&
+           values(ctx, index + 2, 2, other) &&
+           ((equal(input, first_blend, 3) && equal(other, blended, 3)) ||
+               (equal(other, first_blend, 3) && equal(input, blended, 3)));
+}
+
 bool hlsl_product_order_reverses_buffer_blend_product(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || index < 0 ||
         index > ctx->program->instruction_count - 6) {
@@ -1277,11 +1338,7 @@ bool hlsl_product_order_reverses_buffer_blend_product(HLSLEmitterContext *ctx, i
         if (ctx->cfg.instruction_block[later] != block) {
             return false;
         }
-        if (!shape(ctx, later, USIL_OP_MAD, 4, 3, 3) ||
-            !shape(ctx, later + 1, USIL_OP_MAD, 4, 3, -1) ||
-            !shape(ctx, later + 2, USIL_OP_ADD, 3, 3, -1) ||
-            ctx->cfg.instruction_block[later + 1] != block ||
-            ctx->cfg.instruction_block[later + 2] != block || !values(ctx, later, 1, input) ||
+        if (!buffer_blend_join(ctx, later, first_blend) || !values(ctx, later, 1, input) ||
             !equal(product, input, 3)) {
             continue;
         }
@@ -1289,31 +1346,14 @@ bool hlsl_product_order_reverses_buffer_blend_product(HLSLEmitterContext *ctx, i
         const DXBCOperand *literal = code[0].operands + 2;
         if (literal->type != OPERAND_TYPE_IMMEDIATE32 ||
             (literal->imm_value_count != 1 && literal->imm_value_count != 4) ||
-            literal->imm_value_count != literal->immediate_word_count ||
-            !same_buffer_vector(ctx,
-                code[0].operands + 3,
-                code[0].operands[0].destination_mask,
-                code[1].operands + 3,
-                code[1].operands[0].destination_mask)) {
+            literal->imm_value_count != literal->immediate_word_count) {
             continue;
         }
         bool intact = true;
         for (int word = 0; word < literal->imm_value_count; ++word) {
             intact &= literal->imm_values[word] == literal->immediate_words[word];
         }
-        HLSLScalarValue difference[PRODUCT_COMPONENTS];
-        HLSLScalarValue weight[PRODUCT_COMPONENTS];
-        HLSLScalarValue blended[PRODUCT_COMPONENTS];
-        HLSLScalarValue other[PRODUCT_COMPONENTS];
-        if (!intact || !destinations(ctx, later, difference) || !values(ctx, later + 1, 2, input) ||
-            !equal(difference, input, 3) || !values(ctx, later + 1, 1, weight) ||
-            !hlsl_scalar_equal(weight, weight + 1) || !hlsl_scalar_equal(weight, weight + 2) ||
-            !destinations(ctx, later + 1, blended) || !values(ctx, later + 2, 1, input) ||
-            !values(ctx, later + 2, 2, other)) {
-            continue;
-        }
-        if ((equal(input, first_blend, 3) && equal(other, blended, 3)) ||
-            (equal(other, first_blend, 3) && equal(input, blended, 3))) {
+        if (intact) {
             return true;
         }
     }
@@ -1636,11 +1676,12 @@ bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int index) {
         HLSLScalarValue product[PRODUCT_COMPONENTS];
         HLSLScalarValue input[PRODUCT_COMPONENTS];
         HLSLScalarValue added[PRODUCT_COMPONENTS];
-        if (!shape(ctx, later, USIL_OP_MAD, 4, 3, -1) ||
+        const bool buffer_blend = buffer_blend_join(ctx, later, first_blend);
+        if ((!buffer_blend && !shape(ctx, later, USIL_OP_MAD, 4, 3, -1)) ||
             !hlsl_cfg_dominates(
                 &ctx->cfg, ctx->cfg.instruction_block[index], ctx->cfg.instruction_block[later]) ||
             !values(ctx, later, 1, input) || !equal(scaled, input, 3) ||
-            !values(ctx, later, 2, input) || !values(ctx, later, 3, added)) {
+            !values(ctx, later, 2, input) || (!buffer_blend && !values(ctx, later, 3, added))) {
             continue;
         }
         bool known = true;
@@ -1650,6 +1691,9 @@ bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int index) {
         }
         if (!known) {
             continue;
+        }
+        if (buffer_blend) {
+            return true;
         }
         if (equal(first_blend, added, 3)) {
             return true;
@@ -1664,4 +1708,114 @@ bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int index) {
         }
     }
     return false;
+}
+
+static bool normalization_uses(
+    HLSLEmitterContext *ctx, int dot, const HLSLScalarValue vector[PRODUCT_COMPONENTS]) {
+    if (!squared_vector(ctx, dot, vector) || !shape(ctx, dot + 1, USIL_OP_RSQ, 2, 1, -1) ||
+        !shape(ctx, dot + 2, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[dot];
+    HLSLScalarValue length[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue inverse[PRODUCT_COMPONENTS];
+    HLSLScalarValue left[PRODUCT_COMPONENTS];
+    HLSLScalarValue right[PRODUCT_COMPONENTS];
+    if (block < 0 || ctx->cfg.instruction_block[dot + 1] != block ||
+        ctx->cfg.instruction_block[dot + 2] != block || !destinations(ctx, dot, length) ||
+        !values(ctx, dot + 1, 1, input) || !hlsl_scalar_equal(length, input) ||
+        !destinations(ctx, dot + 1, inverse) || !values(ctx, dot + 2, 1, left) ||
+        !values(ctx, dot + 2, 2, right)) {
+        return false;
+    }
+    const HLSLScalarValue *factor = equal(left, vector, 3)    ? right
+                                    : equal(right, vector, 3) ? left
+                                                              : NULL;
+    return factor && hlsl_scalar_equal(factor, inverse) && hlsl_scalar_equal(factor + 1, inverse) &&
+           hlsl_scalar_equal(factor + 2, inverse);
+}
+
+bool hlsl_product_order_reverses_selected_normal_sum(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 1 ||
+        index > ctx->program->instruction_count - 4 ||
+        !shape(ctx, index - 1, USIL_OP_MOVC, 4, 3, -1) ||
+        !shape(ctx, index, USIL_OP_ADD, 3, 3, -1) ||
+        ctx->cfg.instruction_block[index - 1] != ctx->cfg.instruction_block[index] ||
+        ctx->cfg.instruction_block[index + 1] != ctx->cfg.instruction_block[index]) {
+        return false;
+    }
+    HLSLScalarValue selected[PRODUCT_COMPONENTS];
+    HLSLScalarValue left[PRODUCT_COMPONENTS];
+    HLSLScalarValue right[PRODUCT_COMPONENTS];
+    HLSLScalarValue sum[PRODUCT_COMPONENTS];
+    const USILInstruction *selection = ctx->program->instructions + index - 1;
+    const DXBCOperand *literal = selection->operands + 2;
+    if (selection->operands[0].destination_mask != 224 ||
+        ctx->program->instructions[index].operands[0].destination_mask != 112 ||
+        literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->register_index_dim ||
+        literal->imm_value_count != 4 || literal->immediate_word_count != 4 ||
+        literal->imm_values[0] || !destinations(ctx, index - 1, selected) ||
+        !values(ctx, index, 1, left) || !values(ctx, index, 2, right) ||
+        !equal(selected, right, 3) || !destinations(ctx, index, sum) ||
+        !normalization_uses(ctx, index + 1, sum)) {
+        return false;
+    }
+    for (int word = 0; word < 4; ++word) {
+        if (literal->imm_values[word] != literal->immediate_words[word] ||
+            usil_operand_source_component(literal, word) != word) {
+            return false;
+        }
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (left[lane].operand.type != OPERAND_TYPE_TEMP ||
+            left[lane].component != (lane + 1) % 3 || left[lane].variable < 0 ||
+            ctx->ssa.ssa_var_defs[left[lane].variable] < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hlsl_product_order_normal_weight(HLSLEmitterContext *ctx, int index, DXBCOperand *weight) {
+    if (!weight || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
+        index > ctx->program->instruction_count - 5 ||
+        !shape(ctx, index - 1, USIL_OP_SAMPLE, 4, 1, -1) ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, index + 1, USIL_OP_MAD, 4, 3, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int offset = -1; offset < 5; ++offset) {
+        if (block < 0 || ctx->cfg.instruction_block[index + offset] != block) {
+            return false;
+        }
+    }
+    HLSLScalarValue sample[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue other[PRODUCT_COMPONENTS];
+    HLSLScalarValue vector[PRODUCT_COMPONENTS];
+    HLSLScalarValue sum[PRODUCT_COMPONENTS];
+    HLSLScalarValue scalar[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index - 1, sample) || !values(ctx, index, 1, input) ||
+        !values(ctx, index, 2, other) ||
+        (!hlsl_scalar_equal(sample, input) && !hlsl_scalar_equal(sample, other)) ||
+        !values(ctx, index + 1, 1, vector) || !values(ctx, index + 1, 2, scalar) ||
+        !hlsl_scalar_equal(scalar, scalar + 1) || !hlsl_scalar_equal(scalar, scalar + 2) ||
+        scalar[0].operand.type != OPERAND_TYPE_TEMP || scalar[0].variable < 0 ||
+        ctx->ssa.ssa_var_defs[scalar[0].variable] < 0 || !destinations(ctx, index + 1, sum) ||
+        !normalization_uses(ctx, index + 2, sum)) {
+        return false;
+    }
+    const DXBCOperand *destination = ctx->program->instructions[index + 1].operands;
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (vector[lane].operand.type != OPERAND_TYPE_TEMP || vector[lane].component != lane ||
+            vector[lane].operand.register_index != destination->register_index ||
+            vector[lane].variable < 0 || ctx->ssa.ssa_var_defs[vector[lane].variable] < 0) {
+            return false;
+        }
+    }
+    *weight = scalar[0].operand;
+    weight->destination_mask = 16 << scalar[0].component;
+    return true;
 }

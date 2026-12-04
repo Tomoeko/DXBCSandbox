@@ -261,6 +261,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           break;
         }
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
+        if (hlsl_product_order_reverses_selected_normal_sum(ctx, i)) {
+          swap = true;
+        }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         
