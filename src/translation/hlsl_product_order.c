@@ -518,3 +518,60 @@ bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int index)
            hlsl_scalar_equal(second, square) && destinations(ctx, index - 1, inverse) &&
            values(ctx, index, 1, source) && hlsl_scalar_equal(source, inverse);
 }
+
+bool hlsl_product_order_reverses_paired_response(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 3 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index - 3, USIL_OP_MAD, 4, 1, -1) ||
+        !shape(ctx, index - 2, USIL_OP_MAD, 4, 1, -1) ||
+        !shape(ctx, index - 1, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 1, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index - 3;
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = index - 3; node <= index; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    if (code[0].operands[0].register_index == code[3].operands[0].register_index ||
+        code[2].operands[0].destination_mask != code[3].operands[0].destination_mask) {
+        return false;
+    }
+    HLSLScalarValue weights[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue bases[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue responses[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue curves[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue inputs[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue factors[2][PRODUCT_COMPONENTS];
+    for (int pair = 0; pair < 2; ++pair) {
+        if (!values(ctx, index - 3 + pair, 1, weights[pair]) ||
+            !values(ctx, index - 3 + pair, 2, curves[pair]) ||
+            !values(ctx, index - 3 + pair, 3, bases[pair]) ||
+            !destinations(ctx, index - 3 + pair, responses[pair]) ||
+            !values(ctx, index - 1 + pair, 1, inputs[pair]) ||
+            !values(ctx, index - 1 + pair, 2, factors[pair])) {
+            return false;
+        }
+        const HLSLScalarValue *incoming[] = {
+            weights[pair], curves[pair], bases[pair], factors[pair]};
+        for (unsigned value = 0; value < sizeof(incoming) / sizeof(*incoming); ++value) {
+            const HLSLScalarValue *source = incoming[value];
+            if (source->operand.type != OPERAND_TYPE_TEMP || source->variable < 0 ||
+                ctx->ssa.ssa_var_defs[source->variable] < 0 ||
+                ctx->ssa.ssa_var_defs[source->variable] >= index - 3) {
+                return false;
+            }
+        }
+    }
+    if (curves[0][0].operand.register_index != responses[0][0].operand.register_index ||
+        curves[0][0].component != responses[0][0].component ||
+        bases[1][0].operand.register_index != responses[1][0].operand.register_index ||
+        bases[1][0].component != responses[1][0].component ||
+        code[3].operands[0].destination_mask != (16 << factors[1][0].component)) {
+        return false;
+    }
+    return hlsl_scalar_equal(weights[0], weights[1]) && hlsl_scalar_equal(bases[0], bases[1]) &&
+           hlsl_scalar_equal(factors[0], factors[1]) &&
+           hlsl_scalar_equal(inputs[0], responses[1]) && hlsl_scalar_equal(inputs[1], responses[0]);
+}

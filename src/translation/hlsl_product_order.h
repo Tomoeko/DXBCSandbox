@@ -14,5 +14,8 @@ bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction)
 bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_half_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int instruction);
+/* Paired scalar responses share a weight, base and final factor. The second
+ * product transfers the first response into a different packed register. */
+bool hlsl_product_order_reverses_paired_response(HLSLEmitterContext *ctx, int instruction);
 
 #endif

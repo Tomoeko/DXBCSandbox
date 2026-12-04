@@ -328,12 +328,105 @@ static bool check_curve_clamp(unsigned model) {
     return true;
 }
 
+static bool check_paired_response(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "paired_response", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_reverses_paired_response(ctx, -1) &&
+          !hlsl_product_order_reverses_paired_response(ctx, program->instruction_count));
+    int product = -1;
+    for (int node = 0; node < program->instruction_count; ++node) {
+        if (hlsl_product_order_reverses_paired_response(ctx, node)) {
+            CHECK(product < 0);
+            product = node;
+        }
+    }
+    CHECK(product >= 3);
+    for (int node = product - 3; node <= product; ++node) {
+        USILInstruction *instruction = program->instructions + node;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+        instruction->saturate = false;
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONE;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+        ctx->cfg.instruction_block[node] = block;
+        for (int operand = 1; operand < instruction->operand_count; ++operand) {
+            instruction->operands[operand].has_abs = true;
+            CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+            instruction->operands[operand].has_abs = false;
+        }
+    }
+    int factor_lane = 0;
+    while (!(program->instructions[product].operands[0].destination_mask & (16 << factor_lane))) {
+        CHECK(++factor_lane < 4);
+    }
+    const int factor = hlsl_scalar_variable(ctx, product, 2, factor_lane);
+    CHECK(factor >= 0);
+    const int definition = ctx->ssa.ssa_var_defs[factor];
+    ctx->ssa.ssa_var_defs[factor] = HLSL_DEFINITION_UNKNOWN;
+    CHECK(!hlsl_product_order_reverses_paired_response(ctx, product));
+    ctx->ssa.ssa_var_defs[factor] = definition;
+    CHECK(hlsl_product_order_reverses_paired_response(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+
+    const int changed_nodes[] = {product - 2, product - 2, product};
+    const int changed_operands[] = {1, 3, 2};
+    for (unsigned item = 0; item < sizeof(changed_nodes) / sizeof(*changed_nodes); ++item) {
+        DXBCOperand *source =
+            &program->instructions[changed_nodes[item]].operands[changed_operands[item]];
+        const DXBCOperand saved = *source;
+        *source = program->instructions[product - 3].operands[2];
+        ctx = test_hlsl_analysis_create(program);
+        CHECK(ctx && !hlsl_product_order_reverses_paired_response(ctx, product));
+        test_hlsl_analysis_destroy(ctx);
+        *source = saved;
+    }
+
+    USILInstruction *instruction = program->instructions + product;
+    const DXBCOperand first = instruction->operands[1];
+    instruction->operands[1] = instruction->operands[2];
+    instruction->operands[2] = first;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_reverses_paired_response(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+    instruction->operands[2] = instruction->operands[1];
+    instruction->operands[1] = first;
+
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        StringBuilder repeated;
+        sb_init(&source);
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options) &&
+              hlsl_emit_with_options(program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
                    check_fixture(4, "inplace", true) && check_fixture(5, "inplace", true) &&
                    check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
-                   check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5)
+                   check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5) &&
+                   check_paired_response(4) && check_paired_response(5)
                ? 0
                : 1;
 }
