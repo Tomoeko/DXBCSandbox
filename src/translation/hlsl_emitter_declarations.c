@@ -1638,7 +1638,7 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
     }
     if (layout->omit_declaration) continue;
 
-    if (hlsl_geometry_affine_owns_cbuffer(ctx, reg)) {
+    if (layout->raw_storage && hlsl_geometry_affine_owns_cbuffer(ctx, reg)) {
         if (!hlsl_geometry_affine_cbuffer_declaration(ctx, layout)) {
             fail_cbuffer_location(ctx,
                 HLSL_EMIT_STATUS_UNSUPPORTED,

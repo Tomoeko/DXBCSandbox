@@ -91,13 +91,13 @@ static bool verify_positive(const char *name) {
     }
     CHECK(emitted);
     CHECK(strstr(source.buf, "float3 dxbc_affine_mix("));
+    const bool indexed_projection = !strcmp(name, "stereo") || !strcmp(name, "uniform");
     CHECK(strstr(source.buf,
-        !strcmp(name, "stereo") ? "float4 dxbc_affine_project(float3 p, uint matrix_index)"
-                                : "float4 dxbc_affine_project(float3 p)"));
+        indexed_projection ? "float4 dxbc_affine_project(float3 p, uint matrix_index)"
+                           : "float4 dxbc_affine_project(float3 p)"));
     CHECK(strstr(source.buf,
-        !strcmp(name, "stereo") ? "cb2_affine_matrices[matrix_index][1] * p.y"
-                                : "get_cb2(1) * p.y"));
-    if (!strcmp(name, "stereo")) {
+        indexed_projection ? "cb2_affine_matrices[matrix_index][1] * p.y" : "get_cb2(1) * p.y"));
+    if (indexed_projection) {
         CHECK(strstr(source.buf, "row_major float4x4 cb2_affine_matrices[3] : packoffset(c7)"));
         CHECK(!strstr(source.buf, "get_cb2("));
     }
@@ -384,10 +384,119 @@ static bool verify_stereo_boundaries(void) {
     return true;
 }
 
+static bool verify_named_projection(const char *fixture_name) {
+    Fixture fixture;
+    CHECK(fixture_load(&fixture, fixture_name));
+    SerializedVariable matrix = {.name = "projectionMatrices", .layout = {112, 3, 0, 4, 1, 0}};
+    SerializedConstantBuffer buffer = {
+        .name = "ProjectionInputs", .size = 304, .var_count = 1, .variables = &matrix};
+    SerializedResourceParam binding = {.name = "ProjectionInputs",
+        .bind_type = SERIALIZED_RESOURCE_CONSTANT_BUFFER,
+        .bind_index = 2};
+    SerializedProgramParameters parameters = {
+        .cb_count = 1, .constant_buffers = &buffer, .res_count = 1, .resources = &binding};
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, &parameters, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "float4x4 projectionMatrices[3] : packoffset(c7)"));
+        CHECK(strstr(source.buf, "transpose(projectionMatrices[matrix_index])[1] * p.y"));
+        CHECK(!strstr(source.buf, "get_cb2(") && !strstr(source.buf, "cb2_affine_matrices"));
+        CHECK(quality.classification != HLSL_SOURCE_QUALITY_CLEAN);
+        sb_free(&source);
+        for (unsigned mutation = 0; mutation < 5; ++mutation) {
+            const SerializedVariable original = matrix;
+            const uint32_t original_size = buffer.size;
+            switch (mutation) {
+                case 0:
+                    matrix.layout[1] = 2;
+                    break;
+                case 1:
+                    matrix.layout[0] += 16;
+                    break;
+                case 2:
+                    matrix.layout[3] = 3;
+                    break;
+                case 3:
+                    matrix.layout[2] = 1;
+                    break;
+                case 4:
+                    buffer.size -= 16;
+                    break;
+            }
+            sb_init(&source);
+            sb_append(&source, "preserved output\n");
+            CHECK(!hlsl_emit_with_options(
+                &fixture.program, &source, &parameters, NULL, NULL, &options));
+            CHECK(!strcmp(source.buf, "preserved output\n"));
+            sb_free(&source);
+            matrix = original;
+            buffer.size = original_size;
+        }
+        options.source_quality = NULL;
+    }
+    fixture_dispose(&fixture);
+    return true;
+}
+
+static bool verify_uniform_boundaries(void) {
+    for (unsigned mutation = 0; mutation < 7; ++mutation) {
+        Fixture fixture;
+        CHECK(fixture_load(&fixture, "uniform"));
+        USILInstruction *shift = NULL;
+        for (int index = 0; index < fixture.program.instruction_count; ++index) {
+            if (fixture.program.instructions[index].opcode == USIL_OP_ISHL) {
+                shift = &fixture.program.instructions[index];
+                break;
+            }
+        }
+        CHECK(shift && shift->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER);
+        DXBCOperand *source = &shift->operands[1];
+        switch (mutation) {
+            case 0:
+                source->index_values[1] = 2;
+                source->rel_offset0 = 2;
+                break;
+            case 1:
+                source->register_index = 2;
+                source->index_values[0] = 2;
+                break;
+            case 2:
+                source->has_abs = true;
+                break;
+            case 3:
+                source->has_neg = true;
+                break;
+            case 4:
+                shift->operands[2].imm_values[0] = 1;
+                shift->operands[2].immediate_words[0] = 1;
+                break;
+            case 5:
+                source->min_precision = 1;
+                break;
+            case 6:
+                source->index_has_immediate[1] = false;
+                break;
+        }
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        CHECK(rejected(&fixture.program, &options));
+        options.mode = HLSL_EMIT_MODE_READABLE;
+        CHECK(rejected(&fixture.program, &options));
+        fixture_dispose(&fixture);
+    }
+    return true;
+}
+
 int main(void) {
     return verify_positive("blend") && verify_positive("tagged") && verify_positive("indexed") &&
                    verify_positive("integer") && verify_positive("stereo") &&
+                   verify_positive("uniform") && verify_uniform_boundaries() &&
                    verify_integer_copy_provenance() && verify_stereo_boundaries() &&
+                   verify_named_projection("stereo") && verify_named_projection("uniform") &&
                    verify_negative("stereo_offset_escape") && verify_negative("relative_escape") &&
                    verify_mutations() && verify_negative("interrupted_pair") &&
                    verify_negative("unpaired_tail") && verify_negative("live_escape")

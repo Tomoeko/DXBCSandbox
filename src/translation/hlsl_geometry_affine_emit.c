@@ -64,8 +64,21 @@ static bool append_mix(
 
 bool hlsl_geometry_affine_owns_cbuffer(const HLSLEmitterContext *ctx, int reg) {
     return ctx && ctx->geometry_affine_plan &&
-           ctx->geometry_affine_plan->projection.index_input >= 0 &&
+           ctx->geometry_affine_plan->projection.index.kind != HLSL_AFFINE_INDEX_NONE &&
            ctx->geometry_affine_plan->projection.buffer == (uint32_t)reg;
+}
+
+static bool append_projection_index(HLSLEmitterContext *ctx, StringBuilder *output) {
+    const HLSLAffineIndex *index = &ctx->geometry_affine_plan->projection.index;
+    if (index->kind == HLSL_AFFINE_INDEX_INPUT) {
+        return append_input_to(ctx, index->input_field, 0, &index->component, 1, output);
+    }
+    if (index->kind == HLSL_AFFINE_INDEX_CBUFFER && index->component < 4) {
+        sb_appendf(
+            output, "asuint(get_cb%u(%u).%c)", index->buffer, index->row, "xyzw"[index->component]);
+        return sb_ok(output);
+    }
+    return false;
 }
 
 bool hlsl_geometry_affine_cbuffer_declaration(
@@ -101,6 +114,36 @@ bool hlsl_geometry_affine_cbuffer_declaration(
     return sb_ok(ctx->sb);
 }
 
+static bool append_matrix_row(
+    HLSLEmitterContext *ctx, StringBuilder *output, unsigned row, const char *index_name) {
+    const HLSLAffineProjection *projection = &ctx->geometry_affine_plan->projection;
+    const HLSLCBufferLayout *layout = get_cbuffer_emission_layout(ctx, (int)projection->buffer);
+    const TempVariable *variable = NULL;
+    if (projection->matrix_variable >= 0) {
+        if (!layout || projection->matrix_variable >= layout->variable_count) {
+            return false;
+        }
+        variable = &layout->variables[projection->matrix_variable];
+        if (!variable->row_major) {
+            sb_append(output, "transpose(");
+        }
+        sb_appendf(output, "%s[", variable->name);
+    } else {
+        sb_appendf(output, "cb%u_affine_matrices[", projection->buffer);
+    }
+    if (index_name) {
+        sb_append(output, index_name);
+    } else if (!append_projection_index(ctx, output)) {
+        return false;
+    }
+    sb_append(output, "]");
+    if (variable && !variable->row_major) {
+        sb_append(output, ")");
+    }
+    sb_appendf(output, "[%u]", row);
+    return sb_ok(output);
+}
+
 bool hlsl_geometry_affine_cbuffer_row(
     HLSLEmitterContext *ctx, const DXBCOperand *operand, StringBuilder *output) {
     if (!operand || !output || !hlsl_geometry_affine_owns_cbuffer(ctx, operand->register_index)) {
@@ -112,13 +155,42 @@ bool hlsl_geometry_affine_cbuffer_row(
         operand->index_values[1] - projection->rows[0] >= 4) {
         return false;
     }
-    sb_appendf(output, "cb%d_affine_matrices[", operand->register_index);
-    if (!append_input_to(
-            ctx, projection->index_input, 0, &projection->index_component, 1, output)) {
-        return false;
+    return append_matrix_row(
+        ctx, output, (unsigned)operand->index_values[1] - projection->rows[0], NULL);
+}
+
+static bool append_projection_helper(HLSLEmitterContext *ctx) {
+    const HLSLAffineProjection *projection = &ctx->geometry_affine_plan->projection;
+    StringBuilder rows[4];
+    for (unsigned row = 0; row < 4; ++row) {
+        sb_init(&rows[row]);
     }
-    sb_appendf(output, "][%u]", (uint32_t)operand->index_values[1] - projection->rows[0]);
-    return sb_ok(output);
+    bool success = true;
+    for (unsigned row = 0; row < 4 && success; ++row) {
+        if (projection->index.kind != HLSL_AFFINE_INDEX_NONE) {
+            success = append_matrix_row(ctx, &rows[row], row, "matrix_index");
+        } else {
+            sb_appendf(&rows[row], "get_cb%u(%u)", projection->buffer, projection->rows[row]);
+            success = sb_ok(&rows[row]);
+        }
+    }
+    if (success) {
+        sb_appendf(ctx->sb,
+            "float4 dxbc_affine_project(float3 p%s) {\n"
+            "    float4 clip = %s * p.y;\n"
+            "    clip = %s * p.x + clip;\n"
+            "    clip = %s * p.z + clip;\n"
+            "    return %s + clip;\n}\n\n",
+            projection->index.kind != HLSL_AFFINE_INDEX_NONE ? ", uint matrix_index" : "",
+            rows[1].buf,
+            rows[0].buf,
+            rows[2].buf,
+            rows[3].buf);
+    }
+    for (unsigned row = 0; row < 4; ++row) {
+        sb_free(&rows[row]);
+    }
+    return success && sb_ok(ctx->sb);
 }
 
 bool hlsl_geometry_affine_helpers(
@@ -139,34 +211,9 @@ bool hlsl_geometry_affine_helpers(
             type);
     }
     const HLSLAffineProjection *projection = &plan->projection;
-    char rows[4][64];
-    for (unsigned row = 0; row < 4; ++row) {
-        const int length = projection->index_input >= 0
-                               ? snprintf(rows[row],
-                                     sizeof(rows[row]),
-                                     "cb%u_affine_matrices[matrix_index][%u]",
-                                     projection->buffer,
-                                     projection->rows[row] - projection->rows[0])
-                               : snprintf(rows[row],
-                                     sizeof(rows[row]),
-                                     "get_cb%u(%u)",
-                                     projection->buffer,
-                                     projection->rows[row]);
-        if (length < 0 || (size_t)length >= sizeof(rows[row])) {
-            return false;
-        }
+    if (!append_projection_helper(ctx)) {
+        return false;
     }
-    sb_appendf(sb,
-        "float4 dxbc_affine_project(float3 p%s) {\n"
-        "    float4 clip = %s * p.y;\n"
-        "    clip = %s * p.x + clip;\n"
-        "    clip = %s * p.z + clip;\n"
-        "    return %s + clip;\n}\n\n",
-        projection->index_input >= 0 ? ", uint matrix_index" : "",
-        rows[1],
-        rows[0],
-        rows[2],
-        rows[3]);
     sb_appendf(sb,
         "void dxbc_affine_append_pair(inout TriangleStream<%s> stream, inout %s output,\n"
         "    %s input[3], float3 offsets[3], float3 weights) {\n",
@@ -212,9 +259,9 @@ bool hlsl_geometry_affine_helpers(
             return false;
         }
         sb_append(sb, " = dxbc_affine_project(position");
-        if (projection->index_input >= 0) {
+        if (projection->index.kind != HLSL_AFFINE_INDEX_NONE) {
             sb_append(sb, ", ");
-            if (!append_input(ctx, projection->index_input, 0, &projection->index_component, 1)) {
+            if (!append_projection_index(ctx, sb)) {
                 return false;
             }
         }

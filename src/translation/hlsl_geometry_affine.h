@@ -21,13 +21,25 @@ typedef struct {
     bool vertex_zero;
 } HLSLAffineAttribute;
 
+typedef enum {
+    HLSL_AFFINE_INDEX_NONE = 0,
+    HLSL_AFFINE_INDEX_INPUT,
+    HLSL_AFFINE_INDEX_CBUFFER
+} HLSLAffineIndexKind;
+
+typedef struct {
+    HLSLAffineIndexKind kind;
+    int input_field;
+    uint32_t buffer;
+    uint32_t row;
+    uint8_t component;
+} HLSLAffineIndex;
+
 typedef struct {
     uint32_t buffer;
     uint32_t rows[4];
-    /* -1 selects immediate rows. Otherwise vertex zero's uint input selects
-     * a row-major float4x4 array with the original index << 2 addressing. */
-    int index_input;
-    uint8_t index_component;
+    HLSLAffineIndex index;
+    int matrix_variable; /* -1 selects inferred raw matrix storage. */
 } HLSLAffineProjection;
 
 typedef struct HLSLGeometryAffinePlan {
@@ -56,8 +68,8 @@ bool hlsl_geometry_affine_prepare(HLSLEmitterContext *ctx);
 void hlsl_geometry_affine_dispose(HLSLEmitterContext *ctx);
 bool hlsl_geometry_affine_helpers(
     HLSLEmitterContext *ctx, const char *input_type, const char *output_type);
-/* Available only after prepare has bound every read of this raw cbuffer to
- * the same input-indexed matrix array. The format helper emits a whole row;
+/* Available only after prepare has bound every read of this cbuffer to
+ * the same proven matrix-array selector. The format helper emits a whole row;
  * the caller retains the original component swizzle. */
 bool hlsl_geometry_affine_owns_cbuffer(const HLSLEmitterContext *ctx, int reg);
 bool hlsl_geometry_affine_cbuffer_declaration(

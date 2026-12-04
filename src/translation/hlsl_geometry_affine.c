@@ -49,8 +49,7 @@ typedef struct {
 typedef struct {
     uint32_t buffer;
     uint32_t row;
-    int index_input;
-    uint8_t index_component;
+    HLSLAffineIndex index;
 } AffineProjectionRow;
 
 static int unique_field(const DXBCSignatureElement *fields,
@@ -611,8 +610,7 @@ static bool move_source(
 static bool projection_index(AffineAnalysis *analysis,
     AffineReference reference,
     const DXBCOperand *relative,
-    int *input_field,
-    uint8_t *component) {
+    HLSLAffineIndex *result) {
     const HLSLEmitterContext *ctx = analysis->ctx;
     if (!relative || relative->type != OPERAND_TYPE_TEMP || relative->swizzle_mode != 2 ||
         relative->swizzle[0] > 3 || relative->has_neg || relative->has_abs ||
@@ -650,22 +648,59 @@ static bool projection_index(AffineAnalysis *analysis,
     const DXBCOperand *operand =
         &ctx->program->instructions[origin.instruction].operands[origin.operand];
     const int selected_component = usil_operand_source_component(operand, origin.lane);
-    if (operand->type != OPERAND_TYPE_INPUT || operand->register_index_dim != 2 ||
-        operand->rel_op0 || operand->rel_op1 || operand->rel_op2 ||
-        !operand->index_has_immediate[0] || !operand->index_has_immediate[1] ||
+    if (operand->register_index_dim != 2 || operand->rel_op0 || operand->rel_op1 ||
+        operand->rel_op2 || !operand->index_has_immediate[0] || !operand->index_has_immediate[1] ||
         operand->index_representations[0] != 0 || operand->index_representations[1] != 0 ||
-        operand->index_values[0] != 0 || operand->index_values[1] >= 32 || selected_component < 0 ||
-        selected_component > 3) {
+        selected_component < 0 || selected_component > 3) {
         return false;
     }
-    *input_field = unique_field(ctx->program->inputs,
-        ctx->program->input_count,
-        (int)operand->index_values[1],
-        (uint8_t)(1u << selected_component),
-        true,
-        1);
-    *component = (uint8_t)selected_component;
-    return *input_field >= 0;
+    if (operand->type == OPERAND_TYPE_INPUT && operand->index_values[0] == 0 &&
+        operand->index_values[1] < 32) {
+        const int field = unique_field(ctx->program->inputs,
+            ctx->program->input_count,
+            (int)operand->index_values[1],
+            (uint8_t)(1u << selected_component),
+            true,
+            1);
+        if (field < 0) {
+            return false;
+        }
+        *result = (HLSLAffineIndex){.kind = HLSL_AFFINE_INDEX_INPUT,
+            .input_field = field,
+            .component = (uint8_t)selected_component};
+        return true;
+    }
+    if (operand->type == OPERAND_TYPE_CONSTANT_BUFFER && operand->index_values[0] < 15 &&
+        operand->index_values[1] < 4096) {
+        for (int buffer = 0; buffer < ctx->program->cbuffer_count; ++buffer) {
+            const USILConstantBuffer *declaration = &ctx->program->cbuffers[buffer];
+            if (declaration->reg_idx == (int)operand->index_values[0] && declaration->size > 0 &&
+                operand->index_values[1] < (uint32_t)declaration->size) {
+                *result = (HLSLAffineIndex){.kind = HLSL_AFFINE_INDEX_CBUFFER,
+                    .buffer = (uint32_t)operand->index_values[0],
+                    .row = (uint32_t)operand->index_values[1],
+                    .component = (uint8_t)selected_component};
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool projection_index_equal(const HLSLAffineIndex *a, const HLSLAffineIndex *b) {
+    if (a->kind != b->kind) {
+        return false;
+    }
+    switch (a->kind) {
+        case HLSL_AFFINE_INDEX_NONE:
+            return true;
+        case HLSL_AFFINE_INDEX_INPUT:
+            return a->input_field == b->input_field && a->component == b->component;
+        case HLSL_AFFINE_INDEX_CBUFFER:
+            return a->buffer == b->buffer && a->row == b->row && a->component == b->component;
+        default:
+            return false;
+    }
 }
 
 static bool projection_address(
@@ -682,15 +717,13 @@ static bool projection_address(
         operand->index_values[0] > UINT32_MAX || operand->index_values[1] > UINT32_MAX) {
         return false;
     }
-    *result = (AffineProjectionRow){.buffer = (uint32_t)operand->index_values[0],
-        .row = (uint32_t)operand->index_values[1],
-        .index_input = -1};
+    *result = (AffineProjectionRow){
+        .buffer = (uint32_t)operand->index_values[0], .row = (uint32_t)operand->index_values[1]};
     if (!operand->rel_op1) {
         return operand->index_representations[1] == 0;
     }
     return operand->index_representations[1] == 3 &&
-           projection_index(
-               analysis, origin, operand->rel_op1, &result->index_input, &result->index_component);
+           projection_index(analysis, origin, operand->rel_op1, &result->index);
 }
 
 static bool projection_row(AffineAnalysis *analysis,
@@ -759,8 +792,8 @@ static bool projection_lane(AffineAnalysis *analysis,
             }
             projection->buffer = row.buffer;
             projection->rows[3] = row.row;
-            projection->index_input = row.index_input;
-            projection->index_component = row.index_component;
+            projection->index = row.index;
+            projection->matrix_variable = -1;
             translation = argument;
         }
     }
@@ -785,8 +818,8 @@ static bool projection_lane(AffineAnalysis *analysis,
                     (AffineReference){owner.instruction, argument, owner.lane},
                     (unsigned)lane,
                     &row) &&
-                row.buffer == projection->buffer && row.index_input == projection->index_input &&
-                row.index_component == projection->index_component &&
+                row.buffer == projection->buffer &&
+                projection_index_equal(&row.index, &projection->index) &&
                 source_expression(analysis,
                     (AffineReference){owner.instruction, 3 - argument, owner.lane},
                     &arguments[0]) &&
@@ -836,8 +869,7 @@ static bool validate_projections(AffineAnalysis *analysis, HLSLGeometryAffinePla
                     plan->projection = projection;
                 }
                 if (plan->projection.buffer != projection.buffer ||
-                    plan->projection.index_input != projection.index_input ||
-                    plan->projection.index_component != projection.index_component) {
+                    !projection_index_equal(&plan->projection.index, &projection.index)) {
                     return false;
                 }
                 for (int row = 0; row < 4; ++row) {
@@ -861,22 +893,47 @@ static bool validate_projections(AffineAnalysis *analysis, HLSLGeometryAffinePla
 }
 
 static bool validate_indexed_projection_buffer(
-    AffineAnalysis *analysis, const HLSLGeometryAffinePlan *plan) {
-    const HLSLAffineProjection *projection = &plan->projection;
-    if (projection->index_input < 0) {
+    AffineAnalysis *analysis, HLSLGeometryAffinePlan *plan) {
+    HLSLAffineProjection *projection = &plan->projection;
+    if (projection->index.kind == HLSL_AFFINE_INDEX_NONE) {
         return true;
+    }
+    if (projection->index.kind == HLSL_AFFINE_INDEX_CBUFFER &&
+        projection->index.buffer == projection->buffer) {
+        return false;
     }
     const HLSLEmitterContext *ctx = analysis->ctx;
     const HLSLCBufferLayout *layout = get_cbuffer_emission_layout(ctx, (int)projection->buffer);
     const uint32_t first_row = projection->rows[0];
-    if (!layout || !layout->raw_storage || layout->row_struct_storage || layout->is_globals ||
-        layout->omit_declaration || layout->row_count < 4 ||
-        first_row > (uint32_t)layout->row_count - 4 ||
+    if (!layout || layout->row_struct_storage || layout->is_globals || layout->omit_declaration ||
+        layout->row_count < 4 || first_row > (uint32_t)layout->row_count - 4 ||
         ((uint32_t)layout->row_count - first_row) % 4) {
         return false;
     }
     for (unsigned row = 1; row < 4; ++row) {
         if (projection->rows[row] != first_row + row) {
+            return false;
+        }
+    }
+    if (!layout->raw_storage) {
+        if (!layout->has_serialized_authority) {
+            return false;
+        }
+        const uint32_t elements = ((uint32_t)layout->row_count - first_row) / 4;
+        for (int index = 0; index < layout->variable_count; ++index) {
+            const TempVariable *variable = &layout->variables[index];
+            if (variable->reg_offset != first_row || !variable->is_matrix || variable->type != 0 ||
+                variable->rows != 4 || variable->dim != 4 ||
+                variable->matrix_array_size != elements ||
+                variable->byte_offset != first_row * 16 || variable->byte_size != elements * 64) {
+                continue;
+            }
+            if (projection->matrix_variable >= 0) {
+                return false;
+            }
+            projection->matrix_variable = index;
+        }
+        if (projection->matrix_variable < 0) {
             return false;
         }
     }
@@ -906,8 +963,8 @@ static bool validate_indexed_projection_buffer(
             }
             AffineProjectionRow row;
             if (!projection_address(analysis, (AffineReference){index, operand, 0}, &row) ||
-                row.buffer != projection->buffer || row.index_input != projection->index_input ||
-                row.index_component != projection->index_component || row.row < first_row ||
+                row.buffer != projection->buffer ||
+                !projection_index_equal(&row.index, &projection->index) || row.row < first_row ||
                 row.row - first_row >= 4) {
                 return false;
             }
