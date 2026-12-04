@@ -224,9 +224,52 @@ static bool check_packed_output(unsigned model) {
     return true;
 }
 
+static bool check_external_input(unsigned model) {
+    Fixture fixture;
+    CHECK(load_named_fixture(&fixture, "texture_blend_external", model));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = analyze(program);
+    CHECK(ctx && hlsl_texture_blend_matches(ctx, 8));
+    DXBCOperand *base = &program->instructions[8].operands[1];
+    const DXBCOperand saved = *base;
+    base->has_neg = true;
+    CHECK(!hlsl_texture_blend_matches(ctx, 8));
+    *base = saved;
+    base->min_precision = 1;
+    CHECK(!hlsl_texture_blend_matches(ctx, 8));
+    *base = saved;
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "float3 dxbc_texture_blend_base_0 = float3("));
+        const char *first_sample = strstr(source.buf, ".Sample(");
+        CHECK(first_sample);
+        const char *second_sample = strstr(first_sample + 1, ".Sample(");
+        CHECK(second_sample && !strstr(second_sample + 1, ".Sample("));
+        sb_free(&source);
+    }
+    /* An input defined inside the owned blend is not an external value. */
+    *base = program->instructions[1].operands[0];
+    base->destination_mask = 0;
+    base->swizzle_mode = 1;
+    for (int lane = 0; lane < 4; ++lane) {
+        base->swizzle[lane] = (uint8_t)(lane % 3);
+    }
+    ctx = analyze(program);
+    CHECK(ctx && !hlsl_texture_blend_matches(ctx, 8));
+    dispose_analysis(ctx);
+    *base = saved;
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
-        if (!check_packed_output(model)) {
+        if (!check_packed_output(model) || !check_external_input(model)) {
             return 1;
         }
         Fixture fixture;

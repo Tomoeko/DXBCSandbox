@@ -322,6 +322,11 @@ if(BUILD_TESTING)
     target_sources(test_hlsl_tent_filter_units PRIVATE tests/test_fixture.c)
     target_compile_definitions(test_hlsl_tent_filter_units PRIVATE
         DXBC_TENT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_threshold_derivative_units
+        tests/test_hlsl_threshold_derivative_units.c hlsl_threshold_derivative_units)
+    target_sources(test_hlsl_threshold_derivative_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_hlsl_threshold_derivative_units PRIVATE
+        DXBC_THRESHOLD_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_color_output_units
         tests/test_hlsl_color_output_units.c hlsl_color_output_units)
     target_sources(test_hlsl_color_output_units PRIVATE tests/test_fixture.c)

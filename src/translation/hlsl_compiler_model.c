@@ -4106,16 +4106,18 @@ static bool base_binary_order(const USILInstruction *inst,
 /* A scalar product feeding both coarse derivatives needs the reversed source
  * spelling before FXC assigns the shared product's value identity. Later MAD
  * uses of that product otherwise inherit the opposite serialized order. */
-static bool compiler_derivative_product_reverses_source(const USILProgram *program, int index) {
+static bool compiler_derivative_product_order(
+    const USILProgram *program, int index, int derivative_offset) {
     if (!program || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         program->shader_model_major != 5 || program->shader_model_minor != 0 || index < 0 ||
-        index > program->instruction_count - 4) {
+        derivative_offset < 1 || derivative_offset > 2 ||
+        index > program->instruction_count - derivative_offset - 3) {
         return false;
     }
     const USILInstruction *product = &program->instructions[index];
-    const USILInstruction *dx = product + 1;
-    const USILInstruction *dy = product + 2;
-    const USILInstruction *sum = product + 3;
+    const USILInstruction *dx = product + derivative_offset;
+    const USILInstruction *dy = dx + 1;
+    const USILInstruction *sum = dy + 1;
     if (!compiler_instruction_shape(product, USIL_OP_MUL, 3) ||
         !compiler_instruction_shape(dx, USIL_OP_DERIV_RTX_COARSE, 2) ||
         !compiler_instruction_shape(dy, USIL_OP_DERIV_RTY_COARSE, 2) ||
@@ -4154,22 +4156,36 @@ static bool compiler_derivative_product_reverses_source(const USILProgram *progr
         get_mask_component_count(sum->operands[0].destination_mask) != 1) {
         return false;
     }
-    for (int axis = 0; axis < 2; ++axis) {
-        const DXBCOperand *destination = &(axis ? dx : dy)->operands[0];
-        DXBCOperand source = sum->operands[axis + 1];
-        if (!source.has_abs) {
-            return false;
+    bool sum_matches = false;
+    /* Keep the adjacent-product inverse's established ordering restriction.
+     * The threshold candidate preserves either decoded coarse-gradient sum. */
+    const int sum_orders = derivative_offset == 2 ? 2 : 1;
+    for (int order = 0; order < sum_orders; ++order) {
+        bool matches = true;
+        for (int axis = 0; axis < 2; ++axis) {
+            const DXBCOperand *destination = &((axis ^ order) ? dx : dy)->operands[0];
+            DXBCOperand source = sum->operands[axis + 1];
+            if (!source.has_abs) {
+                matches = false;
+                break;
+            }
+            source.has_abs = false;
+            if (!compiler_plain_operand(&source) || source.type != OPERAND_TYPE_TEMP ||
+                source.register_index != destination->register_index ||
+                !is_replicate_swizzle(&source) ||
+                destination->destination_mask != (16 << source.swizzle[0])) {
+                matches = false;
+                break;
+            }
         }
-        source.has_abs = false;
-        if (!compiler_plain_operand(&source) || source.type != OPERAND_TYPE_TEMP ||
-            source.register_index != destination->register_index ||
-            !is_replicate_swizzle(&source) ||
-            destination->destination_mask != (16 << source.swizzle[0])) {
-            return false;
-        }
+        sum_matches |= matches;
     }
-    return dx->operands[0].register_index != dy->operands[0].register_index ||
-           dx->operands[0].destination_mask != dy->operands[0].destination_mask;
+    return sum_matches && (dx->operands[0].register_index != dy->operands[0].register_index ||
+                              dx->operands[0].destination_mask != dy->operands[0].destination_mask);
+}
+
+static bool compiler_derivative_product_reverses_source(const USILProgram *program, int index) {
+    return compiler_derivative_product_order(program, index, 1);
 }
 
 static int compiler_nearest_temp_write(const USILProgram *program, int before, int reg, int lane) {
@@ -4611,6 +4627,67 @@ static bool compiler_vector_cubic_reverses_source(const USILProgram *program, in
         }
     }
     return true;
+}
+
+/* The shared product can also feed an intervening threshold MAD. Its scalar
+ * result stays live for the derivatives while the MAD overwrites an input.
+ * Preserve this local source spelling without moving or eliminating any op. */
+bool hlsl_compiler_threshold_derivative_product_preserves_source(
+    const USILProgram *program, int index) {
+    if (!program || !program->instructions || !program->has_stage_contract ||
+        !program->has_parsed_signature_authority ||
+        program->instruction_count > program->instruction_alloc ||
+        program->instruction_count < 5 || index < 0 || index > program->instruction_count - 5) {
+        return false;
+    }
+    const USILInstruction *product = &program->instructions[index];
+    const USILInstruction *threshold = product + 1;
+    if (!compiler_instruction_shape(product, USIL_OP_MUL, 3) ||
+        !compiler_instruction_shape(threshold, USIL_OP_MAD, 4) ||
+        product->operands[1].register_index == product->operands[2].register_index ||
+        (threshold->operands[0].destination_mask & ~HLSL_XYZW_MASK) ||
+        get_mask_component_count(threshold->operands[0].destination_mask) != 1) {
+        return false;
+    }
+    for (int item = 0; item < 5; ++item) {
+        if (!usil_instruction_shape_valid(program, product + item)) {
+            return false;
+        }
+    }
+    if (!compiler_derivative_product_order(program, index, 2)) {
+        return false;
+    }
+    const DXBCOperand *destination = &threshold->operands[0];
+    if (destination->register_index == product->operands[0].register_index &&
+        (destination->destination_mask & product->operands[0].destination_mask)) {
+        return false;
+    }
+    bool overwrites_input = false;
+    for (int operand = 0; operand < 3; ++operand) {
+        const DXBCOperand *value = &threshold->operands[operand];
+        if (value->type != OPERAND_TYPE_TEMP || !compiler_static_register_operand(program, value) ||
+            !hlsl_scalar_modifier(value, 0)) {
+            return false;
+        }
+        if (operand) {
+            const DXBCOperand *factor = &product->operands[operand];
+            const int component = usil_operand_source_component(factor, 0);
+            if (!compiler_static_register_operand(program, factor) ||
+                !hlsl_scalar_modifier(factor, 0) ||
+                !compiler_scalar_source(
+                    value, OPERAND_TYPE_TEMP, factor->register_index, component)) {
+                return false;
+            }
+            overwrites_input |= destination->register_index == factor->register_index &&
+                                destination->destination_mask == (16 << component);
+        }
+    }
+    const DXBCOperand *literal = &threshold->operands[3];
+    return overwrites_input && literal->type == OPERAND_TYPE_IMMEDIATE32 &&
+           literal->register_index_dim == 0 && literal->imm_value_count == 1 &&
+           literal->immediate_word_count == 1 && hlsl_scalar_modifier(literal, 0) &&
+           literal->imm_values[0] == literal->immediate_words[0] &&
+           (literal->imm_values[0] & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000);
 }
 
 /* A scalar and its three-channel carrier can share one packed register.
@@ -5273,7 +5350,8 @@ bool analyze_d3dcompiler_model(HLSLEmitterContext *ctx) {
                 inst->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER;
             swap = alpha_order ? !operand1_is_cb : operand1_is_cb;
         }
-        if (hlsl_compiler_shared_cbuffer_product_preserves_source(ctx->program, index)) {
+        if (hlsl_compiler_shared_cbuffer_product_preserves_source(ctx->program, index) ||
+            hlsl_compiler_threshold_derivative_product_preserves_source(ctx->program, index)) {
             swap = false;
         }
         ctx->compiler_model.swap_binary_operands[index] = swap ? 1 : 0;

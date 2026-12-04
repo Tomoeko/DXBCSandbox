@@ -3134,6 +3134,117 @@ static int verify_derivative_product_order(void) {
     return 0;
 }
 
+static void init_threshold_derivative_product(
+    USILProgram *program, USILInstruction instructions[5]) {
+    USILInstruction adjacent[4];
+    init_derivative_product_program(program, adjacent);
+    instructions[0] = adjacent[0];
+    for (int item = 1; item < 4; ++item) {
+        instructions[item + 1] = adjacent[item];
+    }
+    program->instructions = instructions;
+    program->instruction_count = 5;
+    program->instruction_alloc = 5;
+    program->has_stage_contract = true;
+    program->has_parsed_signature_authority = true;
+    init_instruction(&instructions[1], USIL_OP_MAD, 4);
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 0);
+    instructions[1].operands[0].destination_mask = MASK_X;
+    instructions[1].operands[1] = instructions[0].operands[1];
+    instructions[1].operands[2] = instructions[0].operands[2];
+    init_half_scalar(&instructions[1].operands[3]);
+}
+
+static int verify_threshold_derivative_product_order(void) {
+    for (int mutation = 0; mutation < 24; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[5];
+        init_threshold_derivative_product(&program, instructions);
+        switch (mutation) {
+            case 1:
+                program.has_parsed_signature_authority = false;
+                break;
+            case 2:
+                program.has_stage_contract = false;
+                break;
+            case 3:
+                program.instruction_alloc = 4;
+                break;
+            case 4:
+                instructions[1].saturate = true;
+                break;
+            case 5:
+                instructions[1].precise_mask = MASK_X;
+                break;
+            case 6:
+                instructions[1].opcode = USIL_OP_ADD;
+                break;
+            case 7:
+                instructions[1].operands[0].destination_mask = MASK_Y;
+                break;
+            case 8:
+                instructions[1].operands[0].destination_mask = MASK_W;
+                break;
+            case 9:
+                set_replicate(&instructions[1].operands[1], 2);
+                break;
+            case 10:
+                instructions[1].operands[2].has_abs = true;
+                break;
+            case 11:
+                instructions[1].operands[3].imm_values[0] = UINT32_C(0x7fc00001);
+                instructions[1].operands[3].immediate_words[0] = UINT32_C(0x7fc00001);
+                break;
+            case 12:
+                instructions[1].operands[3].immediate_words[0] ^= 1u;
+                break;
+            case 13:
+                instructions[1].operands[3].imm_value_count = 4;
+                break;
+            case 14:
+                instructions[1].operands[3].min_precision = 1;
+                break;
+            case 15:
+                instructions[1].operands[3].rel_op0 = &instructions[1].operands[0];
+                break;
+            case 16:
+                instructions[1].operands[0].rel_op0 = &instructions[1].operands[0];
+                break;
+            case 17:
+                instructions[0].operands[1].min_precision = 1;
+                break;
+            case 18:
+                set_replicate(&instructions[2].operands[1], 3);
+                break;
+            case 19:
+                instructions[4].operands[1].has_abs = false;
+                break;
+            case 20:
+                instructions[1].operands[0].destination_mask = MASK_XYZW;
+                break;
+            case 21:
+                program.shader_model_major = 4;
+                break;
+            case 22:
+                instructions[1].operands[1] = instructions[1].operands[2];
+                break;
+            case 23:
+                program.instruction_count = 4;
+                break;
+        }
+        CHECK(hlsl_compiler_threshold_derivative_product_preserves_source(&program, 0) ==
+              (mutation == 0));
+        if (mutation == 0) {
+            CHECK(model_swaps_binary(&program, 0, false) == 0);
+            const DXBCOperand saved = instructions[4].operands[1];
+            instructions[4].operands[1] = instructions[4].operands[2];
+            instructions[4].operands[2] = saved;
+            CHECK(hlsl_compiler_threshold_derivative_product_preserves_source(&program, 0));
+        }
+    }
+    return 0;
+}
+
 static void init_packed_blend_product(
     USILProgram *program, USILInstruction instructions[4], int scalar) {
     static uint32_t negate = 0x41u;
@@ -5845,6 +5956,7 @@ int main(void) {
     CHECK(verify_dot_sum_triplet_inverse(true, false) == 0);
     CHECK(verify_dot_sum_triplet_inverse(true, true) == 0);
     CHECK(verify_derivative_product_order() == 0);
+    CHECK(verify_threshold_derivative_product_order() == 0);
     CHECK(verify_packed_blend_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);

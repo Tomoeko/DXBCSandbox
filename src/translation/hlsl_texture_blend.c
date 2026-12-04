@@ -32,6 +32,8 @@ typedef struct {
     int nodes[BLEND_NODE_COUNT];
     HLSLScalarValue uv[2];
     HLSLScalarValue base_uv[2];
+    HLSLScalarValue base_value[3];
+    bool owns_base_sample;
     DXBCOperand transforms[2];
     DXBCOperand resources[3];
     DXBCOperand samplers[3];
@@ -366,11 +368,15 @@ static bool additive_graph(
 
 static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
     unsigned found = 0;
+    const int count = BLEND_NODE_COUNT - (entry->owns_base_sample ? 0 : 1);
     entry->first = entry->last;
     for (int node = 0; node < BLEND_NODE_COUNT; ++node) {
+        if (node == BLEND_BASE_SAMPLE && !entry->owns_base_sample) {
+            continue;
+        }
         const int index = entry->nodes[node];
         const int offset = entry->last - index;
-        if (offset < 0 || offset >= BLEND_NODE_COUNT) {
+        if (offset < 0 || offset >= count) {
             return false;
         }
         const int mask = ctx->program->instructions[index].operands[0].destination_mask;
@@ -385,7 +391,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
                 get_mask_component_count(mask) != 3)) {
             return false;
         }
-        if (offset < 0 || offset >= BLEND_NODE_COUNT || (found & (1u << offset))) {
+        if (found & (1u << offset)) {
             return false;
         }
         found |= 1u << offset;
@@ -393,7 +399,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
             entry->first = index;
         }
     }
-    if (found != (1u << BLEND_NODE_COUNT) - 1u) {
+    if (found != (1u << count) - 1u) {
         return false;
     }
     for (int index = entry->first; index <= entry->last; ++index) {
@@ -425,7 +431,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
                 mask &= ~(unsigned)usil_operand_destination_lane_mask(next);
             }
         }
-        for (int output = 0; output < 2; ++output) {
+        for (int output = entry->owns_base_sample ? 0 : 1; output < 2; ++output) {
             if (entry->outputs[output].register_index == write->register_index) {
                 mask &= ~(unsigned)usil_operand_destination_lane_mask(&entry->outputs[output]);
             }
@@ -437,8 +443,17 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
     }
     for (int input = 0; input < 2; ++input) {
         const HLSLScalarValue *values[2] = {&entry->uv[input], &entry->base_uv[input]};
-        for (int family = 0; family < 2; ++family) {
+        for (int family = 0; family < (entry->owns_base_sample ? 2 : 1); ++family) {
             const HLSLScalarValue *value = values[family];
+            if (value->operand.type == OPERAND_TYPE_TEMP &&
+                ctx->ssa.ssa_var_defs[value->variable] >= entry->first) {
+                return false;
+            }
+        }
+    }
+    if (!entry->owns_base_sample) {
+        for (int lane = 0; lane < 3; ++lane) {
+            const HLSLScalarValue *value = &entry->base_value[lane];
             if (value->operand.type == OPERAND_TYPE_TEMP &&
                 ctx->ssa.ssa_var_defs[value->variable] >= entry->first) {
                 return false;
@@ -449,7 +464,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
 }
 
 static bool matches(HLSLEmitterContext *ctx, int last, TextureBlendEntry *result) {
-    if (last < BLEND_NODE_COUNT - 1 || last >= ctx->program->instruction_count) {
+    if (last < BLEND_NODE_COUNT - 2 || last >= ctx->program->instruction_count) {
         return false;
     }
     const USILInstruction *final = &ctx->program->instructions[last];
@@ -467,11 +482,16 @@ static bool matches(HLSLEmitterContext *ctx, int last, TextureBlendEntry *result
         HLSLScalarValue filter[4];
         HLSLScalarValue additive[4];
         if (!values(ctx, last, base_operand, 3, base) || !identity(base, 3) ||
-            !definition(ctx, base, 3, last, &entry.nodes[BLEND_BASE_SAMPLE]) ||
-            !sample(ctx, entry.nodes[BLEND_BASE_SAMPLE], false) ||
             !values(ctx, last, 3 - base_operand, 3, filter) || !values(ctx, last, 3, 3, additive) ||
             !filter_graph(ctx, filter, &entry) || !additive_graph(ctx, additive, &entry)) {
             continue;
+        }
+        entry.owns_base_sample = definition(ctx, base, 3, last, &entry.nodes[BLEND_BASE_SAMPLE]);
+        if (entry.owns_base_sample && !sample(ctx, entry.nodes[BLEND_BASE_SAMPLE], false)) {
+            continue;
+        }
+        for (int lane = 0; lane < 3; ++lane) {
+            entry.base_value[lane] = base[lane];
         }
         HLSLScalarValue uv[2];
         if (!uv_transform(ctx,
@@ -489,22 +509,26 @@ static bool matches(HLSLEmitterContext *ctx, int last, TextureBlendEntry *result
             !hlsl_scalar_equal(&entry.uv[0], &uv[0]) || !hlsl_scalar_equal(&entry.uv[1], &uv[1])) {
             continue;
         }
-        HLSLScalarValue base_uv[4];
-        if (!values(ctx, entry.nodes[BLEND_BASE_SAMPLE], 1, 2, base_uv)) {
-            continue;
+        if (entry.owns_base_sample) {
+            HLSLScalarValue base_uv[4];
+            if (!values(ctx, entry.nodes[BLEND_BASE_SAMPLE], 1, 2, base_uv)) {
+                continue;
+            }
+            entry.base_uv[0] = base_uv[0];
+            entry.base_uv[1] = base_uv[1];
+            entry.outputs[0] =
+                ctx->program->instructions[entry.nodes[BLEND_BASE_SAMPLE]].operands[0];
+            entry.outputs[0].destination_mask = 112;
         }
-        entry.base_uv[0] = base_uv[0];
-        entry.base_uv[1] = base_uv[1];
         const int roles[3] = {BLEND_BASE_SAMPLE, BLEND_FILTER_SAMPLE, BLEND_ADDITIVE_SAMPLE};
-        for (int item = 0; item < 3; ++item) {
+        for (int item = entry.owns_base_sample ? 0 : 1; item < 3; ++item) {
             const USILInstruction *read = &ctx->program->instructions[entry.nodes[roles[item]]];
             entry.resources[item] = read->operands[2];
             entry.samplers[item] = read->operands[3];
         }
-        entry.outputs[0] = ctx->program->instructions[entry.nodes[BLEND_BASE_SAMPLE]].operands[0];
-        entry.outputs[0].destination_mask = 112;
         entry.outputs[1] = final->operands[0];
-        if (entry.outputs[0].register_index == entry.outputs[1].register_index ||
+        if ((entry.owns_base_sample &&
+                entry.outputs[0].register_index == entry.outputs[1].register_index) ||
             !closed_region(ctx, &entry)) {
             continue;
         }
@@ -527,7 +551,7 @@ bool hlsl_texture_blend_prepare(HLSLEmitterContext *ctx) {
         return true;
     }
     struct HLSLTextureBlendPlan *plan = NULL;
-    for (int last = BLEND_NODE_COUNT - 1; last < ctx->program->instruction_count; ++last) {
+    for (int last = BLEND_NODE_COUNT - 2; last < ctx->program->instruction_count; ++last) {
         if (plan && plan->count == BLEND_PLAN_LIMIT) {
             break;
         }
@@ -625,10 +649,12 @@ static bool emit_entry(HLSLEmitterContext *ctx, const TextureBlendEntry *entry) 
     char color_scale[4][96];
     for (int axis = 0; axis < 2; ++axis) {
         format_scalar(ctx, &entry->uv[axis], uv[axis]);
-        format_scalar(ctx, &entry->base_uv[axis], base_uv[axis]);
+        if (entry->owns_base_sample) {
+            format_scalar(ctx, &entry->base_uv[axis], base_uv[axis]);
+        }
         format_transform(ctx, &entry->transforms[axis], scale[axis], bias[axis]);
     }
-    for (int sample_index = 0; sample_index < 3; ++sample_index) {
+    for (int sample_index = entry->owns_base_sample ? 0 : 1; sample_index < 3; ++sample_index) {
         format_operand_hlsl(ctx,
             &entry->resources[sample_index],
             false,
@@ -659,13 +685,22 @@ static bool emit_entry(HLSLEmitterContext *ctx, const TextureBlendEntry *entry) 
     sb_append_spaces(ctx->sb, ctx->indent);
     sb_appendf(ctx->sb, "float2 %s = float2(%s, %s);\n", coordinates, uv[0], uv[1]);
     sb_append_spaces(ctx->sb, ctx->indent);
-    sb_appendf(ctx->sb,
-        "float3 %s = %s.Sample(%s, float2(%s, %s)).rgb;\n",
-        base,
-        resources[0],
-        samplers[0],
-        base_uv[0],
-        base_uv[1]);
+    if (entry->owns_base_sample) {
+        sb_appendf(ctx->sb,
+            "float3 %s = %s.Sample(%s, float2(%s, %s)).rgb;\n",
+            base,
+            resources[0],
+            samplers[0],
+            base_uv[0],
+            base_uv[1]);
+    } else {
+        char value[3][256];
+        for (int lane = 0; lane < 3; ++lane) {
+            format_scalar(ctx, &entry->base_value[lane], value[lane]);
+        }
+        sb_appendf(
+            ctx->sb, "float3 %s = float3(%s, %s, %s);\n", base, value[0], value[1], value[2]);
+    }
     sb_append_spaces(ctx->sb, ctx->indent);
     sb_appendf(ctx->sb, "float3 %s = %s;\n", color, base);
     sb_append_spaces(ctx->sb, ctx->indent);
@@ -694,7 +729,7 @@ static bool emit_entry(HLSLEmitterContext *ctx, const TextureBlendEntry *entry) 
         color_scale[3]);
     sb_append_spaces(ctx->sb, ctx->indent);
     sb_appendf(ctx->sb, "%s += %s.rgb * %s.a;\n", color, sampled, sampled);
-    return emit_output(ctx, &entry->outputs[0], base) &&
+    return (!entry->owns_base_sample || emit_output(ctx, &entry->outputs[0], base)) &&
            emit_output(ctx, &entry->outputs[1], color);
 }
 
