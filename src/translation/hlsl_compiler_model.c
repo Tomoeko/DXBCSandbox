@@ -2812,6 +2812,24 @@ static bool claim_replacement(HLSLEmitterContext *ctx, int trigger,
     return true;
 }
 
+bool hlsl_compiler_claim_region(HLSLEmitterContext *ctx, int first, int last) {
+    enum { REGION_LIMIT = 64 };
+    if (!ctx || !ctx->program || !ctx->skip_instruction || !ctx->compiler_model.claim_owner ||
+        first < 0 || last < first || last >= ctx->program->instruction_count ||
+        last - first >= REGION_LIMIT) {
+        return false;
+    }
+    int instructions[REGION_LIMIT];
+    const int count = last - first + 1;
+    for (int item = 0; item < count; ++item) {
+        instructions[item] = first + item;
+    }
+    if (!replacement_instructions_available(ctx, instructions, count)) {
+        return false;
+    }
+    return claim_replacement(ctx, first, instructions, count, true);
+}
+
 /* High-level mul(matrix, vector) is an exact inverse only for the ordinary
  * column-major float4x4 declaration that generated this physical row chain.
  * Serialized row-major shells and arrays have different source semantics and

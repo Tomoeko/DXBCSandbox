@@ -6,6 +6,7 @@
 #include "common/sha256.h"
 #include "hlsl_geometry_flow.h"
 #include "hlsl_geometry_affine.h"
+#include "hlsl_threshold_mask.h"
 #include "translation/usil_validation.h"
 #include <limits.h>
 #include <stdbool.h>
@@ -1646,7 +1647,7 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 }
 
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
-  if (ctx->geometry_affine_plan) return false;
+  if (ctx->geometry_affine_plan || ctx->threshold_mask_plan) return false;
   return hlsl_source_quality_body_inventory_supported(ctx) &&
       hlsl_source_quality_cbuffer_inventory_supported(ctx);
 }
@@ -2046,6 +2047,7 @@ void hlsl_source_quality_finish_emission(HLSLEmitterContext *ctx) {
 
 static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_geometry_affine_dispose(ctx);
+  hlsl_threshold_mask_dispose(ctx);
   hlsl_source_quality_finish_emission(ctx);
   if (ctx->straightline_guard) {
     if (sb_ok(ctx->sb) && (!straightline_model_matches(ctx) ||
@@ -2530,6 +2532,14 @@ static bool hlsl_emit_with_options_impl(
     free(ctx_ptr);
     return false;
   }
+  if (!hlsl_threshold_mask_prepare(&ctx)) {
+    hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
+                   HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
+                   HLSL_EMIT_REASON_ALLOCATION_FAILED);
+    free_emitter_context(&ctx);
+    free(ctx_ptr);
+    return false;
+  }
   /* A complete natural-width IF plan supplies the natural struct route.
    * Keep its proof after CFG/SSA analysis and before naming or quality begins;
    * the established direct-return and full-width interfaces retain their path. */
@@ -2691,7 +2701,8 @@ static bool hlsl_emit_with_options_impl(
     goto cleanup;
   }
 
-  if (!hlsl_geometry_affine_helpers(&ctx, input_struct, output_struct)) {
+  if (!hlsl_threshold_mask_helpers(&ctx) ||
+      !hlsl_geometry_affine_helpers(&ctx, input_struct, output_struct)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
                    HLSL_EMIT_PHASE_STRUCTURAL_HELPER_EMISSION,
                    HLSL_EMIT_REASON_LOWERING_FAILED);

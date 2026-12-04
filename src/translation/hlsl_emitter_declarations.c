@@ -5,6 +5,7 @@
 #include "io/parameter_layout.h"
 #include "translation/hlsl_global_declarations.h"
 #include "hlsl_geometry_affine.h"
+#include "hlsl_threshold_mask.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1647,13 +1648,14 @@ static bool emit_cbuffer_padding(
     return sb_ok(ctx->sb);
 }
 
-/* Explicit packoffset changes the selected compiler's scalar IEQ source
- * ordering. Use natural packing only for a prepared affine geometry plan
- * whose named scalar/vector fields have the same physical layout. Gaps and
- * the reflection tail remain explicit fields, never omitted bytes. */
-static bool affine_cbuffer_natural_packing(
+/* Explicit packoffset changes the selected compiler's scalar comparison
+ * ordering. Prepared geometry/threshold plans may use natural packing only
+ * when named scalar/vector fields preserve the complete physical layout.
+ * Gaps and the reflection tail remain fields, never omitted bytes. */
+static bool compiler_cbuffer_natural_packing(
     HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
-    if (!ctx->geometry_affine_plan || !layout->has_serialized_authority ||
+    if ((!ctx->geometry_affine_plan && !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg)) ||
+        !layout->has_serialized_authority ||
         !layout->has_reflection_size_authority || layout->raw_storage ||
         layout->row_struct_storage || layout->compact_global_layout || layout->is_globals ||
         layout->is_unity_builtin || layout->variable_count <= 0 ||
@@ -1675,7 +1677,7 @@ static bool affine_cbuffer_natural_packing(
         }
         end = field->byte_offset + field->byte_size;
     }
-    bool cbuffer_first = false;
+    bool cbuffer_first = hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg);
     for (int index = 0; index < ctx->program->instruction_count; ++index) {
         const USILInstruction *instruction = &ctx->program->instructions[index];
         if (instruction->opcode != USIL_OP_IEQ || instruction->operand_count != 3 ||
@@ -1767,7 +1769,7 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
         continue;
     }
 
-    const bool natural_affine = affine_cbuffer_natural_packing(ctx, layout);
+    const bool natural_affine = compiler_cbuffer_natural_packing(ctx, layout);
     bool use_packoffset = !natural_hull_scalar && !natural_affine && !layout->is_unity_builtin &&
                           layout->variable_count > 0 &&
                           !layout->is_globals;

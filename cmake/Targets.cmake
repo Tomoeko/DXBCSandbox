@@ -96,6 +96,8 @@ set(DXBC_SOURCES
     src/translation/hlsl_expression_lift.c
     src/translation/hlsl_geometry_flow.c
     src/translation/hlsl_affine_expression.c
+    src/translation/hlsl_threshold_mask.c
+    src/translation/hlsl_threshold_mask_emit.c
     src/translation/hlsl_geometry_affine.c
     src/translation/hlsl_geometry_affine_emit.c
     src/translation/hlsl_structured_lift.c
