@@ -177,12 +177,91 @@ static bool retained_sample_product(HLSLEmitterContext *ctx, int index) {
     return false;
 }
 
+static bool complement_blend(HLSLEmitterContext *ctx, int index) {
+    if (index > ctx->program->instruction_count - 2 ||
+        !instruction(ctx, index, USIL_OP_ADD, 3, 1, 1) ||
+        !scalar_literal(ctx->program->instructions[index].operands + 2, UINT32_C(0x3f800000))) {
+        return false;
+    }
+    const USILInstruction *blend = ctx->program->instructions + index + 1;
+    HLSLScalarValue complement;
+    HLSLScalarValue destination;
+    HLSLScalarValue source;
+    if (blend->opcode != USIL_OP_MAD || blend->operand_count != 4 || !blend->saturate ||
+        blend->precise_mask || blend->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index + 1] || ctx->cfg.instruction_block[index] < 0 ||
+        ctx->cfg.instruction_block[index] != ctx->cfg.instruction_block[index + 1] ||
+        !output(ctx, index, &complement) || !output(ctx, index + 1, &destination) ||
+        complement.component != destination.component ||
+        complement.operand.register_index != destination.operand.register_index ||
+        !source_equals(ctx, index + 1, 3, destination.component, &complement) ||
+        !hlsl_scalar_value(ctx, index, 1, complement.component, &source) || source.variable < 0 ||
+        ctx->ssa.ssa_var_defs[source.variable] == HLSL_DEFINITION_UNKNOWN) {
+        return false;
+    }
+    for (int operand = 0; operand < 4; ++operand) {
+        if (!hlsl_scalar_modifier(blend->operands + operand, 0)) {
+            return false;
+        }
+    }
+    const DXBCOperand *factor = blend->operands + 2;
+    return factor->type == OPERAND_TYPE_IMMEDIATE32 && !factor->register_index_dim &&
+           factor->imm_value_count == 1 && factor->immediate_word_count == 1 &&
+           factor->imm_values[0] && factor->imm_values[0] < UINT32_C(0x3f800000) &&
+           factor->imm_values[0] == factor->immediate_words[0];
+}
+
+static bool retained_sample_alpha(HLSLEmitterContext *ctx, int index) {
+    if (index < 1 || index > ctx->program->instruction_count - 7 ||
+        !instruction(ctx, index - 1, USIL_OP_SAMPLE_L, 5, 4, -1) ||
+        !instruction(ctx, index, USIL_OP_MUL, 3, 1, -1) ||
+        !instruction(ctx, index + 1, USIL_OP_SAMPLE, 4, 1, -1) ||
+        !instruction(ctx, index + 2, USIL_OP_MUL, 3, 1, -1) ||
+        !instruction(ctx, index + 3, USIL_OP_ADD, 3, 3, 1) ||
+        !instruction(ctx, index + 4, USIL_OP_MAD, 4, 3, 1) ||
+        !instruction(ctx, index + 5, USIL_OP_MAD, 4, 3, 1) ||
+        !instruction(ctx, index + 6, USIL_OP_MUL, 3, 1, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = index - 1; node <= index + 6; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    const DXBCOperand *factor = ctx->program->instructions[index].operands + 2;
+    if (factor->type != OPERAND_TYPE_IMMEDIATE32 || factor->register_index_dim ||
+        factor->imm_value_count != 1 || factor->immediate_word_count != 1 ||
+        !factor->imm_values[0] || factor->imm_values[0] >= UINT32_C(0x3f800000) ||
+        factor->imm_values[0] != factor->immediate_words[0]) {
+        return false;
+    }
+    HLSLScalarValue value;
+    HLSLScalarValue alpha;
+    HLSLScalarValue sample;
+    HLSLScalarValue mask;
+    HLSLScalarValue combined;
+    if (!output(ctx, index, &value) || !hlsl_scalar_value(ctx, index, 1, value.component, &alpha) ||
+        alpha.component != 3 || alpha.variable < 0 ||
+        ctx->ssa.ssa_var_defs[alpha.variable] != index - 1 || !output(ctx, index + 1, &sample) ||
+        !output(ctx, index + 2, &mask) ||
+        !source_equals(ctx, index + 2, 2, mask.component, &sample) ||
+        !output(ctx, index + 6, &combined)) {
+        return false;
+    }
+    return (source_equals(ctx, index + 6, 1, combined.component, &value) &&
+               source_equals(ctx, index + 6, 2, combined.component, &mask)) ||
+           (source_equals(ctx, index + 6, 2, combined.component, &value) &&
+               source_equals(ctx, index + 6, 1, combined.component, &mask));
+}
+
 bool hlsl_scalar_lifetime_fence(HLSLEmitterContext *ctx, int index, DXBCOperand *preserved) {
     if (!preserved || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
         index >= ctx->program->instruction_count) {
         return false;
     }
-    if (retained_sample_product(ctx, index)) {
+    if (retained_sample_product(ctx, index) || complement_blend(ctx, index) ||
+        retained_sample_alpha(ctx, index)) {
         *preserved = ctx->program->instructions[index].operands[0];
         return true;
     }

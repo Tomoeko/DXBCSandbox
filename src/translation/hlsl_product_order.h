@@ -32,5 +32,7 @@ bool hlsl_product_order_fences_half_blend(HLSLEmitterContext *ctx, int instructi
 bool hlsl_product_order_reverses_packed_blend_product(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_normal_blend(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_light_product(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_fences_difference_blend(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int instruction);
 
 #endif

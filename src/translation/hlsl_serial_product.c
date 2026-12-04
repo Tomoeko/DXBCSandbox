@@ -66,10 +66,16 @@ static bool fifth_power(HLSLEmitterContext *ctx, int start) {
                     root.component == destination_lane)) {
                 return false;
             }
-        } else if (destination->register_index != destination_register ||
-                   lane != destination_lane || !hlsl_scalar_equal(&left, &root) ||
-                   !hlsl_scalar_equal(&right, &previous)) {
-            return false;
+        } else {
+            const bool retained =
+                destination->register_index == destination_register && lane == destination_lane;
+            const bool replaces_root = step == SERIAL_PRODUCT_COUNT - 1 &&
+                                       destination->register_index == root.operand.register_index &&
+                                       lane == root.component;
+            if ((!retained && !replaces_root) || !hlsl_scalar_equal(&left, &root) ||
+                !hlsl_scalar_equal(&right, &previous)) {
+                return false;
+            }
         }
         const int variable = hlsl_scalar_variable(ctx, index, 0, lane);
         if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
