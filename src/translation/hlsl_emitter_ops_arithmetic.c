@@ -309,6 +309,7 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             hlsl_product_order_reverses_packed_blend_product(ctx, i) ||
             hlsl_product_order_reverses_light_product(ctx, i) ||
             hlsl_product_order_reverses_difference_product(ctx, i) ||
+            hlsl_product_order_reverses_light_scale(ctx, i) ||
             hlsl_product_order_reverses_paired_response(ctx, i)) {
           swap = true;
         }

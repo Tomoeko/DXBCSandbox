@@ -1016,7 +1016,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
              hlsl_product_order_fences_half_blend(ctx, i) ||
              hlsl_product_order_fences_normal_blend(ctx, i) ||
              hlsl_product_order_fences_difference_blend(ctx, i) ||
-             hlsl_product_order_fences_blend_scale(ctx, i))) {
+             hlsl_product_order_fences_blend_scale(ctx, i) ||
+             hlsl_product_order_fences_vector_normal(ctx, i))) {
           DXBCOperand component = inst->operands[0];
           component.destination_mask = 16;
           char scalar[128];
@@ -1147,16 +1148,32 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     if ((hlsl_scalar_lifetime_fence(ctx, i, &preserved) ||
          hlsl_product_order_normal_weight(ctx, i, &preserved) ||
          hlsl_product_order_light_intensity(ctx, i, &preserved) ||
-         hlsl_product_order_shadow_value(ctx, i, &preserved)) &&
+         hlsl_product_order_shadow_value(ctx, i, &preserved) ||
+         hlsl_product_order_fog_coordinate(ctx, i, &preserved) ||
+         hlsl_product_order_product_input(ctx, i, &preserved)) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
       char scalar[128];
-      format_native_dest_operand_hlsl(ctx, &preserved, preserved.destination_mask, false,
+      char destination[128];
+      DXBCOperand component = preserved;
+      for (int lane = 0; lane < 4; ++lane) {
+        if (preserved.destination_mask & (16 << lane)) {
+          component.destination_mask = 16 << lane;
+          break;
+        }
+      }
+      format_native_dest_operand_hlsl(ctx, &component, component.destination_mask, false,
                                       scalar, sizeof(scalar));
+      format_native_dest_operand_hlsl(ctx, &preserved, preserved.destination_mask, false,
+                                      destination, sizeof(destination));
       sb_append_spaces(sb, ctx->indent);
-      sb_append(sb, "// Keep the independent scalar out of the preceding packed add in FXC.\n");
+      if (component.destination_mask == preserved.destination_mask) {
+        sb_append(sb, "// Keep the independent scalar out of the preceding packed add in FXC.\n");
+      } else {
+        sb_append(sb, "// Keep the shared vector live before its later product in FXC.\n");
+      }
       sb_append_spaces(sb, ctx->indent);
       sb_appendf(sb, "[branch] if ((%s & ~%s) != 0u) { %s = %s + 1u; }\n",
-                 scalar, scalar, scalar, scalar);
+                 scalar, scalar, destination, destination);
     }
 }
