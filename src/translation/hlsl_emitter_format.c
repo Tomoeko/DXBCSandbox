@@ -1003,10 +1003,11 @@ static bool geometry_input_needs_projection(const USILProgram *program, uint32_t
     return packed || fields > 1;
 }
 
-static bool append_geometry_input_component(const USILProgram *program,
+static bool append_geometry_input_component(HLSLEmitterContext *ctx,
     const DXBCOperand *operand,
     unsigned physical_lane,
     StringBuilder *expression) {
+    const USILProgram *program = ctx->program;
     int match = -1;
     for (int index = 0; index < program->input_count; ++index) {
         const DXBCSignatureElement *field = &program->inputs[index];
@@ -1028,7 +1029,18 @@ static bool append_geometry_input_component(const USILProgram *program,
     if (field->component_type != 3) {
         sb_append(expression, "asfloat(");
     }
-    sb_appendf(expression, "input[%u].", operand->index_values[0]);
+    sb_append(expression, "input[");
+    if (operand->rel_op0) {
+        StringBuilder index;
+        sb_init(&index);
+        const bool success = format_relative_operand_hlsl_sb(ctx, operand->rel_op0, &index);
+        if (success) sb_append(expression, index.buf);
+        sb_free(&index);
+        if (!success) return false;
+    } else {
+        sb_appendf(expression, "%u", operand->index_values[0]);
+    }
+    sb_append(expression, "].");
     if (!hlsl_raw_input_field_name(program, match, expression)) {
         return false;
     }
@@ -1084,7 +1096,7 @@ static bool format_geometry_input_projection(HLSLEmitterContext *ctx,
         const char *component = strchr(components, lanes[lane]);
         if (!component ||
             !append_geometry_input_component(
-                ctx->program, operand, (unsigned)(component - components), &expression)) {
+                ctx, operand, (unsigned)(component - components), &expression)) {
             valid = false;
             break;
         }
@@ -1132,9 +1144,9 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
     op = &local_op;
 
     if (ctx->is_geometry && !ctx->high_level_interface && op->type == OPERAND_TYPE_INPUT &&
-        op->register_index_dim == 2 && op->index_has_immediate[0] &&
-        op->index_has_immediate[1] && !op->rel_op0 && !op->rel_op1 && !op->rel_op2 &&
-        geometry_input_needs_projection(ctx->program, op->index_values[1])) {
+        op->register_index_dim == 2 && (op->index_has_immediate[0] || op->rel_op0) &&
+        op->index_has_immediate[1] && !op->rel_op1 && !op->rel_op2 &&
+        (op->rel_op0 || geometry_input_needs_projection(ctx->program, op->index_values[1]))) {
         return format_geometry_input_projection(ctx, op, isInt, isUint, write_mask,
                                                 preserve_vector, output);
     }

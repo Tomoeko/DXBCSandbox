@@ -309,6 +309,13 @@ if(BUILD_TESTING)
     target_sources(test_hlsl_domain_source_units PRIVATE tests/test_tessellation_fixture.c)
     dxbc_add_core_test(test_hlsl_geometry_flow_units
         tests/test_hlsl_geometry_flow_units.c hlsl_geometry_flow_units)
+    dxbc_add_core_test(test_hlsl_affine_expression_units
+        tests/test_hlsl_affine_expression_units.c hlsl_affine_expression_units)
+    dxbc_add_core_test(test_hlsl_geometry_affine_units
+        tests/test_hlsl_geometry_affine_units.c hlsl_geometry_affine_units)
+    target_sources(test_hlsl_geometry_affine_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_hlsl_geometry_affine_units PRIVATE
+        DXBC_AFFINE_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_geometry_source_units
         tests/test_hlsl_geometry_source_units.c hlsl_geometry_source_units)
     target_sources(test_hlsl_geometry_source_units PRIVATE tests/test_geometry_fixture.c)

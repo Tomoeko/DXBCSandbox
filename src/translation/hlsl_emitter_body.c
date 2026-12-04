@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_emitter_internal.h"
 #include "hlsl_geometry_flow.h"
+#include "hlsl_geometry_affine.h"
 #include <limits.h>
 #include <string.h>
 
@@ -2291,6 +2292,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
   }
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
+    const int affine = hlsl_geometry_affine_instruction(ctx, i);
+    if (affine < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (affine > 0) continue;
     if (!emit_matrix_index_capture(ctx, i)) {
         hlsl_emit_fail_instruction(
             ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);

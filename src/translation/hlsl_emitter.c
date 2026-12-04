@@ -5,6 +5,7 @@
 #include "translation/hlsl_global_declarations.h"
 #include "common/sha256.h"
 #include "hlsl_geometry_flow.h"
+#include "hlsl_geometry_affine.h"
 #include "translation/usil_validation.h"
 #include <limits.h>
 #include <stdbool.h>
@@ -377,19 +378,19 @@ static bool geometry_input_operand_supported(const USILProgram *program,
            operand->rel_offset0 == (int)operand->index_values[1];
   }
 
-  /* Geometry input arrays are the one SM5 input class for which D3DCompiler
-   * routinely emits a relative first dimension (`v[rN.c][register]`).  The
-   * generic operand formatter does not yet expose that array expression, so
-   * admit it only when the complete extrusion inverse consumes the graph. */
+  /* Relative vertex selection is retained by the affine prefix formatter;
+   * the established complete extrusion inverse consumes it directly. */
   const DXBCOperand *relative = operand->rel_op0;
-  return hlsl_extruded_triangle_lift_matches(program) &&
+  return (hlsl_extruded_triangle_lift_matches(program) || hlsl_geometry_affine_candidate(program)) &&
          !operand->index_has_immediate[0] &&
          operand->index_representations[0] == 2 &&
          !operand->index_value_exceeds_int[0] &&
          operand->index_values[0] == 0 && operand->register_index == 0 &&
-         operand->rel_offset0 == 0 &&
+         operand->rel_offset0 == (int)operand->index_values[1] &&
          relative->type == OPERAND_TYPE_TEMP &&
-         relative->swizzle_mode == 2 && relative->swizzle[0] <= 3;
+         relative->swizzle_mode == 2 && relative->swizzle[0] <= 3 &&
+         relative->register_index_dim == 1 && !relative->has_neg && !relative->has_abs &&
+         !relative->rel_op0 && !relative->rel_op1 && !relative->rel_op2;
 }
 
 static bool program_has_binding(const USILProgram *program,
@@ -938,6 +939,7 @@ static bool validate_geometry_program_for_hlsl(const USILProgram *program) {
     return strncmp(program->shader_type_model, "gs", 2) != 0;
   const bool extrusion_lift =
       hlsl_extruded_triangle_lift_matches(program);
+  const bool affine_lift = hlsl_geometry_affine_candidate(program);
   if (!program->has_stage_contract || !program->geometry.valid ||
       strncmp(program->shader_type_model, "gs", 2) != 0 ||
       !program->geometry.output_tuple_state_persists ||
@@ -1003,7 +1005,7 @@ static bool validate_geometry_program_for_hlsl(const USILProgram *program) {
     if (!geometry_input_reads_declared(program, instruction, input_masks)) {
       return false;
     }
-    if (!exact_structural_lift &&
+    if (!exact_structural_lift && !affine_lift &&
         (!geometry_flow_opcode_supported(instruction->opcode) ||
          !geometry_exact_opcode_supported(instruction->opcode))) return false;
     if (instruction->opcode == USIL_OP_GEOMETRY_APPEND ||
@@ -1644,6 +1646,7 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 }
 
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
+  if (ctx->geometry_affine_plan) return false;
   return hlsl_source_quality_body_inventory_supported(ctx) &&
       hlsl_source_quality_cbuffer_inventory_supported(ctx);
 }
@@ -2042,6 +2045,7 @@ void hlsl_source_quality_finish_emission(HLSLEmitterContext *ctx) {
 }
 
 static void free_emitter_context(HLSLEmitterContext *ctx) {
+  hlsl_geometry_affine_dispose(ctx);
   hlsl_source_quality_finish_emission(ctx);
   if (ctx->straightline_guard) {
     if (sb_ok(ctx->sb) && (!straightline_model_matches(ctx) ||
@@ -2518,6 +2522,14 @@ static bool hlsl_emit_with_options_impl(
     free(ctx_ptr);
     return false;
   }
+  if (hlsl_geometry_affine_candidate(program) && !hlsl_geometry_affine_prepare(&ctx)) {
+    hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                   HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
+                   HLSL_EMIT_REASON_ANALYSIS_CONFLICT);
+    free_emitter_context(&ctx);
+    free(ctx_ptr);
+    return false;
+  }
   /* A complete natural-width IF plan supplies the natural struct route.
    * Keep its proof after CFG/SSA analysis and before naming or quality begins;
    * the established direct-return and full-width interfaces retain their path. */
@@ -2676,6 +2688,13 @@ static bool hlsl_emit_with_options_impl(
     hlsl_emit_set_failure(diagnostic, HLSL_EMIT_STATUS_UNSUPPORTED,
                           HLSL_EMIT_PHASE_INTERFACE_EMISSION,
                           HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT);
+    goto cleanup;
+  }
+
+  if (!hlsl_geometry_affine_helpers(&ctx, input_struct, output_struct)) {
+    hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                   HLSL_EMIT_PHASE_STRUCTURAL_HELPER_EMISSION,
+                   HLSL_EMIT_REASON_LOWERING_FAILED);
     goto cleanup;
   }
 

@@ -443,6 +443,7 @@ typedef struct HLSLEmitterContext {
     const char* readable_screen_pos_helper;
     bool source_quality_geometry_flow_required;
     struct HLSLGeometryFlowSourceInventory *geometry_flow_source_inventory;
+    struct HLSLGeometryAffinePlan *geometry_affine_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */
