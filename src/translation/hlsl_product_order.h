@@ -13,5 +13,6 @@ bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction)
  * of blends. Both complete SSA-linked blends must lie within the search bound. */
 bool hlsl_product_order_reverses_clamp(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_half_clamp(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int instruction);
 
 #endif

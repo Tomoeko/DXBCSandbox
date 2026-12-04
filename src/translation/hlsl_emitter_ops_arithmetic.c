@@ -415,7 +415,8 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
       }
       case USIL_OP_MAX: {
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
-        if (hlsl_product_order_reverses_half_clamp(ctx, i)) {
+        if (hlsl_product_order_reverses_half_clamp(ctx, i) ||
+            hlsl_product_order_reverses_curve_clamp(ctx, i)) {
           swap = true;
         }
         const char *final_src0 = swap ? src1 : src0;

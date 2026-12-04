@@ -8,7 +8,7 @@
 
 enum { DOT_PAIR_NODES = 3, DOT_PAIR_LIMIT = 16 };
 
-typedef enum { DOT_PAIR_LENGTH, DOT_PAIR_CLAMP } DotPairKind;
+typedef enum { DOT_PAIR_LENGTH, DOT_PAIR_CLAMP, DOT_PAIR_ZERO_TEST } DotPairKind;
 
 typedef struct {
     int first;
@@ -19,6 +19,111 @@ struct HLSLDotPairPlan {
     DotPairEntry entries[DOT_PAIR_LIMIT];
     unsigned count;
 };
+
+static int node_count(DotPairKind kind) {
+    return kind == DOT_PAIR_ZERO_TEST ? 4 : DOT_PAIR_NODES;
+}
+
+static bool node_supported(HLSLEmitterContext *ctx, int index, int block, int operands, int width) {
+    const USILInstruction *instruction = ctx->program->instructions + index;
+    const DXBCOperand *destination = &instruction->operands[0];
+    return instruction->operand_count == operands && !instruction->saturate &&
+           !instruction->precise_mask &&
+           instruction->condition_test == DXBC_INSTRUCTION_TEST_NONE && block >= 0 &&
+           ctx->cfg.instruction_block[index] == block && !ctx->skip_instruction[index] &&
+           hlsl_scalar_modifier(destination, 0) && destination->type == OPERAND_TYPE_TEMP &&
+           hlsl_scalar_register(ctx, destination) && !(destination->destination_mask & ~240) &&
+           get_mask_component_count(destination->destination_mask) == width;
+}
+
+static bool zero_test_matches(HLSLEmitterContext *ctx, int first) {
+    if (first > ctx->program->instruction_count - 4) {
+        return false;
+    }
+    static const USILOpcode opcodes[4] = {USIL_OP_DP3, USIL_OP_DP3, USIL_OP_EQ, USIL_OP_AND};
+    const USILInstruction *code = ctx->program->instructions + first;
+    const int block = ctx->cfg.instruction_block[first];
+    for (int node = 0; node < 4; ++node) {
+        if (code[node].opcode != opcodes[node] ||
+            !node_supported(ctx, first + node, block, 3, node == 2 ? 2 : 1)) {
+            return false;
+        }
+        for (int operand = 1; operand < 3; ++operand) {
+            if (!hlsl_scalar_modifier(&code[node].operands[operand], 0)) {
+                return false;
+            }
+        }
+    }
+    const DXBCOperand *zero = &code[2].operands[2];
+    if (zero->type != OPERAND_TYPE_IMMEDIATE32 || zero->register_index_dim ||
+        zero->imm_value_count != 4 || zero->immediate_word_count != 4) {
+        return false;
+    }
+    for (unsigned word = 0; word < 4; ++word) {
+        if (zero->imm_values[word] || zero->immediate_words[word]) {
+            return false;
+        }
+    }
+    for (int node = 0; node < 2; ++node) {
+        for (int lane = 0; lane < 3; ++lane) {
+            HLSLScalarValue left;
+            HLSLScalarValue right;
+            if (!hlsl_scalar_value(ctx, first + node, 1, lane, &left) ||
+                !hlsl_scalar_value(ctx, first + node, 2, lane, &right) ||
+                !hlsl_scalar_equal(&left, &right)) {
+                return false;
+            }
+            if (left.variable >= 0) {
+                const int definition = ctx->ssa.ssa_var_defs[left.variable];
+                /* Incoming phi values exist before this region; entry values
+                 * without a definition cannot establish stable inputs. */
+                if (definition >= first ||
+                    (definition < 0 && definition != HLSL_DEFINITION_AMBIGUOUS)) {
+                    return false;
+                }
+            }
+        }
+    }
+    const DXBCOperand *output = &code[3].operands[0];
+    int lane = 0;
+    while (!(output->destination_mask & (16 << lane))) {
+        ++lane;
+    }
+    HLSLScalarValue predicates[2];
+    int definitions[2];
+    for (int operand = 1; operand <= 2; ++operand) {
+        HLSLScalarValue dot;
+        HLSLScalarValue *predicate = predicates + operand - 1;
+        if (!hlsl_scalar_value(ctx, first + 3, operand, lane, predicate) ||
+            predicate->variable < 0 || ctx->ssa.ssa_var_defs[predicate->variable] != first + 2 ||
+            !hlsl_scalar_value(ctx, first + 2, 1, predicate->component, &dot) || dot.variable < 0) {
+            return false;
+        }
+        definitions[operand - 1] = ctx->ssa.ssa_var_defs[dot.variable];
+    }
+    if (hlsl_scalar_equal(predicates, predicates + 1) ||
+        !((definitions[0] == first && definitions[1] == first + 1) ||
+            (definitions[1] == first && definitions[0] == first + 1))) {
+        return false;
+    }
+    const int variable = hlsl_scalar_variable(ctx, first + 3, 0, lane);
+    if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
+        ctx->ssa.ssa_var_defs[variable] != first + 3) {
+        return false;
+    }
+    for (int node = 0; node < 3; ++node) {
+        const DXBCOperand *destination = &code[node].operands[0];
+        unsigned scratch = usil_operand_destination_lane_mask(destination);
+        if (destination->register_index == output->register_index) {
+            scratch &= ~usil_operand_destination_lane_mask(output);
+        }
+        if (scratch && !hlsl_compiler_temp_lanes_dead_in_cfg(
+                           ctx, first + 4, destination->register_index, scratch)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static bool buffer_vector(HLSLEmitterContext *ctx, const DXBCOperand *operand) {
     if (!hlsl_scalar_modifier(operand, 0) || operand->type != OPERAND_TYPE_CONSTANT_BUFFER ||
@@ -101,6 +206,13 @@ static bool matches(HLSLEmitterContext *ctx, int first, DotPairKind *kind) {
         return false;
     }
     const USILInstruction *code = program->instructions + first;
+    if (code[2].opcode == USIL_OP_EQ) {
+        if (!zero_test_matches(ctx, first)) {
+            return false;
+        }
+        *kind = DOT_PAIR_ZERO_TEST;
+        return true;
+    }
     const bool length = code[2].opcode == USIL_OP_SQRT;
     const USILOpcode dot = length ? USIL_OP_DP4 : USIL_OP_DP3;
     if (code[0].opcode != dot || code[1].opcode != dot ||
@@ -109,15 +221,8 @@ static bool matches(HLSLEmitterContext *ctx, int first, DotPairKind *kind) {
     }
     const int block = ctx->cfg.instruction_block[first];
     for (int node = 0; node < DOT_PAIR_NODES; ++node) {
-        const USILInstruction *instruction = code + node;
-        const DXBCOperand *destination = &instruction->operands[0];
-        if (instruction->operand_count != (node == 2 && length ? 2 : 3) || instruction->saturate ||
-            instruction->precise_mask || block < 0 ||
-            ctx->cfg.instruction_block[first + node] != block ||
-            ctx->skip_instruction[first + node] || !hlsl_scalar_modifier(destination, 0) ||
-            destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
-            (destination->destination_mask & ~240) ||
-            get_mask_component_count(destination->destination_mask) != (node == 2 ? 2 : 1)) {
+        if (!node_supported(
+                ctx, first + node, block, node == 2 && length ? 2 : 3, node == 2 ? 2 : 1)) {
             return false;
         }
     }
@@ -184,7 +289,8 @@ bool hlsl_dot_pair_prepare(HLSLEmitterContext *ctx) {
         if (!matches(ctx, first, &kind)) {
             continue;
         }
-        const DXBCOperand *output = &ctx->program->instructions[first + 2].operands[0];
+        const int nodes = node_count(kind);
+        const DXBCOperand *output = &ctx->program->instructions[first + nodes - 1].operands[0];
         const HLSLBackingStorage storage =
             hlsl_operand_backing_storage(ctx, output, output->destination_mask, true);
         if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
@@ -197,7 +303,7 @@ bool hlsl_dot_pair_prepare(HLSLEmitterContext *ctx) {
             }
         }
         plan->entries[plan->count++] = (DotPairEntry){.first = first, .kind = kind};
-        first += DOT_PAIR_NODES - 1;
+        first += nodes - 1;
     }
     if (!plan) {
         return true;
@@ -206,7 +312,7 @@ bool hlsl_dot_pair_prepare(HLSLEmitterContext *ctx) {
     for (unsigned index = 0; index < plan->count; ++index) {
         const DotPairEntry entry = plan->entries[index];
         const int first = entry.first;
-        if (hlsl_compiler_claim_region(ctx, first, first + DOT_PAIR_NODES - 1)) {
+        if (hlsl_compiler_claim_region(ctx, first, first + node_count(entry.kind) - 1)) {
             plan->entries[claimed++] = entry;
         }
     }
@@ -226,6 +332,43 @@ void hlsl_dot_pair_dispose(HLSLEmitterContext *ctx) {
     }
 }
 
+static int emit_zero_test(HLSLEmitterContext *ctx, const USILInstruction *code) {
+    char vectors[2][256];
+    for (int node = 0; node < 2; ++node) {
+        format_operand_hlsl(ctx,
+            &code[node].operands[1],
+            false,
+            false,
+            112,
+            false,
+            vectors[node],
+            sizeof(vectors[node]));
+    }
+    const DXBCOperand *output = &code[3].operands[0];
+    char destination[256];
+    format_native_dest_operand_hlsl(
+        ctx, output, output->destination_mask, false, destination, sizeof(destination));
+    const HLSLBackingStorage storage =
+        hlsl_operand_backing_storage(ctx, output, output->destination_mask, true);
+    if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
+        return -1;
+    }
+    const char *cast = storage == HLSL_BACKING_STORAGE_FLOAT  ? "asfloat("
+                       : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
+                                                              : "";
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb,
+        "%s = %s((dot(%s, %s) == 0.0f) && (dot(%s, %s) == 0.0f) ? 0xFFFFFFFFu : 0u)%s;\n",
+        destination,
+        cast,
+        vectors[0],
+        vectors[0],
+        vectors[1],
+        vectors[1],
+        cast[0] ? ")" : "");
+    return sb_ok(ctx->sb) ? 1 : -1;
+}
+
 int hlsl_dot_pair_instruction(HLSLEmitterContext *ctx, int instruction) {
     const struct HLSLDotPairPlan *plan = ctx->dot_pair_plan;
     if (!plan) {
@@ -238,6 +381,9 @@ int hlsl_dot_pair_instruction(HLSLEmitterContext *ctx, int instruction) {
             continue;
         }
         const USILInstruction *code = ctx->program->instructions + first;
+        if (entry->kind == DOT_PAIR_ZERO_TEST) {
+            return emit_zero_test(ctx, code);
+        }
         const DXBCOperand *output = &code[2].operands[0];
         char values[2][800];
         char destination[256];

@@ -74,14 +74,14 @@ static bool equal(const HLSLScalarValue *left, const HLSLScalarValue *right, int
     return true;
 }
 
-static bool zero(const DXBCOperand *operand) {
+static bool literal_bits(const DXBCOperand *operand, uint32_t bits) {
     if (operand->type != OPERAND_TYPE_IMMEDIATE32 || operand->register_index_dim ||
         (operand->imm_value_count != 1 && operand->imm_value_count != 4) ||
         operand->imm_value_count != operand->immediate_word_count) {
         return false;
     }
     for (int word = 0; word < operand->imm_value_count; ++word) {
-        if (operand->imm_values[word] || operand->immediate_words[word]) {
+        if (operand->imm_values[word] != bits || operand->immediate_words[word] != bits) {
             return false;
         }
     }
@@ -119,7 +119,7 @@ static bool alpha_test(HLSLEmitterContext *ctx, int index) {
     }
     const USILInstruction *code = ctx->program->instructions + index;
     const USILInstruction *discard = code + 2;
-    if (!buffer_scalar(ctx, &code[0].operands[3]) || !zero(&code[1].operands[2]) ||
+    if (!buffer_scalar(ctx, &code[0].operands[3]) || !literal_bits(&code[1].operands[2], 0) ||
         discard->opcode != USIL_OP_DISCARD || discard->operand_count != 1 || discard->saturate ||
         discard->precise_mask || discard->condition_test != DXBC_INSTRUCTION_TEST_NONZERO ||
         ctx->skip_instruction[index + 2] || !hlsl_scalar_modifier(&discard->operands[0], 0) ||
@@ -478,4 +478,43 @@ bool hlsl_product_order_reverses_half_clamp(HLSLEmitterContext *ctx, int index) 
         }
     }
     return true;
+}
+
+bool hlsl_product_order_reverses_curve_clamp(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 3 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index - 3, USIL_OP_MAD, 4, 1, -1) ||
+        !shape(ctx, index - 2, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, index - 1, USIL_OP_MAD, 4, 1, 1) || !shape(ctx, index, USIL_OP_MAX, 3, 1, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index - 3;
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = index - 3; node <= index; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    if (!literal_bits(&code[0].operands[2], UINT32_C(0xc0000000)) ||
+        !literal_bits(&code[0].operands[3], UINT32_C(0x40400000)) ||
+        !literal_bits(&code[2].operands[3], UINT32_C(0x3f800000)) ||
+        !literal_bits(&code[3].operands[2], 0) ||
+        code[2].operands[0].register_index != code[3].operands[0].register_index ||
+        code[2].operands[0].destination_mask != code[3].operands[0].destination_mask) {
+        return false;
+    }
+    HLSLScalarValue weight[PRODUCT_COMPONENTS];
+    HLSLScalarValue first[PRODUCT_COMPONENTS];
+    HLSLScalarValue second[PRODUCT_COMPONENTS];
+    HLSLScalarValue polynomial[PRODUCT_COMPONENTS];
+    HLSLScalarValue square[PRODUCT_COMPONENTS];
+    HLSLScalarValue inverse[PRODUCT_COMPONENTS];
+    HLSLScalarValue source[PRODUCT_COMPONENTS];
+    return values(ctx, index - 3, 1, weight) && weight[0].variable >= 0 &&
+           ctx->ssa.ssa_var_defs[weight[0].variable] >= 0 && values(ctx, index - 2, 1, first) &&
+           values(ctx, index - 2, 2, second) && hlsl_scalar_equal(first, weight) &&
+           hlsl_scalar_equal(second, weight) && destinations(ctx, index - 3, polynomial) &&
+           destinations(ctx, index - 2, square) && values(ctx, index - 1, 1, first) &&
+           values(ctx, index - 1, 2, second) && hlsl_scalar_equal(first, polynomial) &&
+           hlsl_scalar_equal(second, square) && destinations(ctx, index - 1, inverse) &&
+           values(ctx, index, 1, source) && hlsl_scalar_equal(source, inverse);
 }

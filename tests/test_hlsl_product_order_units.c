@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "translation/hlsl_product_order.h"
+#include "translation/hlsl_scalar_value.h"
 #include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
@@ -271,12 +272,68 @@ static bool check_half_clamp(unsigned model) {
     return true;
 }
 
+static bool check_curve_clamp(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "curve_clamp", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_reverses_curve_clamp(ctx, 5));
+    CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, -1) &&
+          !hlsl_product_order_reverses_curve_clamp(ctx, program->instruction_count));
+    for (int node = 2; node <= 5; ++node) {
+        USILInstruction *instruction = program->instructions + node;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+        instruction->saturate = false;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    static const int nodes[] = {2, 2, 4, 5};
+    static const int operands[] = {2, 3, 3, 2};
+    for (unsigned item = 0; item < sizeof(nodes) / sizeof(*nodes); ++item) {
+        DXBCOperand *literal = &program->instructions[nodes[item]].operands[operands[item]];
+        for (int word = 0; word < literal->imm_value_count; ++word) {
+            literal->imm_values[word] ^= 1;
+            literal->immediate_words[word] ^= 1;
+            CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+            literal->imm_values[word] ^= 1;
+            literal->immediate_words[word] ^= 1;
+        }
+    }
+    const int weight = hlsl_scalar_variable(ctx, 2, 1, 1);
+    CHECK(weight >= 0 && ctx->ssa.ssa_var_defs[weight] == 1);
+    ctx->ssa.ssa_var_defs[weight] = HLSL_DEFINITION_UNKNOWN;
+    CHECK(!hlsl_product_order_reverses_curve_clamp(ctx, 5));
+    ctx->ssa.ssa_var_defs[weight] = 1;
+    CHECK(hlsl_product_order_reverses_curve_clamp(ctx, 5));
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "max(0.0f, r0.x)"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
                    check_fixture(4, "inplace", true) && check_fixture(5, "inplace", true) &&
                    check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
-                   check_half_clamp(5)
+                   check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5)
                ? 0
                : 1;
 }

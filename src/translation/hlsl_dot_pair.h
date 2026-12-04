@@ -5,8 +5,9 @@
 #include "translation/hlsl_emitter_internal.h"
 
 /* Private candidate inverse for paired constant-buffer vector lengths or
- * independently clamped dot products with a shared input vector. Requires
- * current CFG/SSA, stable input values, and closed intermediate lanes.
+ * independently clamped dot products with a shared input vector, or joint
+ * zero-vector checks. Matching requires current CFG/SSA, stable inputs, and
+ * closed intermediate lanes; prepare additionally requires emitter storage.
  * This grants no certificate. prepare owns its plan; disposal is repeatable. */
 bool hlsl_dot_pair_matches(HLSLEmitterContext *ctx, int first);
 bool hlsl_dot_pair_prepare(HLSLEmitterContext *ctx);

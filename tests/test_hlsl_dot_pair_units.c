@@ -1,52 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-#include "dxbc/dxbc_document.h"
-#include "dxbc/dxbc_stage_contract.h"
 #include "translation/hlsl_dot_pair.h"
+#include "translation/hlsl_scalar_value.h"
 #include "translation/hlsl_source_quality.h"
-#include "test_fixture.h"
+#include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
 } } while (0)
 
-static HLSLEmitterContext *analyze(USILProgram *program) {
-    HLSLEmitterContext *ctx = calloc(1, sizeof(*ctx));
-    if (!ctx) {
-        return NULL;
-    }
-    ctx->program = program;
-    ctx->emit_mode = HLSL_EMIT_MODE_RECOMPILE;
-    ctx->temp_state_count = program->temp_count;
-    ctx->skip_instruction = calloc((size_t)program->instruction_count, sizeof(bool));
-    if (!ctx->skip_instruction || !build_control_flow_graph(ctx) || !compute_dominance(&ctx->cfg) ||
-        !build_hlsl_ssa_graph(ctx) || !build_hlsl_use_def_graph(ctx)) {
-        free_hlsl_use_def_graph(ctx);
-        free_hlsl_ssa_graph(ctx);
-        free_control_flow_graph(ctx);
-        free(ctx->skip_instruction);
-        free(ctx);
-        return NULL;
-    }
-    return ctx;
-}
-
 static void dispose_analysis(HLSLEmitterContext *ctx) {
     hlsl_dot_pair_dispose(ctx);
     hlsl_dot_pair_dispose(ctx);
-    free_hlsl_use_def_graph(ctx);
-    free_hlsl_ssa_graph(ctx);
-    free_control_flow_graph(ctx);
-    free(ctx->skip_instruction);
-    free(ctx);
+    test_hlsl_analysis_destroy(ctx);
 }
 
 static bool check_guards(USILProgram *program, bool clamp) {
-    HLSLEmitterContext *ctx = analyze(program);
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
     CHECK(ctx && hlsl_dot_pair_matches(ctx, 0));
     CHECK(!hlsl_dot_pair_matches(ctx, -1));
     CHECK(!hlsl_dot_pair_matches(ctx, program->instruction_count));
@@ -143,7 +116,7 @@ static bool check_guards(USILProgram *program, bool clamp) {
     } else {
         consumer->swizzle[0] = 2;
     }
-    ctx = analyze(program);
+    ctx = test_hlsl_analysis_create(program);
     CHECK(ctx && !hlsl_dot_pair_matches(ctx, 0));
     dispose_analysis(ctx);
     *consumer = original;
@@ -157,7 +130,7 @@ static bool check_guards(USILProgram *program, bool clamp) {
         for (unsigned lane = 0; lane < 4; ++lane) {
             input->swizzle[lane] = 0;
         }
-        ctx = analyze(program);
+        ctx = test_hlsl_analysis_create(program);
         CHECK(ctx && !hlsl_dot_pair_matches(ctx, 0));
         dispose_analysis(ctx);
         *input = saved;
@@ -188,36 +161,109 @@ static bool check_emission(USILProgram *program, bool clamp) {
     return true;
 }
 
-static bool check_fixture(unsigned model, bool clamp) {
+static bool load_fixture(unsigned model, const char *kind, HLSLAnalysisFixture *fixture) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
         "%s/compiler_%s_sm%u.dxbc.b64",
         DXBC_DOT_FIXTURE_DIRECTORY,
-        clamp ? "clamped_dot" : "length_pair",
+        kind,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
-    uint8_t *bytes = NULL;
-    size_t size = 0;
-    CHECK(test_fixture_decode_base64(path, &bytes, &size));
-    DXBCDocument document;
-    dxbc_document_init(&document);
-    DXBCContainer semantic = {0};
-    DXBCStageContract contract;
-    dxbc_stage_contract_init(&contract);
-    USILProgram program = {0};
-    DXBCDocumentDiagnostic document_diagnostic;
-    DXBCStageContractDiagnostic contract_diagnostic;
-    const bool parsed = dxbc_document_parse(&document, bytes, size, &document_diagnostic);
-    mem_free(bytes, size);
-    CHECK(parsed && dxbc_document_decode_semantic(&document, &semantic));
-    CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, &contract_diagnostic));
-    CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
-    CHECK(check_guards(&program, clamp) && check_emission(&program, clamp));
-    usil_free(&program);
-    dxbc_stage_contract_free(&contract);
-    dxbc_free(&semantic);
-    dxbc_document_free(&document);
+    return test_hlsl_analysis_fixture_load(path, fixture);
+}
+
+static bool check_fixture(unsigned model, bool clamp) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, clamp ? "clamped_dot" : "length_pair", &fixture));
+    CHECK(check_guards(&fixture.program, clamp) && check_emission(&fixture.program, clamp));
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+static bool check_zero_fixture(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "zero_dot", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx);
+    int first = -1;
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (hlsl_dot_pair_matches(ctx, index)) {
+            CHECK(first < 0);
+            first = index;
+        }
+    }
+    CHECK(first >= 0 && program->instructions[first + 3].opcode == USIL_OP_AND);
+    for (int node = first; node < first + 4; ++node) {
+        USILInstruction *instruction = program->instructions + node;
+        instruction->saturate = true;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        instruction->saturate = false;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        instruction->precise_mask = 0;
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        instruction->condition_test = DXBC_INSTRUCTION_TEST_NONE;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    const int root = hlsl_scalar_variable(ctx, first, 1, 0);
+    CHECK(root >= 0 && ctx->ssa.ssa_var_defs[root] == HLSL_DEFINITION_AMBIGUOUS);
+    ctx->ssa.ssa_var_defs[root] = HLSL_DEFINITION_UNKNOWN;
+    CHECK(!hlsl_dot_pair_matches(ctx, first));
+    ctx->ssa.ssa_var_defs[root] = HLSL_DEFINITION_AMBIGUOUS;
+    DXBCOperand *zero = &program->instructions[first + 2].operands[2];
+    for (unsigned word = 0; word < 4; ++word) {
+        zero->imm_values[word] ^= 1;
+        zero->immediate_words[word] ^= 1;
+        CHECK(!hlsl_dot_pair_matches(ctx, first));
+        zero->imm_values[word] ^= 1;
+        zero->immediate_words[word] ^= 1;
+    }
+    CHECK(hlsl_dot_pair_matches(ctx, first));
+    dispose_analysis(ctx);
+
+    const DXBCOperand *comparison = &program->instructions[first + 2].operands[0];
+    const DXBCOperand *output = &program->instructions[first + 3].operands[0];
+    int observed_lane = 0;
+    while (!(comparison->destination_mask & (16 << observed_lane)) ||
+           (comparison->register_index == output->register_index &&
+               (output->destination_mask & (16 << observed_lane)))) {
+        ++observed_lane;
+    }
+    DXBCOperand *observer = &program->instructions[first + 4].operands[1];
+    const DXBCOperand saved = *observer;
+    observer->register_index = comparison->register_index;
+    observer->index_values[0] = (unsigned)comparison->register_index;
+    observer->swizzle_mode = 2;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        observer->swizzle[lane] = (uint8_t)observed_lane;
+    }
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_dot_pair_matches(ctx, first));
+    dispose_analysis(ctx);
+    *observer = saved;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "0.0f) && (dot("));
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
 }
 
@@ -229,7 +275,7 @@ int main(void) {
      * Clamped SM5: c6d20a059daeba28d8abb65a072fd208690d2fcb0114a3a002b1a29c59ab04e4 */
     hlsl_dot_pair_dispose(NULL);
     return check_fixture(4, false) && check_fixture(5, false) && check_fixture(4, true) &&
-                   check_fixture(5, true)
+                   check_fixture(5, true) && check_zero_fixture(4) && check_zero_fixture(5)
                ? 0
                : 1;
 }

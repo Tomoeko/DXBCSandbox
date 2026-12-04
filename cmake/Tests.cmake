@@ -349,7 +349,8 @@ if(BUILD_TESTING)
         DXBC_POLAR_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_dot_pair_units
         tests/test_hlsl_dot_pair_units.c hlsl_dot_pair_units)
-    target_sources(test_hlsl_dot_pair_units PRIVATE tests/test_fixture.c)
+    target_sources(test_hlsl_dot_pair_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_dot_pair_units PRIVATE
         DXBC_DOT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_packed_division_units
