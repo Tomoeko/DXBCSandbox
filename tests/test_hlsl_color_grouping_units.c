@@ -1484,6 +1484,69 @@ static int light_scale_graph(USILInstruction code[32]) {
     return 7;
 }
 
+static int phi_shadow_value_graph(USILInstruction code[32]) {
+    const int count = packed_shadow_value_graph(code);
+    code[2] = operation(USIL_OP_MOV,
+        2,
+        temporary(5, 64, "xyzw"),
+        literal(UINT32_C(0x3e800000), 0, 0, 0, true),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MOV,
+        2,
+        temporary(5, 64, "xyzw"),
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[6].operands[3] = temporary(5, 0, "zzzz");
+    return count;
+}
+
+static int saturated_dot_minimum_graph(USILInstruction code[32]) {
+    const int count = merged_minimum_graph(code);
+    code[8] = operation(USIL_OP_DP3,
+        3,
+        temporary(1, 64, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(5, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[8].saturate = true;
+    return count;
+}
+
+static int terminal_scale_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 2);
+    initialize_register(code + 3, 1);
+    code[4] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(1, 0, "yzwy"),
+        literal(UINT32_C(0x3f200000), UINT32_C(0x3f200000), UINT32_C(0x3f200000), 0, false),
+        (DXBCOperand){0});
+    code[5] = operation(USIL_OP_MAX,
+        3,
+        temporary(2, 112, "xyzw"),
+        temporary(2, 0, "xyzx"),
+        literal(0, 0, 0, 0, false),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(5, 0, "wwww"),
+        temporary(2, 0, "xyzx"));
+    code[7] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(1, 0, "xyzx"),
+        temporary(5, 0, "xyzx"),
+        temporary(0, 0, "xyzx"));
+    code[8].opcode = USIL_OP_RET;
+    return 9;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1547,7 +1610,10 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_fences_half_blend, temporary_half_blend_graph, 3, 5},
         {hlsl_product_order_fences_vector_normal, vector_normal_graph, 4, 3},
         {product_input_match, product_input_graph, 1, 2},
-        {hlsl_product_order_reverses_light_scale, light_scale_graph, 3, 4}};
+        {hlsl_product_order_reverses_light_scale, light_scale_graph, 3, 4},
+        {shadow_value_match, phi_shadow_value_graph, 6, 8},
+        {hlsl_product_order_reverses_merged_minimum, saturated_dot_minimum_graph, 10, 10},
+        {hlsl_product_order_fences_retained_scale, terminal_scale_graph, 4, 7}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -1640,6 +1706,16 @@ static bool check_graphs(unsigned model) {
             code[3].operands[0] = saved_half;
             code[5].operands[1] = saved_input;
         }
+        if (kind == 52) {
+            const DXBCOperand saved_input = code[4].operands[0];
+            code[4].operands[0] = temporary(6, 64, "xyzw");
+            HLSLEmitterContext *undefined_edge = test_hlsl_analysis_create(&graph);
+            CHECK(undefined_edge);
+            undefined_edge->use_uint_temps = true;
+            CHECK(!test->matches(undefined_edge, test->selected));
+            test_hlsl_analysis_destroy(undefined_edge);
+            code[4].operands[0] = saved_input;
+        }
         if (kind == 4) {
             DXBCOperand preserved = {.register_index = 123};
             CHECK(!hlsl_scalar_lifetime_fence(ctx, -1, &preserved) &&
@@ -1720,7 +1796,10 @@ static bool check_graphs(unsigned model) {
             3,
             4,
             2,
-            2};
+            2,
+            8,
+            -1,
+            4};
         const int literal_operand[] = {2,
             2,
             1,
@@ -1772,6 +1851,9 @@ static bool check_graphs(unsigned model) {
             2,
             2,
             3,
+            2,
+            2,
+            -1,
             2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
