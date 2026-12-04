@@ -643,6 +643,8 @@ bool hlsl_natural_input_projection(const USILProgram *program, const DXBCOperand
     uint8_t demanded_lanes, HLSLNaturalInputProjection *projection);
 bool hlsl_high_level_input_projection(const HLSLEmitterContext *ctx, const DXBCOperand *operand,
     uint8_t demanded_lanes, HLSLNaturalInputProjection *projection);
+/* Append the same synthetic field name used by the raw input declaration. */
+bool hlsl_raw_input_field_name(const USILProgram *program, int field_index, StringBuilder *name);
 bool hlsl_natural_structured_header_matches(const HLSLEmitterContext *ctx);
 bool hlsl_high_level_input_provenance(HLSLEmitterContext *ctx,
     const DXBCOperand *operand, uint8_t demanded_lanes, ASTOperandProvenance *provenance);

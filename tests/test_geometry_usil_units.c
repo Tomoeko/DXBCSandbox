@@ -16,6 +16,14 @@
   "tests/fixtures/spatial_mapping_wireframe_gs.dxbc.b64"
 #endif
 
+#ifndef DXBC_PACKED_GS_FIXTURE
+#define DXBC_PACKED_GS_FIXTURE "tests/fixtures/compiler_geometry_packed.dxbc.b64"
+#endif
+
+#ifndef DXBC_SIGNED_PACKED_GS_FIXTURE
+#define DXBC_SIGNED_PACKED_GS_FIXTURE "tests/fixtures/compiler_geometry_packed_signed.dxbc.b64"
+#endif
+
 #ifndef DXBC_LIMIT_TEST2_GS_FIXTURE
 #define DXBC_LIMIT_TEST2_GS_FIXTURE \
   "tests/fixtures/limit_test2_extrusion_gs.dxbc.b64"
@@ -285,6 +293,83 @@ static int verify_non_geometry_compatibility(void) {
   return 0;
 }
 
+static int verify_packed_geometry_inputs(const char *fixture, uint32_t tag_type) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    CHECK(test_fixture_decode_base64(fixture, &bytes, &size));
+    DXBCDocument document;
+    DXBCDocumentDiagnostic diagnostic;
+    DXBCStageContract contract;
+    DXBCStageContractDiagnostic contract_diagnostic;
+    DXBCContainer semantic = {0};
+    dxbc_document_init(&document);
+    dxbc_stage_contract_init(&contract);
+    CHECK(dxbc_document_parse(&document, bytes, size, &diagnostic));
+    CHECK(dxbc_document_decode_semantic(&document, &semantic));
+    CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, &contract_diagnostic));
+    USILProgram program;
+    CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
+    CHECK(program.input_count == 4 && program.instruction_count == 5);
+    CHECK(program.inputs[1].register_id == program.inputs[2].register_id);
+    CHECK(program.inputs[2].mask == 4 && program.inputs[3].component_type == tag_type);
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit(&program, &source, NULL, NULL, NULL));
+    CHECK(strstr(source.buf, "float3(input[0].v1.x, input[0].v1.y, input[0].v_TEXCOORD5)"));
+    CHECK(strstr(source.buf, "asfloat(input[0].v2)"));
+    sb_free(&source);
+
+    for (unsigned mutation = 0; mutation < 9; ++mutation) {
+        const DXBCSignatureElement original_field = program.inputs[2];
+        const DXBCOperand original_source = program.instructions[1].operands[1];
+        const DXBCOperand original_tag = program.instructions[2].operands[1];
+        switch (mutation) {
+            case 0:
+                program.inputs[2].mask = 3;
+                break;
+            case 1:
+                program.inputs[2].component_type = 0;
+                break;
+            case 2:
+                program.inputs[2].component_type = 4;
+                break;
+            case 3:
+                program.inputs[2].min_precision = 1;
+                break;
+            case 4:
+                program.inputs[2].stream_index = 1;
+                break;
+            case 5:
+                program.inputs[2].register_id = HLSL_SM5_IO_REGISTER_COUNT;
+                break;
+            case 6:
+                program.instructions[1].operands[1].swizzle[0] = 3;
+                break;
+            case 7:
+                program.instructions[2].operands[1].swizzle[0] = 1;
+                break;
+            case 8:
+                program.inputs[2].mask = 16;
+                break;
+        }
+        sb_init(&source);
+        sb_append(&source, "preserved output\n");
+        CHECK(!hlsl_emit(&program, &source, NULL, NULL, NULL));
+        CHECK(source.len == strlen("preserved output\n") &&
+              strcmp(source.buf, "preserved output\n") == 0);
+        sb_free(&source);
+        program.inputs[2] = original_field;
+        program.instructions[1].operands[1] = original_source;
+        program.instructions[2].operands[1] = original_tag;
+    }
+    usil_free(&program);
+    dxbc_free(&semantic);
+    dxbc_stage_contract_free(&contract);
+    dxbc_document_free(&document);
+    mem_free(bytes, size);
+    return 0;
+}
+
 static int verify_triangle_edge_distance_structural_lift(void) {
   uint8_t *bytes = NULL;
   size_t size = 0;
@@ -458,6 +543,8 @@ static int verify_limit_test2_extrusion_structural_lift(void) {
 }
 
 int main(void) {
+  CHECK(verify_packed_geometry_inputs(DXBC_PACKED_GS_FIXTURE, 1) == 0);
+  CHECK(verify_packed_geometry_inputs(DXBC_SIGNED_PACKED_GS_FIXTURE, 2) == 0);
   CHECK(verify_stage_aware_geometry_projection_and_emission() == 0);
   CHECK(verify_non_geometry_compatibility() == 0);
   CHECK(verify_triangle_edge_distance_structural_lift() == 0);

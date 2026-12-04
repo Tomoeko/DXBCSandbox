@@ -901,6 +901,38 @@ static bool geometry_exact_opcode_supported(USILOpcode opcode) {
   }
 }
 
+static bool geometry_input_reads_declared(const USILProgram *program,
+    const USILInstruction *instruction,
+    const uint8_t declared_masks[HLSL_SM5_IO_REGISTER_COUNT]) {
+    if (instruction->operand_count < 0 || instruction->operand_count > DXBC_MAX_OPERANDS) {
+        return false;
+    }
+    for (int index = 0; index < instruction->operand_count; ++index) {
+        const DXBCOperand *operand = &instruction->operands[index];
+        if (operand->type != OPERAND_TYPE_INPUT) {
+            continue;
+        }
+        USILOperandUseInfo use;
+        if (operand->register_index_dim != 2 ||
+            operand->index_values[1] >= HLSL_SM5_IO_REGISTER_COUNT ||
+            !usil_instruction_operand_use(program, instruction, index, &use) ||
+            use.use != USIL_OPERAND_USE_SOURCE) {
+            return false;
+        }
+        for (int lane = 0; lane < 4; ++lane) {
+            if (!(use.source_lane_mask & (1u << lane))) {
+                continue;
+            }
+            const int component = usil_operand_source_component(operand, lane);
+            if (component < 0 || component >= 4 ||
+                !(declared_masks[operand->index_values[1]] & (1u << component))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool validate_geometry_program_for_hlsl(const USILProgram *program) {
   if (program->program_type != DXBC_PROGRAM_TYPE_GEOMETRY)
     return strncmp(program->shader_type_model, "gs", 2) != 0;
@@ -936,16 +968,22 @@ static bool validate_geometry_program_for_hlsl(const USILProgram *program) {
       return false;
   }
 
-  /* The bounded geometry interface names one field per input register.
-   * Reject packed duplicate declarations until a register-lane projection is
-   * represented explicitly rather than guessing which semantic owns a read. */
+  uint8_t input_masks[HLSL_SM5_IO_REGISTER_COUNT] = {0};
   for (int input = 0; input < program->input_count; ++input) {
     const DXBCSignatureElement *element = &program->inputs[input];
-    if (element->component_type != 3 || element->mask == 0 ||
-        element->stream_index != 0) return false;
-    for (int previous = 0; previous < input; ++previous)
-      if (program->inputs[previous].register_id == element->register_id)
+    if (element->component_type < 1 || element->component_type > 3 ||
+        element->mask == 0 || element->mask > 15 || element->min_precision ||
+        element->register_id >= HLSL_SM5_IO_REGISTER_COUNT ||
+        element->stream_index != 0) {
+      return false;
+    }
+    for (int previous = 0; previous < input; ++previous) {
+      if (program->inputs[previous].register_id == element->register_id &&
+          (program->inputs[previous].mask & element->mask)) {
         return false;
+      }
+    }
+    input_masks[element->register_id] |= element->mask;
   }
   for (int output = 0; output < program->output_count; ++output) {
     const DXBCSignatureElement *element = &program->outputs[output];
@@ -962,6 +1000,9 @@ static bool validate_geometry_program_for_hlsl(const USILProgram *program) {
       extrusion_lift;
   for (int index = 0; index < program->instruction_count; ++index) {
     const USILInstruction *instruction = &program->instructions[index];
+    if (!geometry_input_reads_declared(program, instruction, input_masks)) {
+      return false;
+    }
     if (!exact_structural_lift &&
         (!geometry_flow_opcode_supported(instruction->opcode) ||
          !geometry_exact_opcode_supported(instruction->opcode))) return false;

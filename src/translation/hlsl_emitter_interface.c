@@ -1252,6 +1252,26 @@ bool hlsl_append_high_level_output(HLSLEmitterContext *ctx, const DXBCOperand *d
   return false;
 }
 
+bool hlsl_raw_input_field_name(const USILProgram *program, int field_index, StringBuilder *name) {
+    if (!program || !name || field_index < 0 || field_index >= program->input_count) {
+        return false;
+    }
+    const DXBCSignatureElement *field = &program->inputs[field_index];
+    for (int previous = 0; previous < field_index; ++previous) {
+        if (program->inputs[previous].register_id != field->register_id) {
+            continue;
+        }
+        const char *semantic = dxbc_signature_semantic_name(field);
+        sb_appendf(name, "v_%s", semantic);
+        if (field->semantic_index || strcmp(semantic, "TEXCOORD") == 0) {
+            sb_appendf(name, "%u", field->semantic_index);
+        }
+        return sb_ok(name);
+    }
+    sb_appendf(name, "v%u", field->register_id);
+    return sb_ok(name);
+}
+
 const DXBCSignatureElement *hlsl_high_level_input_signature(
     const HLSLEmitterContext *ctx, int register_index) {
   if (!ctx || !ctx->high_level_interface || register_index < 0 ||
@@ -1884,33 +1904,16 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
     bool omit_index =
         (el->semantic_index == 0 && strcmp(semantic, "TEXCOORD") != 0);
 
-    // Check if this register_id was already used by a previous input
-    bool dup_register = false;
-    for (int j = 0; j < i; j++) {
-      if (program->inputs[j].register_id == el->register_id) {
-        dup_register = true;
-        break;
-      }
+    sb_appendf(sb, "    %s%s ", interp, type_str);
+    if (!hlsl_raw_input_field_name(program, i, sb)) {
+      sb->failed = true;
+      return;
     }
-
-    if (dup_register) {
-      if (omit_index) {
-        sb_appendf(sb, "    %s%s v_%s : %s;\n", interp, type_str,
-                   semantic, semantic);
-      } else {
-        sb_appendf(sb, "    %s%s v_%s%d : %s%d;\n", interp, type_str,
-                   semantic, el->semantic_index,
-                   semantic, el->semantic_index);
-      }
-    } else {
-      if (omit_index) {
-        sb_appendf(sb, "    %s%s v%u : %s;\n", interp, type_str,
-                   el->register_id, semantic);
-      } else {
-        sb_appendf(sb, "    %s%s v%u : %s%d;\n", interp, type_str,
-                   el->register_id, semantic, el->semantic_index);
-      }
+    sb_appendf(sb, " : %s", semantic);
+    if (!omit_index) {
+      sb_appendf(sb, "%u", el->semantic_index);
     }
+    sb_append(sb, ";\n");
     hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_SYNTHETIC_INTERFACE, false, -1);
   }
   sb_append(sb, "};\n\n");

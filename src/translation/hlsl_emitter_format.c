@@ -989,6 +989,120 @@ static bool format_serialized_row_struct_row(
         layout->row_struct_scale_instruction, match->name);
 }
 
+static bool geometry_input_needs_projection(const USILProgram *program, uint32_t register_index) {
+    unsigned fields = 0;
+    bool packed = false;
+    for (int index = 0; index < program->input_count; ++index) {
+        const DXBCSignatureElement *field = &program->inputs[index];
+        if (field->register_id != register_index) {
+            continue;
+        }
+        ++fields;
+        packed = packed || field->component_type != 3 || (field->mask & (field->mask + 1u));
+    }
+    return packed || fields > 1;
+}
+
+static bool append_geometry_input_component(const USILProgram *program,
+    const DXBCOperand *operand,
+    unsigned physical_lane,
+    StringBuilder *expression) {
+    int match = -1;
+    for (int index = 0; index < program->input_count; ++index) {
+        const DXBCSignatureElement *field = &program->inputs[index];
+        if (field->register_id != operand->index_values[1] ||
+            !(field->mask & (1u << physical_lane))) {
+            continue;
+        }
+        if (match >= 0) {
+            return false;
+        }
+        match = index;
+    }
+    /* An undeclared lane has no source value. In particular, do not pad it
+     * with zero when rebuilding a physical register from logical fields. */
+    if (match < 0) {
+        return false;
+    }
+    const DXBCSignatureElement *field = &program->inputs[match];
+    if (field->component_type != 3) {
+        sb_append(expression, "asfloat(");
+    }
+    sb_appendf(expression, "input[%u].", operand->index_values[0]);
+    if (!hlsl_raw_input_field_name(program, match, expression)) {
+        return false;
+    }
+    unsigned width = 0;
+    unsigned local_lane = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        if (!(field->mask & (1u << lane))) {
+            continue;
+        }
+        ++width;
+        if (lane < physical_lane) {
+            ++local_lane;
+        }
+    }
+    if (width > 1) {
+        sb_appendf(expression, ".%c", "xyzw"[local_lane]);
+    }
+    if (field->component_type != 3) {
+        sb_append_char(expression, ')');
+    }
+    return sb_ok(expression);
+}
+
+static bool format_geometry_input_projection(HLSLEmitterContext *ctx,
+    const DXBCOperand *operand,
+    bool is_int,
+    bool is_uint,
+    int write_mask,
+    bool preserve_vector,
+    StringBuilder *output) {
+    char selection[16];
+    if (!format_swizzle_hlsl(operand, write_mask, preserve_vector, selection, sizeof(selection))) {
+        return hlsl_builder_failed(ctx, output);
+    }
+    const char *lanes = selection[0] ? selection + 1 : "xyzw";
+    const size_t width = strlen(lanes);
+    if (!width || width > 4) {
+        return hlsl_builder_failed(ctx, output);
+    }
+    StringBuilder expression;
+    StringBuilder cast;
+    sb_init(&expression);
+    sb_init(&cast);
+    if (width > 1) {
+        sb_appendf(&expression, "float%u(", (unsigned)width);
+    }
+    bool valid = true;
+    const char *components = "xyzw";
+    for (size_t lane = 0; lane < width; ++lane) {
+        if (lane) {
+            sb_append(&expression, ", ");
+        }
+        const char *component = strchr(components, lanes[lane]);
+        if (!component ||
+            !append_geometry_input_component(
+                ctx->program, operand, (unsigned)(component - components), &expression)) {
+            valid = false;
+            break;
+        }
+    }
+    if (width > 1) {
+        sb_append_char(&expression, ')');
+    }
+    const bool success =
+        valid && sb_ok(&expression) &&
+        wrap_operand_cast(
+            ctx, &cast, hlsl_builder_text(&expression), operand, is_int, is_uint, false, false) &&
+        wrap_operand_modifiers(
+            ctx, output, hlsl_builder_text(&cast), operand->has_abs, operand->has_neg);
+    sb_free(&cast);
+    sb_free(&expression);
+    return success || hlsl_builder_failed(ctx, output);
+}
+
 bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
                             bool isInt, bool isUint, int write_mask,
                             bool preserve_vector, StringBuilder *output) {
@@ -1016,6 +1130,14 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
     DXBCOperand local_op;
     ResolveScrambledOperand(ctx, op, dst_reg, dst_scrambled, &write_mask, &preserve_vector, &local_op);
     op = &local_op;
+
+    if (ctx->is_geometry && !ctx->high_level_interface && op->type == OPERAND_TYPE_INPUT &&
+        op->register_index_dim == 2 && op->index_has_immediate[0] &&
+        op->index_has_immediate[1] && !op->rel_op0 && !op->rel_op1 && !op->rel_op2 &&
+        geometry_input_needs_projection(ctx->program, op->index_values[1])) {
+        return format_geometry_input_projection(ctx, op, isInt, isUint, write_mask,
+                                                preserve_vector, output);
+    }
 
     bool is_declared_int = false;
     bool is_declared_bool = false;
