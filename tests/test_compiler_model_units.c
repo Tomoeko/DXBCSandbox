@@ -4824,6 +4824,86 @@ static int verify_shifted_literal_vector_output(void) {
     return 0;
 }
 
+static int verify_clamped_literal_vector_output(void) {
+    USILProgram program;
+    USILInstruction instructions[5];
+    init_literal_vector_output_program(&program, instructions);
+    instructions[1].opcode = USIL_OP_MAX;
+    instructions[1].operand_count = 3;
+    instructions[1].saturate = false;
+    instructions[1].operands[1] = instructions[1].operands[3];
+    init_half_vector(&instructions[1].operands[2], false);
+    memset(
+        instructions[1].operands[2].imm_values, 0, sizeof(instructions[1].operands[2].imm_values));
+    memset(instructions[1].operands[2].immediate_words,
+        0,
+        sizeof(instructions[1].operands[2].immediate_words));
+    for (int model = 4; model <= 5; ++model) {
+        program.shader_model_major = model;
+        CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
+        for (int item = 1; item < 5; ++item) {
+            const USILInstruction saved = instructions[item];
+            instructions[item].precise_mask = MASK_X;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            instructions[item] = saved;
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+            instructions[item] = saved;
+            for (int operand = 0; operand < saved.operand_count; ++operand) {
+                instructions[item].operands[operand].min_precision = 1;
+                CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+                instructions[item].operands[operand] = saved.operands[operand];
+            }
+        }
+    }
+    instructions[1].operands[2].immediate_words[0] = 1;
+    CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+    instructions[1].operands[2].immediate_words[0] = 0;
+    instructions[2].operands[3].swizzle[1] = 2;
+    CHECK(!hlsl_compiler_literal_vector_output_matches(&program, 2));
+    return 0;
+}
+
+static int verify_unpacked_blend_difference(void) {
+    USILProgram program;
+    USILInstruction instructions[4];
+    init_blend_difference_program(&program, instructions);
+    program.temp_count = 4;
+    set_swizzle(&instructions[0].operands[1], 0, 1, 2, 0);
+    instructions[1].operands[0].destination_mask = MASK_XYZ;
+    for (int operand = 1; operand < 4; ++operand) {
+        set_swizzle(&instructions[1].operands[operand], 0, 1, 2, 0);
+    }
+    instructions[2].operands[1].register_index = 3;
+    instructions[2].operands[1].index_values[0] = 3;
+    set_replicate(&instructions[2].operands[1], 2);
+    set_swizzle(&instructions[2].operands[2], 0, 1, 2, 0);
+    for (int model = 4; model <= 5; ++model) {
+        program.shader_model_major = model;
+        CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
+        for (int item = 0; item < 3; ++item) {
+            const USILInstruction saved = instructions[item];
+            instructions[item].precise_mask = MASK_X;
+            CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+            instructions[item] = saved;
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+            instructions[item] = saved;
+            for (int operand = 0; operand < saved.operand_count; ++operand) {
+                instructions[item].operands[operand].min_precision = 1;
+                CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+                instructions[item].operands[operand] = saved.operands[operand];
+            }
+        }
+    }
+    for (int collision = 0; collision < 3; ++collision) {
+        instructions[2].operands[1].register_index = collision;
+        instructions[2].operands[1].index_values[0] = (unsigned)collision;
+        CHECK(!hlsl_compiler_blend_difference_preserves_product(&program, 1));
+    }
+    return 0;
+}
+
 static int verify_lobe_response_inverse(void) {
     DXBCContainer container;
     USILProgram program;
@@ -5640,6 +5720,8 @@ int main(void) {
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_inplace_literal_vector_output() == 0);
     CHECK(verify_shifted_literal_vector_output() == 0);
+    CHECK(verify_clamped_literal_vector_output() == 0);
+    CHECK(verify_unpacked_blend_difference() == 0);
     CHECK(verify_half_gradient_boundary() == 0);
     CHECK(verify_controlled_gradient_boundary() == 0);
     CHECK(verify_blend_difference_inverse() == 0);

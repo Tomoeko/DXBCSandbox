@@ -312,6 +312,11 @@ if(BUILD_TESTING)
         tests/test_hlsl_geometry_flow_units.c hlsl_geometry_flow_units)
     dxbc_add_core_test(test_hlsl_affine_expression_units
         tests/test_hlsl_affine_expression_units.c hlsl_affine_expression_units)
+    dxbc_add_core_test(test_hlsl_color_output_units
+        tests/test_hlsl_color_output_units.c hlsl_color_output_units)
+    target_sources(test_hlsl_color_output_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_hlsl_color_output_units PRIVATE
+        DXBC_COLOR_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_cross_product_units
         tests/test_hlsl_cross_product_units.c hlsl_cross_product_units)
     target_sources(test_hlsl_cross_product_units PRIVATE tests/test_fixture.c)

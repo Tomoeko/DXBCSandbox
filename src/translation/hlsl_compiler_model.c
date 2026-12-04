@@ -4812,7 +4812,7 @@ bool hlsl_compiler_half_color_boundary_matches(const USILProgram *program, int i
                &positive, OPERAND_TYPE_TEMP, full_product, packed ? xxyz : xyzx);
 }
 
-/* In the packed three-channel blend a*b + weight*(b-a*b), subtraction
+/* In the three-channel blend a*b + weight*(b-a*b), subtraction
  * spelling of the middle MAD can move its negate onto b. Keep that decoded
  * negative product explicit. All three physical instructions remain in place;
  * this selects a source expression without claiming or suppressing lanes. */
@@ -4861,18 +4861,28 @@ bool hlsl_compiler_blend_difference_preserves_product(const USILProgram *program
     const int scale = mul->operands[2].register_index;
     DXBCOperand positive = difference->operands[1];
     positive.has_neg = false;
+    const bool packed = difference->operands[0].destination_mask == (32 | 64 | 128);
+    const int color_mask = packed ? (32 | 64 | 128) : HLSL_XYZ_MASK;
+    const int weight = blend->operands[1].register_index;
+    const int weight_lane = blend->operands[1].swizzle[0];
     return product != color && product != scale && color != scale &&
+           (packed ? weight == color && weight_lane == 0
+                   : weight != color && weight != product && weight != scale && weight_lane >= 0 &&
+                         weight_lane < 4) &&
            compiler_destination(&mul->operands[0], OPERAND_TYPE_TEMP, product, HLSL_XYZ_MASK) &&
-           compiler_vector4_source(&mul->operands[1], OPERAND_TYPE_TEMP, color, yzwy) &&
+           compiler_vector4_source(
+               &mul->operands[1], OPERAND_TYPE_TEMP, color, packed ? yzwy : xyzx) &&
            compiler_vector4_source(&mul->operands[2], OPERAND_TYPE_TEMP, scale, xyzx) &&
-           compiler_destination(
-               &difference->operands[0], OPERAND_TYPE_TEMP, color, 32 | 64 | 128) &&
-           compiler_vector4_source(&positive, OPERAND_TYPE_TEMP, color, yyzw) &&
-           compiler_vector4_source(&difference->operands[2], OPERAND_TYPE_TEMP, scale, xxyz) &&
-           compiler_vector4_source(&difference->operands[3], OPERAND_TYPE_TEMP, scale, xxyz) &&
+           compiler_destination(&difference->operands[0], OPERAND_TYPE_TEMP, color, color_mask) &&
+           compiler_vector4_source(&positive, OPERAND_TYPE_TEMP, color, packed ? yyzw : xyzx) &&
+           compiler_vector4_source(
+               &difference->operands[2], OPERAND_TYPE_TEMP, scale, packed ? xxyz : xyzx) &&
+           compiler_vector4_source(
+               &difference->operands[3], OPERAND_TYPE_TEMP, scale, packed ? xxyz : xyzx) &&
            compiler_destination(&blend->operands[0], OPERAND_TYPE_TEMP, color, HLSL_XYZ_MASK) &&
-           compiler_scalar_source(&blend->operands[1], OPERAND_TYPE_TEMP, color, 0) &&
-           compiler_vector4_source(&blend->operands[2], OPERAND_TYPE_TEMP, color, yzwy) &&
+           compiler_scalar_source(&blend->operands[1], OPERAND_TYPE_TEMP, weight, weight_lane) &&
+           compiler_vector4_source(
+               &blend->operands[2], OPERAND_TYPE_TEMP, color, packed ? yzwy : xyzx) &&
            compiler_vector4_source(&blend->operands[3], OPERAND_TYPE_TEMP, product, xyzx);
 }
 
@@ -4904,6 +4914,52 @@ static bool is_vector_output_mad_lowering(const USILInstruction *inst) {
            inst->operands[3].swizzle[2] == 2;
 }
 
+/* A terminal clamped color plus a separate literal-scaled residual keeps one
+ * vector output assignment. This changes source grouping, without combining
+ * operations, changing operands or suppressing physical writes. */
+static bool compiler_clamped_literal_output(const USILProgram *program, int index) {
+    static const int xyzx[4] = {0, 1, 2, 0};
+    static const uint32_t zero[4] = {0, 0, 0, 0};
+    if (index < 1 || index > program->instruction_count - 3) {
+        return false;
+    }
+    const USILInstruction *code = &program->instructions[index - 1];
+    if (!compiler_instruction_shape(&code[0], USIL_OP_MAX, 3) ||
+        !compiler_instruction_shape(&code[1], USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(&code[2], USIL_OP_MOV, 2) ||
+        !compiler_instruction_shape(&code[3], USIL_OP_RET, 0)) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        for (int operand = 0; operand < code[item].operand_count; ++operand) {
+            const DXBCOperand *value = &code[item].operands[operand];
+            if ((value->type != OPERAND_TYPE_IMMEDIATE32 &&
+                    !compiler_static_register_operand(program, value)) ||
+                value->extended_token_count || value->extended_tokens) {
+                return false;
+            }
+        }
+    }
+    const int color = code[0].operands[0].register_index;
+    const int residual = code[1].operands[1].register_index;
+    const int output = code[1].operands[0].register_index;
+    return color != residual &&
+           compiler_destination(&code[0].operands[0], OPERAND_TYPE_TEMP, color, HLSL_XYZ_MASK) &&
+           compiler_vector4_source(&code[0].operands[1], OPERAND_TYPE_TEMP, color, xyzx) &&
+           compiler_screen_literal4(&code[0].operands[2], zero) &&
+           compiler_destination(&code[1].operands[0], OPERAND_TYPE_OUTPUT, output, HLSL_XYZ_MASK) &&
+           compiler_vector4_source(&code[1].operands[1], OPERAND_TYPE_TEMP, residual, xyzx) &&
+           compiler_screen_literal4(&code[1].operands[2], code[1].operands[2].imm_values) &&
+           compiler_vector4_source(&code[1].operands[3], OPERAND_TYPE_TEMP, color, xyzx) &&
+           compiler_destination(&code[2].operands[0], OPERAND_TYPE_OUTPUT, output, 128) &&
+           compiler_plain_operand(&code[2].operands[1]) &&
+           code[2].operands[1].type == OPERAND_TYPE_IMMEDIATE32 &&
+           code[2].operands[1].imm_value_count == 1 &&
+           code[2].operands[1].immediate_word_count == 1 &&
+           code[2].operands[1].imm_values[0] == UINT32_C(0x3f800000) &&
+           code[2].operands[1].immediate_words[0] == UINT32_C(0x3f800000);
+}
+
 /* A three-lane accumulation followed by a distinct source residual must
  * remain a vector output expression. Scalar assignments give FXC separate
  * channel value identities and can also change earlier sample scheduling.
@@ -4918,6 +4974,9 @@ bool hlsl_compiler_literal_vector_output_matches(const USILProgram *program, int
         program->instruction_count > program->instruction_alloc ||
         index > program->instruction_count - 2) {
         return false;
+    }
+    if (compiler_clamped_literal_output(program, index)) {
+        return true;
     }
     const USILInstruction *mul = &program->instructions[index - 2];
     const USILInstruction *accumulation = mul + 1;
