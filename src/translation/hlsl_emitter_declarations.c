@@ -1613,6 +1613,122 @@ void emit_comments_and_icb(HLSLEmitterContext* ctx) {
   }
 }
 
+static bool emit_cbuffer_padding(
+    HLSLEmitterContext *ctx, int reg, uint32_t *cursor, uint32_t end, bool emit) {
+    while (*cursor < end) {
+        const uint32_t available = 4u - *cursor % 16u / 4u;
+        const uint32_t remaining = (end - *cursor) / 4u;
+        const uint32_t width = remaining < available ? remaining : available;
+        char name[64];
+        if (!width || !hlsl_format_checked(ctx,
+                          name,
+                          sizeof(name),
+                          width == 4 ? "cb%d_%u" : "cb%d_pad_%u",
+                          reg,
+                          width == 4 ? *cursor / 16u : *cursor)) {
+            return false;
+        }
+        if (!emit && (!hlsl_high_level_name_available(ctx, name) ||
+                         (ctx->preferred_input_struct_name &&
+                             !strcmp(ctx->preferred_input_struct_name, name)) ||
+                         (ctx->preferred_output_struct_name &&
+                             !strcmp(ctx->preferred_output_struct_name, name)))) {
+            return false;
+        }
+        if (emit) {
+            if (width == 1) {
+                sb_appendf(ctx->sb, "    float %s;\n", name);
+            } else {
+                sb_appendf(ctx->sb, "    float%u %s;\n", width, name);
+            }
+        }
+        *cursor += width * 4u;
+    }
+    return sb_ok(ctx->sb);
+}
+
+/* Explicit packoffset changes the selected compiler's scalar IEQ source
+ * ordering. Use natural packing only for a prepared affine geometry plan
+ * whose named scalar/vector fields have the same physical layout. Gaps and
+ * the reflection tail remain explicit fields, never omitted bytes. */
+static bool affine_cbuffer_natural_packing(
+    HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
+    if (!ctx->geometry_affine_plan || !layout->has_serialized_authority ||
+        !layout->has_reflection_size_authority || layout->raw_storage ||
+        layout->row_struct_storage || layout->compact_global_layout || layout->is_globals ||
+        layout->is_unity_builtin || layout->variable_count <= 0 ||
+        (layout->reflection_size_bytes & 15u)) {
+        return false;
+    }
+    uint32_t end = 0;
+    for (int index = 0; index < layout->variable_count; ++index) {
+        const TempVariable *field = &layout->variables[index];
+        if ((field->authority != CBUFFER_AUTHORITY_STAGE &&
+                field->authority != CBUFFER_AUTHORITY_COMMON) ||
+            field->is_matrix || field->matrix_array_size || field->rows != 1 || field->dim < 1 ||
+            field->dim > 4 || field->type > 2 || field->byte_size != field->dim * 4u ||
+            (field->byte_offset & 3u) || field->byte_offset < end ||
+            field->byte_offset > layout->reflection_size_bytes ||
+            field->byte_size > layout->reflection_size_bytes - field->byte_offset ||
+            field->byte_offset % 16u + field->byte_size > 16u) {
+            return false;
+        }
+        end = field->byte_offset + field->byte_size;
+    }
+    bool cbuffer_first = false;
+    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+        const USILInstruction *instruction = &ctx->program->instructions[index];
+        if (instruction->opcode != USIL_OP_IEQ || instruction->operand_count != 3 ||
+            get_mask_component_count(instruction->operands[0].destination_mask) != 1) {
+            continue;
+        }
+        for (int source = 1; source <= 2; ++source) {
+            const DXBCOperand *operand = &instruction->operands[source];
+            const DXBCOperand *literal = &instruction->operands[3 - source];
+            if (operand->type != OPERAND_TYPE_CONSTANT_BUFFER ||
+                operand->register_index != layout->reg ||
+                literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->imm_value_count != 1 ||
+                operand->register_index_dim != 2 || !operand->index_has_immediate[0] ||
+                !operand->index_has_immediate[1] || operand->index_representations[0] ||
+                operand->index_representations[1] || operand->rel_op0 || operand->rel_op1 ||
+                operand->rel_op2 || operand->has_abs || operand->has_neg ||
+                operand->min_precision || operand->index_values[1] >= (uint32_t)layout->row_count) {
+                continue;
+            }
+            int destination_lane = 0;
+            while (destination_lane < 4 &&
+                   !(instruction->operands[0].destination_mask & (16 << destination_lane))) {
+                ++destination_lane;
+            }
+            const int lane = usil_operand_source_component(operand, destination_lane);
+            if (lane < 0) {
+                return false;
+            }
+            const uint32_t offset = (uint32_t)operand->index_values[1] * 16u + (uint32_t)lane * 4u;
+            const TempVariable *field = find_variable_at_byte(layout, offset);
+            if (!field || field->type != 1 || field->dim != 1 || field->byte_offset != offset) {
+                continue;
+            }
+            if (source != 1) {
+                return false;
+            }
+            cbuffer_first = true;
+        }
+    }
+    if (!cbuffer_first) {
+        return false;
+    }
+    uint32_t cursor = 0;
+    for (int index = 0; index < layout->variable_count; ++index) {
+        const TempVariable *field = &layout->variables[index];
+        if (!emit_cbuffer_padding(ctx, layout->reg, &cursor, field->byte_offset, false)) {
+            return false;
+        }
+        cursor = field->byte_offset + field->byte_size;
+    }
+    return emit_cbuffer_padding(ctx, layout->reg, &cursor, layout->reflection_size_bytes, false);
+}
+
 void emit_cbuffers(HLSLEmitterContext* ctx) {
   const USILProgram* program = ctx->program;
   StringBuilder* sb = ctx->sb;
@@ -1651,7 +1767,8 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
         continue;
     }
 
-    bool use_packoffset = !natural_hull_scalar && !layout->is_unity_builtin &&
+    const bool natural_affine = affine_cbuffer_natural_packing(ctx, layout);
+    bool use_packoffset = !natural_hull_scalar && !natural_affine && !layout->is_unity_builtin &&
                           layout->variable_count > 0 &&
                           !layout->is_globals;
     if (!layout->is_globals) {
@@ -1779,33 +1896,11 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
         }
 
         if (!use_packoffset && !layout->compact_global_layout) {
-          if (target_byte_offset > current_byte_offset) {
-            uint32_t diff = target_byte_offset - current_byte_offset;
-            uint32_t pad_comps = diff / 4;
-
-            while (pad_comps > 0) {
-              if (pad_comps >= 4 && (current_byte_offset % 16 == 0)) {
-                sb_appendf(sb, "    float4 cb%d_%d;\n", reg,
-                           current_byte_offset / 16);
-                current_byte_offset += 16;
-                pad_comps -= 4;
-              } else if (pad_comps >= 3 && (current_byte_offset % 16 <= 4)) {
-                sb_appendf(sb, "    float3 cb%d_pad_%d;\n", reg,
-                           current_byte_offset);
-                current_byte_offset += 12;
-                pad_comps -= 3;
-              } else if (pad_comps >= 2 && (current_byte_offset % 16 <= 8)) {
-                sb_appendf(sb, "    float2 cb%d_pad_%d;\n", reg,
-                           current_byte_offset);
-                current_byte_offset += 8;
-                pad_comps -= 2;
-              } else {
-                sb_appendf(sb, "    float cb%d_pad_%d;\n", reg,
-                           current_byte_offset);
-                current_byte_offset += 4;
-                pad_comps -= 1;
-              }
-            }
+          if (!emit_cbuffer_padding(ctx, reg, &current_byte_offset, target_byte_offset, true)) {
+            fail_cbuffer_location(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                HLSL_EMIT_PHASE_CBUFFER_EMISSION, HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT,
+                i, field_index);
+            return;
           }
         }
 
@@ -1941,30 +2036,11 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
                        reg, last_reg);
           }
         } else {
-          uint32_t diff = total_size_bytes - current_byte_offset;
-          uint32_t pad_comps = diff / 4;
-          while (pad_comps > 0) {
-              if (pad_comps >= 4 && (current_byte_offset % 16 == 0)) {
-              sb_appendf(sb, "    float4 cb%d_%d;\n", reg,
-                         current_byte_offset / 16);
-              current_byte_offset += 16;
-              pad_comps -= 4;
-            } else if (pad_comps >= 3 && (current_byte_offset % 16 <= 4)) {
-              sb_appendf(sb, "    float3 cb%d_pad_%d;\n", reg,
-                         current_byte_offset);
-              current_byte_offset += 12;
-              pad_comps -= 3;
-            } else if (pad_comps >= 2 && (current_byte_offset % 16 <= 8)) {
-              sb_appendf(sb, "    float2 cb%d_pad_%d;\n", reg,
-                         current_byte_offset);
-              current_byte_offset += 8;
-              pad_comps -= 2;
-            } else {
-              sb_appendf(sb, "    float cb%d_pad_%d;\n", reg,
-                         current_byte_offset);
-              current_byte_offset += 4;
-              pad_comps -= 1;
-            }
+          if (!emit_cbuffer_padding(ctx, reg, &current_byte_offset, total_size_bytes, true)) {
+            fail_cbuffer_location(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                HLSL_EMIT_PHASE_CBUFFER_EMISSION, HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT,
+                i, -1);
+            return;
           }
         }
       }

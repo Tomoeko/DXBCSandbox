@@ -91,7 +91,8 @@ static bool verify_positive(const char *name) {
     }
     CHECK(emitted);
     CHECK(strstr(source.buf, "float3 dxbc_affine_mix("));
-    const bool indexed_projection = !strcmp(name, "stereo") || !strcmp(name, "uniform");
+    const bool indexed_projection =
+        !strcmp(name, "stereo") || !strcmp(name, "uniform") || !strcmp(name, "packing");
     CHECK(strstr(source.buf,
         indexed_projection ? "float4 dxbc_affine_project(float3 p, uint matrix_index)"
                            : "float4 dxbc_affine_project(float3 p)"));
@@ -491,10 +492,88 @@ static bool verify_uniform_boundaries(void) {
     return true;
 }
 
+static bool verify_natural_control_packing(const char *name) {
+    Fixture fixture;
+    CHECK(fixture_load(&fixture, name));
+    const bool sparse = !strcmp(name, "packing");
+    SerializedVariable variables[3] = {
+        {.name = "displacementScale", .layout = {sparse ? 32 : 0, 0, 0, 4, 0, 0}},
+        {.name = "pattern", .layout = {sparse ? 60 : 16, 0, 1, 1, 0, 0}},
+        {.name = "viewIndex", .layout = {sparse ? 64 : 20, 0, 1, 1, 0, 0}}};
+    SerializedConstantBuffer buffer = {
+        .name = "ControlInputs", .size = sparse ? 112 : 32, .var_count = 3, .variables = variables};
+    SerializedResourceParam binding = {
+        .name = buffer.name, .bind_type = SERIALIZED_RESOURCE_CONSTANT_BUFFER, .bind_index = 5};
+    SerializedProgramParameters parameters = {
+        .cb_count = 1, .constant_buffers = &buffer, .res_count = 1, .resources = &binding};
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, &parameters, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "float4 displacementScale;"));
+        CHECK(strstr(source.buf, "int pattern;") && strstr(source.buf, "int viewIndex;"));
+        CHECK(!strstr(source.buf, "pattern : packoffset") &&
+              quality.classification != HLSL_SOURCE_QUALITY_CLEAN);
+        if (sparse) {
+            CHECK(strstr(source.buf, "float4 cb5_0;") && strstr(source.buf, "float4 cb5_1;"));
+            CHECK(strstr(source.buf, "float3 cb5_pad_48;") &&
+                  strstr(source.buf, "float3 cb5_pad_68;"));
+            CHECK(strstr(source.buf, "float4 cb5_5;") && strstr(source.buf, "float4 cb5_6;"));
+        }
+        sb_free(&source);
+        options.source_quality = NULL;
+
+        /* A literal-first target needs its existing explicit-packing route. */
+        USILInstruction *comparison = &fixture.program.instructions[0];
+        CHECK(comparison->opcode == USIL_OP_IEQ &&
+              comparison->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER);
+        const DXBCOperand original = comparison->operands[1];
+        comparison->operands[1] = comparison->operands[2];
+        comparison->operands[2] = original;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, &parameters, NULL, NULL, &options));
+        CHECK(strstr(source.buf,
+            sparse ? "int pattern : packoffset(c3.w)" : "int pattern : packoffset(c1)"));
+        sb_free(&source);
+        comparison->operands[2] = comparison->operands[1];
+        comparison->operands[1] = original;
+
+        if (sparse) {
+            const char *reserved[] = {"cb5_pad_48", "cb5_6"};
+            for (unsigned mutation = 0; mutation < 4; ++mutation) {
+                if (mutation < 2) {
+                    variables[0].name = mutation ? "cb5_pad_68" : "cb5_0";
+                } else {
+                    options.reserved_preprocessor_identifiers = &reserved[mutation - 2];
+                    options.reserved_preprocessor_identifier_count = 1;
+                }
+                sb_init(&source);
+                sb_append(&source, "preserved output\n");
+                CHECK(hlsl_emit_with_options(
+                    &fixture.program, &source, &parameters, NULL, NULL, &options));
+                CHECK(!strncmp(source.buf, "preserved output\n", strlen("preserved output\n")));
+                CHECK(strstr(source.buf, "int pattern : packoffset(c3.w)"));
+                sb_free(&source);
+                variables[0].name = "displacementScale";
+                options.reserved_preprocessor_identifiers = NULL;
+                options.reserved_preprocessor_identifier_count = 0;
+            }
+        }
+    }
+    fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return verify_positive("blend") && verify_positive("tagged") && verify_positive("indexed") &&
                    verify_positive("integer") && verify_positive("stereo") &&
-                   verify_positive("uniform") && verify_uniform_boundaries() &&
+                   verify_positive("uniform") && verify_positive("packing") &&
+                   verify_natural_control_packing("uniform") &&
+                   verify_natural_control_packing("packing") && verify_uniform_boundaries() &&
                    verify_integer_copy_provenance() && verify_stereo_boundaries() &&
                    verify_named_projection("stereo") && verify_named_projection("uniform") &&
                    verify_negative("stereo_offset_escape") && verify_negative("relative_escape") &&
