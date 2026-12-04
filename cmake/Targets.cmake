@@ -97,6 +97,9 @@ set(DXBC_SOURCES
     src/translation/hlsl_geometry_flow.c
     src/translation/hlsl_affine_expression.c
     src/translation/hlsl_scalar_value.c
+    src/translation/hlsl_product_order.c
+    src/translation/hlsl_lut_scale.c
+    src/translation/hlsl_uv_rotation.c
     src/translation/hlsl_packed_division.c
     src/translation/hlsl_dot_pair.c
     src/translation/hlsl_texture_blend.c

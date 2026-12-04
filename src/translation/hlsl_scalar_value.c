@@ -32,6 +32,14 @@ bool hlsl_scalar_register(HLSLEmitterContext *ctx, const DXBCOperand *operand) {
                !is_register_decomposed(ctx, operand->register_index));
 }
 
+static bool definition_matches(
+    HLSLEmitterContext *ctx, int definition, int operand, int reg, int component, int variable) {
+    const DXBCOperand *destination = &ctx->program->instructions[definition].operands[operand];
+    return destination->type == OPERAND_TYPE_TEMP && destination->register_index == reg &&
+           (usil_operand_destination_lane_mask(destination) & (1u << component)) &&
+           hlsl_scalar_variable(ctx, definition, operand, component) == variable;
+}
+
 bool hlsl_scalar_value(
     HLSLEmitterContext *ctx, int instruction, int operand, int lane, HLSLScalarValue *value) {
     const DXBCOperand *source = &ctx->program->instructions[instruction].operands[operand];
@@ -50,12 +58,19 @@ bool hlsl_scalar_value(
             return false;
         }
         if (definition >= 0) {
-            const DXBCOperand *destination = &ctx->program->instructions[definition].operands[0];
-            if (destination->type != OPERAND_TYPE_TEMP ||
-                destination->register_index != source->register_index ||
-                !(usil_operand_destination_lane_mask(destination) & (1u << component)) ||
-                hlsl_scalar_variable(ctx, definition, 0, component) != variable) {
-                return false;
+            if (!definition_matches(
+                    ctx, definition, 0, source->register_index, component, variable)) {
+                /* SINCOS and the integer multi-output operations can define
+                 * this value through their second destination. */
+                const USILInstruction *producer = ctx->program->instructions + definition;
+                USILOperandUseInfo use;
+                if (producer->operand_count < 2 ||
+                    !usil_instruction_operand_use(ctx->program, producer, 1, &use) ||
+                    use.use != USIL_OPERAND_USE_DESTINATION ||
+                    !definition_matches(
+                        ctx, definition, 1, source->register_index, component, variable)) {
+                    return false;
+                }
             }
         }
     }

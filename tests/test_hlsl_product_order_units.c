@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "translation/hlsl_product_order.h"
+#include "test_hlsl_analysis_fixture.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
+} } while (0)
+
+static bool check_guards(USILProgram *program, bool blend) {
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx);
+    int product = -1;
+    int difference = -1;
+    int alpha = -1;
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (hlsl_product_order_preserves_shared(ctx, index)) {
+            CHECK(product < 0);
+            product = index;
+        }
+        if (hlsl_product_order_explicit_blend(ctx, index)) {
+            CHECK(difference < 0);
+            difference = index;
+        }
+        const USILInstruction *instruction = program->instructions + index;
+        if (instruction->opcode == USIL_OP_MAD && instruction->operand_count == 4 &&
+            instruction->operands[3].type == OPERAND_TYPE_CONSTANT_BUFFER &&
+            instruction->operands[3].has_neg) {
+            alpha = index;
+        }
+    }
+    CHECK(product >= 0 && (blend ? difference >= 0 : alpha >= 0));
+    CHECK(!hlsl_product_order_preserves_shared(ctx, -1));
+    CHECK(!hlsl_product_order_preserves_shared(ctx, program->instruction_count));
+    CHECK(!hlsl_product_order_explicit_blend(ctx, -1));
+    USILInstruction *instruction = program->instructions + product;
+    instruction->precise_mask = 1;
+    CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+    instruction->precise_mask = 0;
+    instruction->saturate = true;
+    CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+    instruction->saturate = false;
+    ctx->skip_instruction[product] = true;
+    CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+    ctx->skip_instruction[product] = false;
+    const int block = ctx->cfg.instruction_block[product];
+    ctx->cfg.instruction_block[product] = -1;
+    CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+    ctx->cfg.instruction_block[product] = block;
+    for (int operand = 1; operand < 3; ++operand) {
+        instruction->operands[operand].has_abs = true;
+        CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+        instruction->operands[operand].has_abs = false;
+    }
+    if (blend) {
+        CHECK(instruction->operands[0].destination_mask == (32 | 64 | 128));
+        for (int index = difference; index <= difference + 1; ++index) {
+            program->instructions[index].precise_mask = 1;
+            CHECK(!hlsl_product_order_explicit_blend(ctx, difference));
+            program->instructions[index].precise_mask = 0;
+            ctx->skip_instruction[index] = true;
+            CHECK(!hlsl_product_order_explicit_blend(ctx, difference));
+            ctx->skip_instruction[index] = false;
+        }
+        DXBCOperand *source = &program->instructions[difference].operands[1];
+        source->has_neg = false;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, difference));
+        source->has_neg = true;
+        CHECK(hlsl_product_order_explicit_blend(ctx, difference));
+    } else {
+        CHECK(program->instructions[alpha + 2].opcode == USIL_OP_DISCARD);
+        program->instructions[alpha + 2].condition_test = DXBC_INSTRUCTION_TEST_ZERO;
+        CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+        program->instructions[alpha + 2].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        DXBCOperand *threshold = &program->instructions[alpha].operands[3];
+        threshold->index_has_immediate[1] = false;
+        CHECK(!hlsl_product_order_preserves_shared(ctx, product));
+        threshold->index_has_immediate[1] = true;
+    }
+    CHECK(hlsl_product_order_preserves_shared(ctx, product));
+    test_hlsl_analysis_destroy(ctx);
+
+    /* Equal mathematical factors in the opposite decoded order are outside
+     * this source-order contract, even with fresh SSA and dominance. */
+    const DXBCOperand first = instruction->operands[1];
+    const DXBCOperand second = instruction->operands[2];
+    instruction->operands[1] = second;
+    instruction->operands[2] = first;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_preserves_shared(ctx, product));
+    if (blend) {
+        CHECK(!hlsl_product_order_explicit_blend(ctx, difference));
+    }
+    test_hlsl_analysis_destroy(ctx);
+    instruction->operands[1] = first;
+    instruction->operands[2] = second;
+    return true;
+}
+
+static bool check_emission(USILProgram *program, bool blend) {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, blend ? "mad(-" : "clip("));
+        StringBuilder repeated;
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    return true;
+}
+
+static bool check_fixture(unsigned model, bool blend) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_product_order_%s_sm%u.dxbc.b64",
+        DXBC_PRODUCT_FIXTURE_DIRECTORY,
+        blend ? "blend" : "alpha",
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(check_guards(&fixture.program, blend) && check_emission(&fixture.program, blend));
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+int main(void) {
+    return check_fixture(4, false) && check_fixture(5, false) && check_fixture(4, true) &&
+                   check_fixture(5, true)
+               ? 0
+               : 1;
+}

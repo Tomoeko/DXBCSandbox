@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef HLSL_PRODUCT_ORDER_H
+#define HLSL_PRODUCT_ORDER_H
+
+#include "translation/hlsl_emitter_internal.h"
+
+/* Private source choices for a retained product reused by an alpha test or
+ * color blend. Require current CFG/SSA/use-def analysis; do not move or remove
+ * instructions and grant no certificate. Searches are bounded. */
+bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
+
+#endif

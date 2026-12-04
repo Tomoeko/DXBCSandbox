@@ -357,6 +357,24 @@ if(BUILD_TESTING)
     target_sources(test_hlsl_packed_division_units PRIVATE tests/test_fixture.c)
     target_compile_definitions(test_hlsl_packed_division_units PRIVATE
         DXBC_DIVISION_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_uv_rotation_units
+        tests/test_hlsl_uv_rotation_units.c hlsl_uv_rotation_units)
+    target_sources(test_hlsl_uv_rotation_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_uv_rotation_units PRIVATE
+        DXBC_ROTATION_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_lut_scale_units
+        tests/test_hlsl_lut_scale_units.c hlsl_lut_scale_units)
+    target_sources(test_hlsl_lut_scale_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_lut_scale_units PRIVATE
+        DXBC_LUT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_product_order_units
+        tests/test_hlsl_product_order_units.c hlsl_product_order_units)
+    target_sources(test_hlsl_product_order_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_product_order_units PRIVATE
+        DXBC_PRODUCT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_bitfield_sum_units
         tests/test_hlsl_bitfield_sum_units.c hlsl_bitfield_sum_units)
     target_sources(test_hlsl_bitfield_sum_units PRIVATE tests/test_fixture.c)

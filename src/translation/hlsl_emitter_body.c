@@ -8,6 +8,7 @@
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_dot_pair.h"
+#include "hlsl_uv_rotation.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
@@ -2301,6 +2302,15 @@ void emit_instructions(HLSLEmitterContext* ctx) {
   }
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
+    const int rotation = hlsl_uv_rotation_instruction(ctx, i);
+    if (rotation < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (rotation > 0) {
+      continue;
+    }
     const int dot_pair = hlsl_dot_pair_instruction(ctx, i);
     if (dot_pair < 0) {
       hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,

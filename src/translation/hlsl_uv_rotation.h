@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef HLSL_UV_ROTATION_H
+#define HLSL_UV_ROTATION_H
+
+#include "translation/hlsl_emitter_internal.h"
+
+/* Optional six-instruction rotation inverse over current CFG/SSA analysis.
+ * Owns both trig outputs and all scratch lanes; unrelated uses reject the lift.
+ * This grants no certificate. prepare owns its plan; disposal is repeatable. */
+bool hlsl_uv_rotation_matches(HLSLEmitterContext *ctx, int first);
+bool hlsl_uv_rotation_prepare(HLSLEmitterContext *ctx);
+void hlsl_uv_rotation_dispose(HLSLEmitterContext *ctx);
+/* 1: emitted, 0: ordinary instruction, -1: emission failed. */
+int hlsl_uv_rotation_instruction(HLSLEmitterContext *ctx, int instruction);
+
+#endif

@@ -1649,12 +1649,13 @@ static bool emit_cbuffer_padding(
 }
 
 /* Explicit packoffset changes the selected compiler's scalar comparison
- * ordering. Prepared geometry/threshold plans may use natural packing only
- * when named scalar/vector fields preserve the complete physical layout.
+ * ordering. Prepared geometry, threshold, or rotation plans may use natural
+ * packing only when named scalar/vector fields preserve the complete physical layout.
  * Gaps and the reflection tail remain fields, never omitted bytes. */
 static bool compiler_cbuffer_natural_packing(
     HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
-    if ((!ctx->geometry_affine_plan && !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg)) ||
+    if ((!ctx->geometry_affine_plan && !ctx->uv_rotation_plan &&
+            !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg)) ||
         !layout->has_serialized_authority ||
         !layout->has_reflection_size_authority || layout->raw_storage ||
         layout->row_struct_storage || layout->compact_global_layout || layout->is_globals ||

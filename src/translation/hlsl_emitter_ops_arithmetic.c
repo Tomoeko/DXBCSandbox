@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "translation/hlsl_emitter_internal.h"
+#include "hlsl_lut_scale.h"
+#include "hlsl_product_order.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -292,6 +294,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           break;
         }
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
+        if (hlsl_product_order_preserves_shared(ctx, i)) {
+          swap = false;
+        }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
@@ -314,6 +319,25 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         if (ctx->saved_mul_id[i] != 0) {
           hlsl_format_checked(ctx, rhs_expr, rhs_len, "dxbc_saved_mul%d + %s",
                    ctx->saved_mul_id[i] - 1, src2);
+          break;
+        }
+        uint32_t reciprocal;
+        if (hlsl_lut_scale_reciprocal(ctx, i, &reciprocal)) {
+          DXBCOperand scale = inst->operands[2];
+          scale.imm_value_count = 1;
+          scale.immediate_word_count = 1;
+          scale.imm_values[0] = reciprocal;
+          scale.immediate_words[0] = reciprocal;
+          char reciprocal_text[128];
+          format_operand_hlsl(ctx, &scale, false, false, 16, false,
+                               reciprocal_text, sizeof(reciprocal_text));
+          /* Retain the pre-folded atlas scale so FXC keeps the later saturation. */
+          hlsl_format_checked(ctx, rhs_expr, rhs_len, "(%s - %s * %s) + %s",
+                               src0, src0, reciprocal_text, src2);
+          break;
+        }
+        if (hlsl_product_order_explicit_blend(ctx, i)) {
+          hlsl_format_checked(ctx, rhs_expr, rhs_len, "mad(%s, %s, %s)", src0, src1, src2);
           break;
         }
         if (src1[0] == '-' && src0[0] != '-') {

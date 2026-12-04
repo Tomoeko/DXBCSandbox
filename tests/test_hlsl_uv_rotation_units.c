@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "dxbc/dxbc_document.h"
+#include "dxbc/dxbc_stage_contract.h"
+#include "translation/hlsl_uv_rotation.h"
+#include "translation/hlsl_scalar_value.h"
+#include "translation/hlsl_source_quality.h"
+#include "test_hlsl_analysis_fixture.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
+} } while (0)
+
+static void dispose_analysis(HLSLEmitterContext *ctx) {
+    hlsl_uv_rotation_dispose(ctx);
+    hlsl_uv_rotation_dispose(ctx);
+    test_hlsl_analysis_destroy(ctx);
+}
+
+static bool check_guards(USILProgram *program) {
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_uv_rotation_matches(ctx, 0));
+    CHECK(!hlsl_uv_rotation_matches(ctx, -1));
+    CHECK(!hlsl_uv_rotation_matches(ctx, program->instruction_count));
+    HLSLScalarValue cosine;
+    CHECK(hlsl_scalar_value(ctx, 3, 2, 0, &cosine));
+    CHECK(ctx->ssa.ssa_var_defs[cosine.variable] == 0);
+    CHECK(cosine.operand.register_index == program->instructions[0].operands[1].register_index);
+    const int slot = (3 * DXBC_MAX_OPERANDS + 2) * 4;
+    ctx->ssa.operand_ssa_vars[slot] = ctx->ssa.operand_ssa_vars[0];
+    CHECK(!hlsl_scalar_value(ctx, 3, 2, 0, &cosine));
+    CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+    ctx->ssa.operand_ssa_vars[slot] = cosine.variable;
+    CHECK(hlsl_uv_rotation_matches(ctx, 0));
+    for (int node = 0; node < 6; ++node) {
+        USILInstruction *instruction = program->instructions + node;
+        instruction->saturate = true;
+        CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+        instruction->saturate = false;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+        instruction->precise_mask = 0;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+        ctx->cfg.instruction_block[node] = block;
+        for (int operand = 0; operand < instruction->operand_count; ++operand) {
+            DXBCOperand *value = instruction->operands + operand;
+            value->min_precision = 1;
+            CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+            value->min_precision = 0;
+        }
+    }
+    DXBCOperand *literal = &program->instructions[1].operands[2];
+    for (unsigned word = 0; word < 4; ++word) {
+        literal->imm_values[word] ^= 1;
+        literal->immediate_words[word] ^= 1;
+        CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+        literal->imm_values[word] ^= 1;
+        literal->immediate_words[word] ^= 1;
+    }
+    DXBCOperand *write = &program->instructions[0].operands[1];
+    const DXBCOperand saved = *write;
+    *write = program->instructions[0].operands[0];
+    CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+    *write = saved;
+    program->has_parsed_signature_authority = false;
+    CHECK(!hlsl_uv_rotation_matches(ctx, 0));
+    program->has_parsed_signature_authority = true;
+    CHECK(hlsl_uv_rotation_matches(ctx, 0));
+    dispose_analysis(ctx);
+
+    /* A later texture coordinate may not observe the suppressed cosine. */
+    DXBCOperand *coordinate = &program->instructions[6].operands[1];
+    const DXBCOperand original = *coordinate;
+    coordinate->register_index = saved.register_index;
+    coordinate->index_values[0] = (unsigned)saved.register_index;
+    coordinate->swizzle_mode = 2;
+    coordinate->swizzle[0] = 0;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_uv_rotation_matches(ctx, 0));
+    dispose_analysis(ctx);
+    *coordinate = original;
+    return true;
+}
+
+static bool check_emission(USILProgram *program) {
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "float2 dxbc_uv_point_0 = "));
+        CHECK(strstr(source.buf, "dxbc_uv_point_0.x * dxbc_uv_cosine_0 - "));
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        StringBuilder repeated;
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+        const char *reserved = "dxbc_uv_point_0";
+        options.reserved_preprocessor_identifiers = &reserved;
+        options.reserved_preprocessor_identifier_count = 1;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "float2 dxbc_uv_point_0_1 = "));
+        sb_free(&source);
+    }
+    return true;
+}
+
+static bool check_fixture(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_uv_rotation_sm%u.dxbc.b64",
+        DXBC_ROTATION_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(check_guards(&fixture.program) && check_emission(&fixture.program));
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+static bool check_named_packing(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_uv_rotation_packing_sm%u.dxbc.b64",
+        DXBC_ROTATION_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    SerializedVariable variables[] = {{.name = "tint", .layout = {32, 0, 0, 4, 0, 0}},
+        {.name = "selector", .layout = {60, 0, 1, 1, 0, 0}},
+        {.name = "shift", .layout = {64, 0, 0, 1, 0, 0}}};
+    SerializedConstantBuffer buffer = {
+        .name = "RotationInputs", .size = 80, .var_count = 3, .variables = variables};
+    SerializedResourceParam binding = {
+        .name = buffer.name, .bind_type = SERIALIZED_RESOURCE_CONSTANT_BUFFER, .bind_index = 5};
+    SerializedProgramParameters parameters = {
+        .cb_count = 1, .constant_buffers = &buffer, .res_count = 1, .resources = &binding};
+    USILInstruction *comparison = NULL;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        if (fixture.program.instructions[index].opcode == USIL_OP_IEQ) {
+            comparison = &fixture.program.instructions[index];
+            break;
+        }
+    }
+    CHECK(comparison && comparison->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        for (unsigned common = 0; common < 2; ++common) {
+            HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+            options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+            const SerializedProgramParameters *stage_parameters = common ? NULL : &parameters;
+            const SerializedProgramParameters *common_parameters = common ? &parameters : NULL;
+            StringBuilder source;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(
+                &fixture.program, &source, stage_parameters, common_parameters, NULL, &options));
+            CHECK(strstr(source.buf, "float2 dxbc_uv_point_0 = "));
+            CHECK(strstr(source.buf, "float4 tint;") && strstr(source.buf, "int selector;") &&
+                  strstr(source.buf, "float shift;"));
+            CHECK(strstr(source.buf, "float4 cb5_0;") && strstr(source.buf, "float4 cb5_1;") &&
+                  strstr(source.buf, "float3 cb5_pad_48;") &&
+                  strstr(source.buf, "float3 cb5_pad_68;"));
+            CHECK(!strstr(source.buf, "packoffset"));
+            sb_free(&source);
+
+            const DXBCOperand first = comparison->operands[1];
+            comparison->operands[1] = comparison->operands[2];
+            comparison->operands[2] = first;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(
+                &fixture.program, &source, stage_parameters, common_parameters, NULL, &options));
+            CHECK(strstr(source.buf, "int selector : packoffset(c3.w)"));
+            sb_free(&source);
+            comparison->operands[2] = comparison->operands[1];
+            comparison->operands[1] = first;
+
+            DXBCOperand *center = &fixture.program.instructions[1].operands[2];
+            center->imm_values[1] ^= 1;
+            center->immediate_words[1] ^= 1;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(
+                &fixture.program, &source, stage_parameters, common_parameters, NULL, &options));
+            CHECK(!strstr(source.buf, "float2 dxbc_uv_point_0 = ") &&
+                  strstr(source.buf, "int selector : packoffset(c3.w)"));
+            sb_free(&source);
+            center->imm_values[1] ^= 1;
+            center->immediate_words[1] ^= 1;
+        }
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+int main(void) {
+    hlsl_uv_rotation_dispose(NULL);
+    return check_fixture(4) && check_fixture(5) && check_named_packing(4) && check_named_packing(5)
+               ? 0
+               : 1;
+}
