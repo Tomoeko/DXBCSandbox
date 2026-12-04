@@ -6,15 +6,20 @@
 
 enum { PRODUCT_SEARCH_LIMIT = 256, PRODUCT_COMPONENTS = 3, HALF_CLAMP_SEARCH_LIMIT = 16 };
 
-static bool shape(
-    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int operands, int width, int negative) {
+static bool shape_with_saturation(HLSLEmitterContext *ctx,
+    int index,
+    USILOpcode opcode,
+    int operands,
+    int width,
+    int negative,
+    bool saturated) {
     if (index < 0 || index >= ctx->program->instruction_count) {
         return false;
     }
     const USILInstruction *instruction = ctx->program->instructions + index;
     const DXBCOperand *destination = &instruction->operands[0];
     if (instruction->opcode != opcode || instruction->operand_count != operands ||
-        instruction->saturate || instruction->precise_mask ||
+        instruction->saturate != saturated || instruction->precise_mask ||
         instruction->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index] ||
         destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
         (destination->destination_mask & ~240) ||
@@ -27,6 +32,11 @@ static bool shape(
         }
     }
     return true;
+}
+
+static bool shape(
+    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int operands, int width, int negative) {
+    return shape_with_saturation(ctx, index, opcode, operands, width, negative, false);
 }
 
 static bool values(
@@ -210,6 +220,26 @@ bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int index)
     bool consumed = false;
     for (int node = blend; node <= blend + 1; ++node) {
         const DXBCOperand *factor = ctx->program->instructions[node].operands + 2;
+        if (node == blend && factor->type == OPERAND_TYPE_TEMP) {
+            const DXBCOperand *code = ctx->program->instructions[index].operands;
+            HLSLScalarValue weight[PRODUCT_COMPONENTS];
+            HLSLScalarValue retained[PRODUCT_COMPONENTS];
+            if (code[0].destination_mask != 112 || code[2].type != OPERAND_TYPE_TEMP ||
+                code[0].register_index != code[2].register_index ||
+                !values(ctx, index, 2, retained) || !values(ctx, node, 2, weight) ||
+                !hlsl_scalar_equal(weight, weight + 1) || !hlsl_scalar_equal(weight, weight + 2) ||
+                weight[0].variable < 0 || ctx->ssa.ssa_var_defs[weight[0].variable] < 0 ||
+                !values(ctx, node, 1, input)) {
+                return false;
+            }
+            for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+                if (retained[lane].component != lane) {
+                    return false;
+                }
+            }
+            consumed |= equal(product, input, 3);
+            continue;
+        }
         if (factor->type != OPERAND_TYPE_IMMEDIATE32 ||
             (factor->imm_value_count != 1 && factor->imm_value_count != 4) ||
             factor->imm_value_count != factor->immediate_word_count ||
@@ -974,7 +1004,7 @@ static bool color_carrier_pair(HLSLEmitterContext *ctx, int first) {
            literal_lanes == usil_operand_destination_lane_mask(&code[-1].operands[0]);
 }
 
-static bool canonical_color_carrier(HLSLEmitterContext *ctx, int index) {
+static bool contiguous_color_carrier(HLSLEmitterContext *ctx, int index) {
     if (index < 1 || !shape(ctx, index - 1, USIL_OP_MOV, 2, 3, -1) ||
         !shape(ctx, index, USIL_OP_MUL, 3, 3, -1) || ctx->cfg.instruction_block[index] < 0 ||
         ctx->cfg.instruction_block[index] != ctx->cfg.instruction_block[index - 1]) {
@@ -983,10 +1013,11 @@ static bool canonical_color_carrier(HLSLEmitterContext *ctx, int index) {
     const USILInstruction *code = ctx->program->instructions + index;
     const DXBCOperand *literal = code[-1].operands + 1;
     if (code[-1].operands[0].destination_mask != 224 ||
-        code[0].operands[0].destination_mask != 112 || literal->type != OPERAND_TYPE_IMMEDIATE32 ||
-        literal->register_index_dim || literal->imm_value_count != 4 ||
-        literal->immediate_word_count != 4 || literal->imm_values[0] ||
-        literal->imm_values[1] != UINT32_C(0x3f800000)) {
+        (code[0].operands[0].destination_mask != 112 &&
+            code[0].operands[0].destination_mask != 224) ||
+        literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->register_index_dim ||
+        literal->imm_value_count != 4 || literal->immediate_word_count != 4 ||
+        literal->imm_values[0] || literal->imm_values[1] != UINT32_C(0x3f800000)) {
         return false;
     }
     for (int word = 0; word < 4; ++word) {
@@ -1007,7 +1038,8 @@ static bool canonical_color_carrier(HLSLEmitterContext *ctx, int index) {
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
         if (factor[lane].operand.register_index != code[-1].operands[0].register_index ||
-            color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component != lane ||
+            color[lane].operand.type != OPERAND_TYPE_TEMP ||
+            color[lane].component != lane + (code[0].operands[0].destination_mask == 224 ? 1 : 0) ||
             color[lane].operand.register_index != code[0].operands[0].register_index ||
             color[lane].variable < 0 || ctx->ssa.ssa_var_defs[color[lane].variable] < 0) {
             return false;
@@ -1020,7 +1052,7 @@ bool hlsl_product_order_reverses_color_carrier(HLSLEmitterContext *ctx, int inde
     return hlsl_scalar_graph_supported(ctx) && index >= 0 &&
            index < ctx->program->instruction_count &&
            (color_carrier_pair(ctx, index) || color_carrier_pair(ctx, index - 1) ||
-               canonical_color_carrier(ctx, index));
+               contiguous_color_carrier(ctx, index));
 }
 
 bool hlsl_product_order_reverses_packed_sample(HLSLEmitterContext *ctx, int index) {
@@ -1282,6 +1314,27 @@ bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int index
     return false;
 }
 
+static bool buffer_component(
+    HLSLEmitterContext *ctx, const DXBCOperand *operand, int lane, int *component) {
+    const int source = usil_operand_source_component(operand, lane);
+    if (source < 0 || source > 3) {
+        return false;
+    }
+    DXBCOperand scalar = *operand;
+    scalar.has_neg = false;
+    scalar.extended_token_count = 0;
+    scalar.extended_tokens = NULL;
+    scalar.swizzle_mode = 2;
+    for (int word = 0; word < 4; ++word) {
+        scalar.swizzle[word] = (uint8_t)source;
+    }
+    if (!buffer_scalar_reference(ctx, &scalar, false)) {
+        return false;
+    }
+    *component = source;
+    return true;
+}
+
 static bool buffer_components(HLSLEmitterContext *ctx,
     const DXBCOperand *operand,
     int mask,
@@ -1294,22 +1347,11 @@ static bool buffer_components(HLSLEmitterContext *ctx,
         if (!(mask & (16 << lane))) {
             continue;
         }
-        const int component = usil_operand_source_component(operand, lane);
-        if (component < 0 || component > 3 || next >= PRODUCT_COMPONENTS) {
+        if (next >= PRODUCT_COMPONENTS ||
+            !buffer_component(ctx, operand, lane, components + next)) {
             return false;
         }
-        DXBCOperand scalar = *operand;
-        scalar.has_neg = false;
-        scalar.extended_token_count = 0;
-        scalar.extended_tokens = NULL;
-        scalar.swizzle_mode = 2;
-        for (int word = 0; word < 4; ++word) {
-            scalar.swizzle[word] = (uint8_t)component;
-        }
-        if (!buffer_scalar_reference(ctx, &scalar, false)) {
-            return false;
-        }
-        components[next++] = component;
+        ++next;
     }
     return next == PRODUCT_COMPONENTS;
 }
@@ -1684,6 +1726,25 @@ bool hlsl_product_order_fences_difference_blend(HLSLEmitterContext *ctx, int ind
            hlsl_scalar_equal(weight, input + 2);
 }
 
+bool hlsl_product_order_reverses_difference_product(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 1 ||
+        index >= ctx->program->instruction_count ||
+        !hlsl_product_order_fences_difference_blend(ctx, index - 1)) {
+        return false;
+    }
+    HLSLScalarValue left[PRODUCT_COMPONENTS];
+    HLSLScalarValue right[PRODUCT_COMPONENTS];
+    HLSLScalarValue output[PRODUCT_COMPONENTS];
+    return values(ctx, index, 1, left) && values(ctx, index, 2, right) &&
+           destinations(ctx, index, output) && left[0].operand.type == OPERAND_TYPE_TEMP &&
+           right[0].operand.type == OPERAND_TYPE_TEMP && left[0].variable >= 0 &&
+           right[0].variable >= 0 && ctx->ssa.ssa_var_defs[left[0].variable] >= 0 &&
+           ctx->ssa.ssa_var_defs[right[0].variable] >= 0 &&
+           left[0].operand.register_index == right[0].operand.register_index &&
+           left[0].operand.register_index == output[0].operand.register_index &&
+           left[0].component == output[0].component && left[0].component != right[0].component;
+}
+
 bool hlsl_product_order_fences_blend_scale(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
         index >= ctx->program->instruction_count) {
@@ -1881,33 +1942,28 @@ bool hlsl_product_order_normal_weight(HLSLEmitterContext *ctx, int index, DXBCOp
     return true;
 }
 
-bool hlsl_product_order_light_intensity(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
-    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 3 ||
-        index > ctx->program->instruction_count - 6 ||
-        !shape(ctx, index - 3, USIL_OP_SAMPLE, 4, 1, -1) ||
-        !shape(ctx, index - 2, USIL_OP_SAMPLE, 4, 1, -1) ||
-        !shape(ctx, index - 1, USIL_OP_MUL, 3, 1, -1) ||
-        !shape(ctx, index, USIL_OP_MUL, 3, 1, -1) ||
-        !shape(ctx, index + 1, USIL_OP_MUL, 3, 3, -1) ||
-        !shape(ctx, index + 2, USIL_OP_DP3, 3, 1, -1) ||
-        !shape(ctx, index + 3, USIL_OP_NE, 3, 1, -1) ||
-        !shape(ctx, index + 4, USIL_OP_MAX, 3, 1, -1) ||
-        !shape(ctx, index + 5, USIL_OP_DIV, 3, 1, -1)) {
+static bool luminance_root(HLSLEmitterContext *ctx, int index, HLSLScalarValue *root) {
+    if (index < 0 || index > ctx->program->instruction_count - 5 ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 3, -1) ||
+        !shape(ctx, index + 1, USIL_OP_DP3, 3, 1, -1) ||
+        !shape(ctx, index + 2, USIL_OP_NE, 3, 1, -1) ||
+        !shape(ctx, index + 3, USIL_OP_MAX, 3, 1, -1) ||
+        !shape(ctx, index + 4, USIL_OP_DIV, 3, 1, -1)) {
         return false;
     }
     const int block = ctx->cfg.instruction_block[index];
-    for (int offset = -3; offset < 6; ++offset) {
+    for (int offset = 0; offset < 5; ++offset) {
         if (block < 0 || ctx->cfg.instruction_block[index + offset] != block) {
             return false;
         }
     }
     const USILInstruction *code = ctx->program->instructions + index;
-    const DXBCOperand *coefficients = code[2].operands + 2;
+    const DXBCOperand *coefficients = code[1].operands + 2;
     int components[PRODUCT_COMPONENTS];
-    if (code[1].operands[0].destination_mask != 112 ||
-        !buffer_components(ctx, code[1].operands + 2, 112, components) ||
-        !literal_bits(code[3].operands + 2, 0) ||
-        !literal_bits(code[5].operands + 1, UINT32_C(0x3f800000)) ||
+    if (code[0].operands[0].destination_mask != 112 ||
+        !buffer_components(ctx, code[0].operands + 2, 112, components) ||
+        !literal_bits(code[2].operands + 2, 0) ||
+        !literal_bits(code[4].operands + 1, UINT32_C(0x3f800000)) ||
         coefficients->type != OPERAND_TYPE_IMMEDIATE32 || coefficients->register_index_dim ||
         coefficients->imm_value_count != 4 || coefficients->immediate_word_count != 4 ||
         coefficients->imm_values[3]) {
@@ -1921,40 +1977,144 @@ bool hlsl_product_order_light_intensity(HLSLEmitterContext *ctx, int index, DXBC
             return false;
         }
     }
+    HLSLScalarValue intensity[PRODUCT_COMPONENTS];
+    HLSLScalarValue color[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue luminance[PRODUCT_COMPONENTS];
+    HLSLScalarValue maximum[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, intensity) || !hlsl_scalar_equal(intensity, intensity + 1) ||
+        !hlsl_scalar_equal(intensity, intensity + 2) ||
+        intensity[0].operand.type != OPERAND_TYPE_TEMP || intensity[0].variable < 0 ||
+        ctx->ssa.ssa_var_defs[intensity[0].variable] < 0 || !destinations(ctx, index, color) ||
+        !destinations(ctx, index + 1, luminance) || !values(ctx, index + 2, 1, input) ||
+        !hlsl_scalar_equal(luminance, input) || !values(ctx, index + 3, 1, input) ||
+        !hlsl_scalar_equal(luminance, input) || !destinations(ctx, index + 3, maximum) ||
+        !values(ctx, index + 4, 2, input) || !hlsl_scalar_equal(maximum, input)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        HLSLScalarValue component;
+        if (!hlsl_scalar_value(ctx, index + 1, 1, lane, &component) ||
+            !hlsl_scalar_equal(color + lane, &component)) {
+            return false;
+        }
+    }
+    *root = intensity[0];
+    return true;
+}
+
+bool hlsl_product_order_light_intensity(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
+        index > ctx->program->instruction_count - 6 || !shape(ctx, index, USIL_OP_MUL, 3, 1, -1)) {
+        return false;
+    }
+    const bool direct = shape(ctx, index - 1, USIL_OP_SAMPLE, 4, 1, -1);
+    if (!direct && (index < 3 || !shape(ctx, index - 3, USIL_OP_SAMPLE, 4, 1, -1) ||
+                       !shape(ctx, index - 2, USIL_OP_SAMPLE, 4, 1, -1) ||
+                       !shape(ctx, index - 1, USIL_OP_MUL, 3, 1, -1))) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int offset = direct ? -1 : -3; offset < 1; ++offset) {
+        if (block < 0 || ctx->cfg.instruction_block[index + offset] != block) {
+            return false;
+        }
+    }
     HLSLScalarValue first[PRODUCT_COMPONENTS];
     HLSLScalarValue second[PRODUCT_COMPONENTS];
     HLSLScalarValue left[PRODUCT_COMPONENTS];
     HLSLScalarValue right[PRODUCT_COMPONENTS];
     HLSLScalarValue previous[PRODUCT_COMPONENTS];
     HLSLScalarValue intensity[PRODUCT_COMPONENTS];
-    HLSLScalarValue color[PRODUCT_COMPONENTS];
-    HLSLScalarValue luminance[PRODUCT_COMPONENTS];
-    HLSLScalarValue maximum[PRODUCT_COMPONENTS];
-    if (!destinations(ctx, index - 3, first) || !destinations(ctx, index - 2, second) ||
-        !values(ctx, index - 1, 1, left) || !values(ctx, index - 1, 2, right) ||
-        !((hlsl_scalar_equal(first, left) && hlsl_scalar_equal(second, right)) ||
-            (hlsl_scalar_equal(first, right) && hlsl_scalar_equal(second, left))) ||
-        !destinations(ctx, index - 1, previous) || !values(ctx, index, 2, right) ||
+    HLSLScalarValue root;
+    if (!direct && (!destinations(ctx, index - 3, first) || !destinations(ctx, index - 2, second) ||
+                       !values(ctx, index - 1, 1, left) || !values(ctx, index - 1, 2, right) ||
+                       !((hlsl_scalar_equal(first, left) && hlsl_scalar_equal(second, right)) ||
+                           (hlsl_scalar_equal(first, right) && hlsl_scalar_equal(second, left))))) {
+        return false;
+    }
+    if (!destinations(ctx, index - 1, previous) || !values(ctx, index, 2, right) ||
         !hlsl_scalar_equal(previous, right) || !values(ctx, index, 1, left) ||
         !destinations(ctx, index, intensity) || left[0].variable < 0 ||
         ctx->ssa.ssa_var_defs[left[0].variable] < 0 ||
         left[0].operand.register_index != intensity[0].operand.register_index ||
-        left[0].component != intensity[0].component || !values(ctx, index + 1, 1, right) ||
-        !hlsl_scalar_equal(intensity, right) || !hlsl_scalar_equal(intensity, right + 1) ||
-        !hlsl_scalar_equal(intensity, right + 2) || !destinations(ctx, index + 1, color) ||
-        !destinations(ctx, index + 2, luminance) || !values(ctx, index + 3, 1, right) ||
-        !hlsl_scalar_equal(luminance, right) || !values(ctx, index + 4, 1, right) ||
-        !hlsl_scalar_equal(luminance, right) || !destinations(ctx, index + 4, maximum) ||
-        !values(ctx, index + 5, 2, right) || !hlsl_scalar_equal(maximum, right)) {
+        left[0].component != intensity[0].component || !luminance_root(ctx, index + 1, &root) ||
+        ctx->cfg.instruction_block[index + 1] != block || !hlsl_scalar_equal(intensity, &root)) {
         return false;
     }
-    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
-        HLSLScalarValue component;
-        if (!hlsl_scalar_value(ctx, index + 2, 1, lane, &component) ||
-            !hlsl_scalar_equal(color + lane, &component)) {
+    *value = ctx->program->instructions[index].operands[0];
+    return true;
+}
+
+bool hlsl_product_order_shadow_value(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
+        index > ctx->program->instruction_count - 6 ||
+        !shape_with_saturation(ctx, index, USIL_OP_DP4, 3, 1, -1, true)) {
+        return false;
+    }
+    HLSLScalarValue intensity;
+    if (!luminance_root(ctx, index + 1, &intensity) ||
+        ctx->cfg.instruction_block[index] != ctx->cfg.instruction_block[index + 1]) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    for (int lane = 0; lane < 4; ++lane) {
+        HLSLScalarValue input;
+        int component;
+        if (!hlsl_scalar_value(ctx, index, 1, lane, &input) || input.variable < 0 ||
+            ctx->ssa.ssa_var_defs[input.variable] == HLSL_DEFINITION_UNKNOWN ||
+            !buffer_component(ctx, code->operands + 2, lane, &component)) {
             return false;
         }
     }
-    *value = code[0].operands[0];
+    *value = code->operands[0];
+    return true;
+}
+
+bool hlsl_product_order_preserves_color_output(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || index < 1 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index - 1, USIL_OP_MAD, 4, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *destination = code->operands;
+    const DXBCOperand *literal = code->operands + 2;
+    if (code->opcode != USIL_OP_MAD || code->operand_count != 4 || code->saturate ||
+        code->precise_mask || code->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index] || destination->type != OPERAND_TYPE_OUTPUT ||
+        destination->register_index || destination->destination_mask != 112 ||
+        destination->register_index_dim != 1 || !destination->index_has_immediate[0] ||
+        destination->index_representations[0] || destination->index_value_exceeds_int[0] ||
+        destination->index_values[0] || !literal->imm_values[0] ||
+        literal->imm_values[0] >= UINT32_C(0x38d1b718) ||
+        !vector_literal_bits(literal, 112, literal->imm_values[0]) ||
+        ctx->cfg.instruction_block[index] < 0 ||
+        ctx->cfg.instruction_block[index] != ctx->cfg.instruction_block[index - 1]) {
+        return false;
+    }
+    for (int operand = 0; operand < 4; ++operand) {
+        if (!hlsl_scalar_modifier(code->operands + operand, 0)) {
+            return false;
+        }
+    }
+    HLSLScalarValue prior[PRODUCT_COMPONENTS];
+    HLSLScalarValue color[PRODUCT_COMPONENTS];
+    HLSLScalarValue carried[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index - 1, prior) || !values(ctx, index, 3, carried) ||
+        !equal(prior, carried, 3) || !values(ctx, index, 1, color) ||
+        !values(ctx, index - 1, 3, input)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (color[lane].operand.type != OPERAND_TYPE_TEMP || color[lane].component != lane ||
+            color[lane].variable < 0 ||
+            ctx->ssa.ssa_var_defs[color[lane].variable] == HLSL_DEFINITION_UNKNOWN ||
+            prior[lane].component != lane || input[lane].operand.type != OPERAND_TYPE_TEMP ||
+            input[lane].operand.register_index != prior[lane].operand.register_index ||
+            input[lane].component != lane) {
+            return false;
+        }
+    }
     return true;
 }

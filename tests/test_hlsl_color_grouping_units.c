@@ -1188,6 +1188,106 @@ static int delayed_fog_scale_graph(USILInstruction code[32]) {
     return 17;
 }
 
+static int offset_carrier_graph(USILInstruction code[32]) {
+    const int count = canonical_carrier_graph(code);
+    code[3].operands[0] = temporary(4, 224, "xyzw");
+    code[3].operands[1] = temporary(3, 0, "yyxx");
+    code[3].operands[2] = temporary(4, 0, "yyzw");
+    return count;
+}
+
+static int direct_light_intensity_graph(USILInstruction code[32]) {
+    const int count = light_intensity_graph(code);
+    memmove(code + 2, code + 4, (size_t)(count - 4) * sizeof(*code));
+    return count - 2;
+}
+
+static int packed_difference_product_graph(USILInstruction code[32]) {
+    const int count = difference_blend_graph(code);
+    code[3].operands[0] = temporary(4, 128, "xyzw");
+    code[3].operands[1] = temporary(4, 0, "wwww");
+    code[3].operands[2] = temporary(4, 0, "zzzz");
+    code[5].operands[1] = temporary(4, 0, "wwww");
+    return count;
+}
+
+static int variable_final_blend_graph(USILInstruction code[32]) {
+    const int count = vertex_final_blend_graph(code);
+    code[3].operands[0] = temporary(5, 112, "xyzw");
+    code[6].operands[2] = temporary(5, 0, "wwww");
+    code[7].operands[1] = temporary(5, 0, "xyzx");
+    return count;
+}
+
+static int vector_color_output_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 0);
+    code[3] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        literal(UINT32_C(0x3f200000), UINT32_C(0x3f200000), UINT32_C(0x3f200000), 0, false),
+        temporary(0, 0, "xyzx"));
+    DXBCOperand output = temporary(0, 112, "xyzw");
+    output.type = OPERAND_TYPE_OUTPUT;
+    code[4] = operation(USIL_OP_MAD,
+        4,
+        output,
+        temporary(4, 0, "xyzx"),
+        literal(UINT32_C(0x38d1b717), UINT32_C(0x38d1b717), UINT32_C(0x38d1b717), 0, false),
+        temporary(0, 0, "xyzx"));
+    code[6].opcode = USIL_OP_RET;
+    output.destination_mask = 128;
+    code[5] = operation(USIL_OP_MOV,
+        2,
+        output,
+        literal(UINT32_C(0x3f800000), 0, 0, 0, true),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    return 7;
+}
+
+static int shadow_value_graph(USILInstruction code[32]) {
+    USILInstruction base[32] = {0};
+    light_intensity_graph(base);
+    code[0] = base[0];
+    code[1] = operation(USIL_OP_IF,
+        1,
+        temporary(4, 0, "xxxx"),
+        (DXBCOperand){0},
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[1].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+    initialize_register(code + 2, 5);
+    code[3].opcode = USIL_OP_ELSE;
+    initialize_register(code + 4, 5);
+    code[5].opcode = USIL_OP_ENDIF;
+    DXBCOperand selector = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .rel_offset0 = 2,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 2},
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 3}};
+    code[6] = operation(USIL_OP_DP4,
+        3,
+        temporary(3, 128, "xyzw"),
+        temporary(5, 0, "xyzw"),
+        selector,
+        (DXBCOperand){0});
+    code[6].saturate = true;
+    memcpy(code + 7, base + 5, 5 * sizeof(*code));
+    code[12].opcode = USIL_OP_RET;
+    return 13;
+}
+
+static bool shadow_value_match(HLSLEmitterContext *ctx, int index) {
+    DXBCOperand value;
+    return hlsl_product_order_shadow_value(ctx, index, &value);
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1236,7 +1336,13 @@ static bool check_graphs(unsigned model) {
         {normal_weight_match, direct_normal_weight_graph, 3, 5},
         {light_intensity_match, light_intensity_graph, 4, 3},
         {hlsl_product_order_reverses_color_carrier, canonical_carrier_graph, 3, 3},
-        {hlsl_product_order_fences_blend_scale, delayed_fog_scale_graph, 3, 13}};
+        {hlsl_product_order_fences_blend_scale, delayed_fog_scale_graph, 3, 13},
+        {hlsl_product_order_reverses_color_carrier, offset_carrier_graph, 3, 3},
+        {light_intensity_match, direct_light_intensity_graph, 2, 2},
+        {hlsl_product_order_reverses_difference_product, packed_difference_product_graph, 3, 5},
+        {hlsl_product_order_reverses_final_blend, variable_final_blend_graph, 3, 7},
+        {hlsl_product_order_preserves_color_output, vector_color_output_graph, 4, 4},
+        {shadow_value_match, shadow_value_graph, 6, 8}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -1271,6 +1377,16 @@ static bool check_graphs(unsigned model) {
             CHECK(!test->matches(ctx, test->selected));
             buffer.size = 4;
         }
+        if (kind == 42) {
+            DXBCOperand value = {.register_index = 123};
+            CHECK(!hlsl_product_order_shadow_value(ctx, -1, &value) && value.register_index == 123);
+            CHECK(!hlsl_product_order_shadow_value(ctx, test->selected, NULL));
+            CHECK(hlsl_product_order_shadow_value(ctx, test->selected, &value) &&
+                  value.register_index == 3 && value.destination_mask == 128);
+            buffer.size = 0;
+            CHECK(!test->matches(ctx, test->selected));
+            buffer.size = 4;
+        }
         if (kind == 4) {
             DXBCOperand preserved = {.register_index = 123};
             CHECK(!hlsl_scalar_lifetime_fence(ctx, -1, &preserved) &&
@@ -1288,9 +1404,10 @@ static bool check_graphs(unsigned model) {
         instruction->precise_mask = 1;
         CHECK(!test->matches(ctx, test->selected));
         instruction->precise_mask = 0;
-        instruction->saturate = true;
+        const bool saturated = instruction->saturate;
+        instruction->saturate = !saturated;
         CHECK(!test->matches(ctx, test->selected));
-        instruction->saturate = false;
+        instruction->saturate = saturated;
         ctx->skip_instruction[test->selected] = true;
         CHECK(!test->matches(ctx, test->selected));
         ctx->skip_instruction[test->selected] = false;
@@ -1335,7 +1452,13 @@ static bool check_graphs(unsigned model) {
             -1,
             6,
             2,
-            3};
+            3,
+            2,
+            4,
+            2,
+            7,
+            4,
+            8};
         const int literal_operand[] = {2,
             2,
             1,
@@ -1372,6 +1495,12 @@ static bool check_graphs(unsigned model) {
             -1,
             2,
             1,
+            2,
+            1,
+            2,
+            3,
+            2,
+            2,
             2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =

@@ -482,6 +482,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
       if (comp_cnt > 2 && comp_cnt < 4 &&
           !compiler_model_preserves_vector_output(
               ctx, ctx->current_instruction_index) &&
+          !hlsl_product_order_preserves_color_output(ctx, i) &&
           !semantic_instruction_has_flag(
               ctx, ctx->current_instruction_index,
               HLSL_SEMANTIC_FLAG_UNITY_SH_VECTOR_OUTPUT)) {
@@ -1145,7 +1146,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     DXBCOperand preserved;
     if ((hlsl_scalar_lifetime_fence(ctx, i, &preserved) ||
          hlsl_product_order_normal_weight(ctx, i, &preserved) ||
-         hlsl_product_order_light_intensity(ctx, i, &preserved)) &&
+         hlsl_product_order_light_intensity(ctx, i, &preserved) ||
+         hlsl_product_order_shadow_value(ctx, i, &preserved)) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
       char scalar[128];
