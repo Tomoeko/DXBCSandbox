@@ -21,13 +21,14 @@ typedef struct {
     USILProgram program;
 } Fixture;
 
-static bool load_fixture(Fixture *fixture, unsigned model) {
+static bool load_named_fixture(Fixture *fixture, const char *kind, unsigned model) {
     *fixture = (Fixture){0};
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
-        "%s/compiler_texture_blend_sm%u.dxbc.b64",
+        "%s/compiler_%s_sm%u.dxbc.b64",
         DXBC_TEXTURE_BLEND_FIXTURE_DIRECTORY,
+        kind,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     uint8_t *bytes = NULL;
@@ -46,6 +47,10 @@ static bool load_fixture(Fixture *fixture, unsigned model) {
     CHECK(usil_translate_with_stage_contract(
         &fixture->program, &fixture->semantic, &fixture->contract));
     return true;
+}
+
+static bool load_fixture(Fixture *fixture, unsigned model) {
+    return load_named_fixture(fixture, "texture_blend", model);
 }
 
 static void dispose_fixture(Fixture *fixture) {
@@ -193,8 +198,37 @@ static bool check_mutations(Fixture *fixture) {
     return true;
 }
 
+static bool check_packed_output(unsigned model) {
+    Fixture fixture;
+    CHECK(load_named_fixture(&fixture, "texture_blend_packed", model));
+    USILProgram *program = &fixture.program;
+    CHECK(program->instructions[11].operands[0].destination_mask == 224);
+    HLSLEmitterContext *ctx = analyze(program);
+    CHECK(ctx && hlsl_texture_blend_matches(ctx, 11));
+    const DXBCOperand saved = program->instructions[11].operands[2];
+    program->instructions[11].operands[2].swizzle[2] = 3;
+    CHECK(!hlsl_texture_blend_matches(ctx, 11));
+    program->instructions[11].operands[2] = saved;
+    CHECK(hlsl_texture_blend_matches(ctx, 11));
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "r0.yzw = ") && strstr(source.buf, "dxbc_texture_blend_color_2"));
+        sb_free(&source);
+    }
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
+        if (!check_packed_output(model)) {
+            return 1;
+        }
         Fixture fixture;
         if (!load_fixture(&fixture, model) || !check_emission(&fixture) ||
             !check_mutations(&fixture)) {

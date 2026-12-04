@@ -21,13 +21,14 @@ typedef struct {
     USILProgram program;
 } Fixture;
 
-static bool load_fixture(Fixture *fixture, unsigned model) {
+static bool load_named_fixture(Fixture *fixture, const char *kind, unsigned model) {
     *fixture = (Fixture){0};
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
-        "%s/compiler_cross_product_sm%u.dxbc.b64",
+        "%s/compiler_%s_sm%u.dxbc.b64",
         DXBC_CROSS_FIXTURE_DIRECTORY,
+        kind,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     uint8_t *bytes = NULL;
@@ -46,6 +47,10 @@ static bool load_fixture(Fixture *fixture, unsigned model) {
     CHECK(usil_translate_with_stage_contract(
         &fixture->program, &fixture->semantic, &fixture->contract));
     return true;
+}
+
+static bool load_fixture(Fixture *fixture, unsigned model) {
+    return load_named_fixture(fixture, "cross_product", model);
 }
 
 static void dispose_fixture(Fixture *fixture) {
@@ -149,7 +154,7 @@ static bool check_mutations(Fixture *fixture) {
     *source = saved_source;
     DXBCOperand *result = &program->instructions[9].operands[0];
     const DXBCOperand saved_result = *result;
-    *result = program->instructions[8].operands[0];
+    result->destination_mask = 240;
     CHECK(!hlsl_cross_product_matches(ctx, 8));
     *result = saved_result;
     program->has_stage_contract = false;
@@ -178,11 +183,41 @@ static bool check_mutations(Fixture *fixture) {
     return true;
 }
 
+static bool check_reused_scratch(unsigned model) {
+    Fixture fixture;
+    CHECK(load_named_fixture(&fixture, "cross_product_reused", model));
+    CHECK(fixture.program.instructions[4].operands[0].register_index ==
+          fixture.program.instructions[5].operands[0].register_index);
+    HLSLEmitterContext *ctx = analyze(&fixture.program);
+    CHECK(ctx && hlsl_cross_product_matches(ctx, 4));
+    const int edge = (5 * DXBC_MAX_OPERANDS + 3) * 4;
+    const int saved = ctx->ssa.operand_ssa_vars[edge];
+    ctx->ssa.operand_ssa_vars[edge] = -1;
+    CHECK(!hlsl_cross_product_matches(ctx, 4));
+    ctx->ssa.operand_ssa_vars[edge] = saved;
+    CHECK(hlsl_cross_product_matches(ctx, 4));
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "cross("));
+        sb_free(&source);
+    }
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     /* Independently compiled released fixture SHA-256:
      * SM4 4b58bcd4ba474473bd8ba506b50fb67469f138fc6f102c23afd429bd1f71de24
      * SM5 a7068ec205d76fa0bb4a364382294d5d5f38548b0837124bdaa5d8116abff00a */
     for (unsigned model = 4; model <= 5; ++model) {
+        if (!check_reused_scratch(model)) {
+            return 1;
+        }
         Fixture fixture;
         if (!load_fixture(&fixture, model) || !check_emission(&fixture) ||
             !check_mutations(&fixture)) {

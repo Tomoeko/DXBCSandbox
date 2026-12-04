@@ -56,14 +56,23 @@ static bool values(
     if (!hlsl_scalar_modifier(source, 0)) {
         return false;
     }
-    for (int lane = 0; lane < width; ++lane) {
-        if (!hlsl_scalar_value(ctx, index, operand, lane, &result[lane]) ||
+    int ordinal = 0;
+    const bool coordinate = ctx->program->instructions[index].opcode == USIL_OP_SAMPLE;
+    const unsigned mask = coordinate ? (1u << width) - 1u
+                                     : usil_operand_destination_lane_mask(
+                                           &ctx->program->instructions[index].operands[0]);
+    for (int lane = 0; lane < 4 && ordinal < width; ++lane) {
+        if (!(mask & (1u << lane))) {
+            continue;
+        }
+        if (!hlsl_scalar_value(ctx, index, operand, lane, &result[ordinal]) ||
             (source->type == OPERAND_TYPE_TEMP && ctx->inst_reg_is_scrambled &&
                 hlsl_register_is_scrambled(ctx, index, source->register_index))) {
             return false;
         }
+        ++ordinal;
     }
-    return true;
+    return ordinal == width;
 }
 
 static bool definition(
@@ -95,6 +104,26 @@ static bool identity(const HLSLScalarValue value[4], int width) {
     return true;
 }
 
+static bool destination_tuple(
+    HLSLEmitterContext *ctx, int index, const HLSLScalarValue value[4], int width) {
+    const DXBCOperand *destination = &ctx->program->instructions[index].operands[0];
+    if (get_mask_component_count(destination->destination_mask) != width) {
+        return false;
+    }
+    int ordinal = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(destination->destination_mask & (16 << lane))) {
+            continue;
+        }
+        if (value[ordinal].component != lane ||
+            value[ordinal].variable != hlsl_scalar_variable(ctx, index, 0, lane)) {
+            return false;
+        }
+        ++ordinal;
+    }
+    return ordinal == width;
+}
+
 static bool scalar_from(
     HLSLEmitterContext *ctx, int index, int operand, int definition_index, int component) {
     HLSLScalarValue value[4];
@@ -119,6 +148,24 @@ static bool literal(const DXBCOperand *operand, const uint32_t words[4]) {
     for (int word = 0; word < 4; ++word) {
         if (operand->imm_values[word] != words[word] ||
             operand->immediate_words[word] != words[word]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool splat_literal(const USILInstruction *instruction, int operand, uint32_t bits) {
+    const DXBCOperand *source = &instruction->operands[operand];
+    if (!hlsl_scalar_modifier(source, 0) || source->type != OPERAND_TYPE_IMMEDIATE32 ||
+        source->register_index_dim || source->imm_value_count != 4 ||
+        source->immediate_word_count != 4) {
+        return false;
+    }
+    const int mask = instruction->operands[0].destination_mask;
+    for (int lane = 0; lane < 4; ++lane) {
+        const uint32_t expected = (mask & (16 << lane)) ? bits : 0;
+        if (source->imm_values[lane] != expected || source->immediate_words[lane] != expected ||
+            usil_operand_source_component(source, lane) != lane) {
             return false;
         }
     }
@@ -237,28 +284,26 @@ static bool uv_transform(HLSLEmitterContext *ctx,
 
 static bool filter_graph(
     HLSLEmitterContext *ctx, const HLSLScalarValue value[4], TextureBlendEntry *entry) {
-    static const uint32_t one[4] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0};
-    static const uint32_t minus_one[4] = {0xbf800000u, 0xbf800000u, 0xbf800000u, 0};
     int *nodes = entry->nodes;
-    if (!identity(value, 3) ||
-        !definition(ctx, value, 3, entry->last, &nodes[BLEND_FILTER_FACTOR])) {
+    if (!definition(ctx, value, 3, entry->last, &nodes[BLEND_FILTER_FACTOR]) ||
+        !destination_tuple(ctx, nodes[BLEND_FILTER_FACTOR], value, 3)) {
         return false;
     }
     const USILInstruction *factor = &ctx->program->instructions[nodes[BLEND_FILTER_FACTOR]];
-    if (!shape(factor, USIL_OP_MAD, 4) || !literal(&factor->operands[3], one)) {
+    if (!shape(factor, USIL_OP_MAD, 4) || !splat_literal(factor, 3, UINT32_C(0x3f800000))) {
         return false;
     }
     for (int data_operand = 1; data_operand <= 2; ++data_operand) {
         HLSLScalarValue difference[4];
         HLSLScalarValue sampled[4];
         if (!values(ctx, nodes[BLEND_FILTER_FACTOR], data_operand, 3, difference) ||
-            !identity(difference, 3) ||
-            !definition(ctx, difference, 3, entry->last, &nodes[BLEND_FILTER_DIFFERENCE])) {
+            !definition(ctx, difference, 3, entry->last, &nodes[BLEND_FILTER_DIFFERENCE]) ||
+            !destination_tuple(ctx, nodes[BLEND_FILTER_DIFFERENCE], difference, 3)) {
             continue;
         }
         const USILInstruction *subtract =
             &ctx->program->instructions[nodes[BLEND_FILTER_DIFFERENCE]];
-        if (!shape(subtract, USIL_OP_ADD, 3) || !literal(&subtract->operands[2], minus_one) ||
+        if (!shape(subtract, USIL_OP_ADD, 3) || !splat_literal(subtract, 2, UINT32_C(0xbf800000)) ||
             !values(ctx, nodes[BLEND_FILTER_DIFFERENCE], 1, 3, sampled) || !identity(sampled, 3) ||
             !definition(ctx, sampled, 3, entry->last, &nodes[BLEND_FILTER_SAMPLE]) ||
             !sample(ctx, nodes[BLEND_FILTER_SAMPLE], true) ||
@@ -274,8 +319,8 @@ static bool filter_graph(
 static bool additive_graph(
     HLSLEmitterContext *ctx, const HLSLScalarValue value[4], TextureBlendEntry *entry) {
     int *nodes = entry->nodes;
-    if (!identity(value, 3) ||
-        !definition(ctx, value, 3, entry->last, &nodes[BLEND_ADDITIVE_PRODUCT])) {
+    if (!definition(ctx, value, 3, entry->last, &nodes[BLEND_ADDITIVE_PRODUCT]) ||
+        !destination_tuple(ctx, nodes[BLEND_ADDITIVE_PRODUCT], value, 3)) {
         return false;
     }
     const USILInstruction *product = &ctx->program->instructions[nodes[BLEND_ADDITIVE_PRODUCT]];
@@ -337,7 +382,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
             (node == BLEND_BASE_SAMPLE && mask != 112 && mask != 240) ||
             ((node == BLEND_ADDITIVE_PRODUCT || node == BLEND_FILTER_DIFFERENCE ||
                  node == BLEND_FILTER_FACTOR || node == BLEND_FINAL) &&
-                mask != 112)) {
+                get_mask_component_count(mask) != 3)) {
             return false;
         }
         if (offset < 0 || offset >= BLEND_NODE_COUNT || (found & (1u << offset))) {
@@ -382,7 +427,7 @@ static bool closed_region(HLSLEmitterContext *ctx, TextureBlendEntry *entry) {
         }
         for (int output = 0; output < 2; ++output) {
             if (entry->outputs[output].register_index == write->register_index) {
-                mask &= ~7u;
+                mask &= ~(unsigned)usil_operand_destination_lane_mask(&entry->outputs[output]);
             }
         }
         if (mask && !hlsl_compiler_temp_lanes_dead_in_cfg(
@@ -408,7 +453,8 @@ static bool matches(HLSLEmitterContext *ctx, int last, TextureBlendEntry *result
         return false;
     }
     const USILInstruction *final = &ctx->program->instructions[last];
-    if (!shape(final, USIL_OP_MAD, 4) || final->operands[0].destination_mask != 112) {
+    if (!shape(final, USIL_OP_MAD, 4) ||
+        get_mask_component_count(final->operands[0].destination_mask) != 3) {
         return false;
     }
     for (int base_operand = 1; base_operand <= 2; ++base_operand) {
@@ -554,8 +600,10 @@ static void format_transform(
 
 static bool emit_output(HLSLEmitterContext *ctx, const DXBCOperand *operand, const char *value) {
     char destination[256];
-    format_native_dest_operand_hlsl(ctx, operand, 112, false, destination, sizeof(destination));
-    const HLSLBackingStorage storage = hlsl_operand_backing_storage(ctx, operand, 112, true);
+    format_native_dest_operand_hlsl(
+        ctx, operand, operand->destination_mask, false, destination, sizeof(destination));
+    const HLSLBackingStorage storage =
+        hlsl_operand_backing_storage(ctx, operand, operand->destination_mask, true);
     if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
         return false;
     }

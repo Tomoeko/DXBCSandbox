@@ -86,9 +86,8 @@ static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
     }
     const int scratch = code[0].operands[0].register_index;
     const int result = code[1].operands[0].register_index;
-    if (scratch == result ||
-        (ctx->inst_reg_is_scrambled && (hlsl_register_is_scrambled(ctx, first, scratch) ||
-                                           hlsl_register_is_scrambled(ctx, first + 1, result)))) {
+    if (ctx->inst_reg_is_scrambled && (hlsl_register_is_scrambled(ctx, first, scratch) ||
+                                          hlsl_register_is_scrambled(ctx, first + 1, result))) {
         return false;
     }
     HLSLScalarValue positive[2][3];
@@ -126,10 +125,12 @@ static bool matches(HLSLEmitterContext *ctx, int first, CrossEntry *entry) {
             }
         }
     }
+    /* A shared destination kills every product lane at the MAD. A distinct
+     * product register must be dead after that MAD. */
     CrossEntry candidate = {.first = first, .destination = code[1].operands[0]};
     if (!product_matches || !vector_operand(inputs[0], &candidate.inputs[0]) ||
         !vector_operand(inputs[1], &candidate.inputs[1]) ||
-        !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, first + 2, scratch, 7u)) {
+        (scratch != result && !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, first + 2, scratch, 7u))) {
         return false;
     }
     *entry = candidate;
