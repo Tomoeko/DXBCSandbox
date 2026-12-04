@@ -445,6 +445,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLGeometryFlowSourceInventory *geometry_flow_source_inventory;
     struct HLSLGeometryAffinePlan *geometry_affine_plan;
     struct HLSLThresholdMaskPlan *threshold_mask_plan;
+    struct HLSLNormalScalePlan *normal_scale_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */
@@ -1156,6 +1157,8 @@ void free_hlsl_storage_plan(HLSLEmitterContext* ctx);
 /* Claims a bounded contiguous compiler replacement only if every instruction
  * remains unclaimed. Failure preserves claims, skips, and conflict counts. */
 bool hlsl_compiler_claim_region(HLSLEmitterContext *ctx, int first, int last);
+/* Same ownership check without suppressing physical instructions. */
+bool hlsl_compiler_reserve_region(HLSLEmitterContext *ctx, int first, int last);
 bool analyze_d3dcompiler_model(HLSLEmitterContext* ctx);
 bool build_d3dcompiler_model(HLSLEmitterContext* ctx);
 const LoopOptimizationInfo* hlsl_typed_loop_bound_for_instruction(

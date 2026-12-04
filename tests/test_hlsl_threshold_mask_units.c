@@ -293,6 +293,13 @@ static bool check_claim_rollback(void) {
     }
     CHECK(!hlsl_compiler_claim_region(ctx, 24, 25));
     CHECK(ctx->compiler_model.replacement_count == 1 && !ctx->compiler_model.conflict_count);
+    CHECK(hlsl_compiler_reserve_region(ctx, 25, 27));
+    CHECK(ctx->compiler_model.replacement_count == 2);
+    for (int index = 25; index <= 27; ++index) {
+        CHECK(ctx->compiler_model.claim_owner[index] == 1 && !ctx->skip_instruction[index]);
+    }
+    CHECK(!hlsl_compiler_reserve_region(ctx, 24, 25));
+    CHECK(ctx->compiler_model.replacement_count == 2 && !ctx->compiler_model.conflict_count);
     free(ctx->semantic_program.claim_owner);
     free(ctx->compiler_model.claim_owner);
     free(ctx->skip_instruction);

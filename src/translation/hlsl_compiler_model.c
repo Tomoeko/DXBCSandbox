@@ -2812,7 +2812,7 @@ static bool claim_replacement(HLSLEmitterContext *ctx, int trigger,
     return true;
 }
 
-bool hlsl_compiler_claim_region(HLSLEmitterContext *ctx, int first, int last) {
+bool hlsl_compiler_reserve_region(HLSLEmitterContext *ctx, int first, int last) {
     enum { REGION_LIMIT = 64 };
     if (!ctx || !ctx->program || !ctx->skip_instruction || !ctx->compiler_model.claim_owner ||
         first < 0 || last < first || last >= ctx->program->instruction_count ||
@@ -2827,7 +2827,17 @@ bool hlsl_compiler_claim_region(HLSLEmitterContext *ctx, int first, int last) {
     if (!replacement_instructions_available(ctx, instructions, count)) {
         return false;
     }
-    return claim_replacement(ctx, first, instructions, count, true);
+    return claim_replacement(ctx, first, instructions, count, false);
+}
+
+bool hlsl_compiler_claim_region(HLSLEmitterContext *ctx, int first, int last) {
+    if (!hlsl_compiler_reserve_region(ctx, first, last)) {
+        return false;
+    }
+    for (int index = first + 1; index <= last; ++index) {
+        ctx->skip_instruction[index] = true;
+    }
+    return true;
 }
 
 /* High-level mul(matrix, vector) is an exact inverse only for the ordinary

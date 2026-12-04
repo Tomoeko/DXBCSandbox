@@ -4,6 +4,7 @@
 #include "hlsl_geometry_flow.h"
 #include "hlsl_geometry_affine.h"
 #include "hlsl_threshold_mask.h"
+#include "hlsl_normal_scale.h"
 #include <limits.h>
 #include <string.h>
 
@@ -2307,6 +2308,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
       return;
     }
     if (threshold > 0) continue;
+    const int normal_scale = hlsl_normal_scale_instruction(ctx, i);
+    if (normal_scale < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (normal_scale > 0) continue;
     if (!emit_matrix_index_capture(ctx, i)) {
         hlsl_emit_fail_instruction(
             ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
