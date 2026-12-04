@@ -3,6 +3,7 @@
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/usil_validation.h"
 #include "hlsl_matrix_lift.h"
+#include "hlsl_scalar_value.h"
 #include "hlsl_compiler_lobe_graph.h"
 #include "hlsl_compiler_tent_graph.h"
 #include <limits.h>
@@ -4611,9 +4612,65 @@ static bool compiler_vector_cubic_reverses_source(const USILProgram *program, in
     return true;
 }
 
+/* A scalar and its three-channel carrier can share one packed register.
+ * For the closed subtract/blend/product sequence, FXC schedules the blended
+ * operand first before canonicalizing MUL. Preserve that candidate spelling
+ * even when the other operand has a gap in its physical component tuple. */
+static bool compiler_packed_blend_product_reverses_source(const USILProgram *program, int index) {
+    static const int xyz[3] = {0, 1, 2};
+    if (!program || !program->instructions || !program->has_stage_contract ||
+        !program->has_parsed_signature_authority ||
+        program->program_type != DXBC_PROGRAM_TYPE_PIXEL || program->shader_model_major != 5 ||
+        program->shader_model_minor != 0 ||
+        program->instruction_count > program->instruction_alloc || index < 2 ||
+        index >= program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *difference = &program->instructions[index - 2];
+    const USILInstruction *blend = difference + 1;
+    const USILInstruction *product = difference + 2;
+    if (!compiler_instruction_shape(difference, USIL_OP_ADD, 3) ||
+        !compiler_instruction_shape(blend, USIL_OP_MAD, 4) ||
+        !compiler_instruction_shape(product, USIL_OP_MUL, 3)) {
+        return false;
+    }
+    for (int item = 0; item < 3; ++item) {
+        const USILInstruction *instruction = difference + item;
+        for (int operand = 0; operand < instruction->operand_count; ++operand) {
+            const DXBCOperand *value = &instruction->operands[operand];
+            const unsigned modifier = item == 0 && operand == 1 ? 1u : 0u;
+            if (value->type != OPERAND_TYPE_TEMP ||
+                !compiler_static_register_operand(program, value) ||
+                !hlsl_scalar_modifier(value, modifier)) {
+                return false;
+            }
+        }
+    }
+    const int result = product->operands[0].register_index;
+    const int carrier = product->operands[1].register_index;
+    const int scalar = usil_operand_source_component(&blend->operands[3], 0);
+    if (result == carrier || (scalar != 1 && scalar != 2) ||
+        !compiler_scalar_source(&blend->operands[1], OPERAND_TYPE_TEMP, result, 3) ||
+        !compiler_scalar_source(&blend->operands[3], OPERAND_TYPE_TEMP, carrier, scalar) ||
+        !difference->operands[1].has_neg || !is_replicate_swizzle(&difference->operands[1]) ||
+        difference->operands[1].register_index != carrier ||
+        usil_operand_source_component(&difference->operands[1], 0) != scalar) {
+        return false;
+    }
+    const int packed[3] = {0, scalar == 1 ? 2 : 1, 3};
+    return compiler_vector_source(&product->operands[1], OPERAND_TYPE_TEMP, carrier, packed) &&
+           compiler_vector_source(&product->operands[2], OPERAND_TYPE_TEMP, result, xyz) &&
+           compiler_vector_source(&blend->operands[2], OPERAND_TYPE_TEMP, result, xyz) &&
+           compiler_vector_source(&difference->operands[2], OPERAND_TYPE_TEMP, result, xyz) &&
+           compiler_destination(&product->operands[0], OPERAND_TYPE_TEMP, result, HLSL_XYZ_MASK) &&
+           compiler_destination(&blend->operands[0], OPERAND_TYPE_TEMP, result, HLSL_XYZ_MASK) &&
+           compiler_destination(&difference->operands[0], OPERAND_TYPE_TEMP, result, HLSL_XYZ_MASK);
+}
+
 bool hlsl_compiler_product_reverses_source(const USILProgram *program, int index) {
     return compiler_derivative_product_reverses_source(program, index) ||
-           compiler_vector_cubic_reverses_source(program, index);
+           compiler_vector_cubic_reverses_source(program, index) ||
+           compiler_packed_blend_product_reverses_source(program, index);
 }
 
 static bool compiler_ones_vector(const DXBCOperand *operand) {

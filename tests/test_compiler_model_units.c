@@ -3134,6 +3134,120 @@ static int verify_derivative_product_order(void) {
     return 0;
 }
 
+static void init_packed_blend_product(
+    USILProgram *program, USILInstruction instructions[4], int scalar) {
+    static uint32_t negate = 0x41u;
+    init_program(program, instructions, 4, 9);
+    program->program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program->shader_model_major = 5;
+    program->has_stage_contract = true;
+    program->has_parsed_signature_authority = true;
+    for (int item = 0; item < 3; ++item) {
+        init_instruction(&instructions[item],
+            item == 0   ? USIL_OP_ADD
+            : item == 1 ? USIL_OP_MAD
+                        : USIL_OP_MUL,
+            item == 1 ? 4 : 3);
+        for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+            init_register_operand(&instructions[item].operands[operand], OPERAND_TYPE_TEMP, 4);
+        }
+        instructions[item].operands[0].destination_mask = MASK_XYZ;
+    }
+    init_register_operand(&instructions[0].operands[1], OPERAND_TYPE_TEMP, 7);
+    set_replicate(&instructions[0].operands[1], scalar);
+    instructions[0].operands[1].has_neg = true;
+    instructions[0].operands[1].extended_token_count = 1;
+    instructions[0].operands[1].extended_tokens = &negate;
+    set_replicate(&instructions[1].operands[1], 3);
+    init_register_operand(&instructions[1].operands[3], OPERAND_TYPE_TEMP, 7);
+    set_replicate(&instructions[1].operands[3], scalar);
+    init_register_operand(&instructions[2].operands[1], OPERAND_TYPE_TEMP, 7);
+    set_swizzle(&instructions[2].operands[1], 0, scalar == 1 ? 2 : 1, 3, 0);
+    init_instruction(&instructions[3], USIL_OP_RET, 0);
+}
+
+static int verify_packed_blend_product_order(void) {
+    for (int scalar = 1; scalar <= 2; ++scalar) {
+        USILProgram program;
+        USILInstruction instructions[4];
+        init_packed_blend_product(&program, instructions, scalar);
+        CHECK(hlsl_compiler_product_reverses_source(&program, 2));
+        CHECK(model_swaps_binary(&program, 2, true) == 0);
+        CHECK(!hlsl_compiler_product_reverses_source(&program, -1));
+        CHECK(!hlsl_compiler_product_reverses_source(&program, 4));
+        for (int item = 0; item < 3; ++item) {
+            for (int operand = 0; operand < instructions[item].operand_count; ++operand) {
+                DXBCOperand *value = &instructions[item].operands[operand];
+                const DXBCOperand saved = *value;
+                for (int mutation = 0; mutation < 11; ++mutation) {
+                    switch (mutation) {
+                        case 0:
+                            value->has_neg = !value->has_neg;
+                            break;
+                        case 1:
+                            value->has_abs = true;
+                            break;
+                        case 2:
+                            value->min_precision = 1;
+                            break;
+                        case 3:
+                            value->register_index_dim = 2;
+                            break;
+                        case 4:
+                            value->index_has_immediate[0] = false;
+                            break;
+                        case 5:
+                            value->index_values[0] ^= 1u;
+                            break;
+                        case 6:
+                            value->index_representations[0] = 1;
+                            break;
+                        case 7:
+                            value->rel_op0 = value;
+                            break;
+                        case 8:
+                            value->extended_token_count = 2;
+                            break;
+                        case 9:
+                            value->type = OPERAND_TYPE_INPUT;
+                            break;
+                        case 10:
+                            value->register_index = -1;
+                            break;
+                    }
+                    CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+                    *value = saved;
+                }
+                if (operand == 0) {
+                    value->destination_mask = MASK_XY;
+                } else {
+                    value->swizzle[0] ^= 1u;
+                }
+                CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+                *value = saved;
+            }
+            instructions[item].precise_mask = MASK_X;
+            CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+            instructions[item].precise_mask = 0;
+            instructions[item].saturate = true;
+            CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+            instructions[item].saturate = false;
+        }
+        program.has_parsed_signature_authority = false;
+        CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+        program.has_parsed_signature_authority = true;
+        program.has_stage_contract = false;
+        CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+        program.has_stage_contract = true;
+        program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+        CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+        program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+        program.shader_model_major = 4;
+        CHECK(!hlsl_compiler_product_reverses_source(&program, 2));
+    }
+    return 0;
+}
+
 static void init_half_gradient_program(
     USILProgram *program, USILInstruction instructions[6], bool gap) {
     USILInstruction derivatives[4];
@@ -5731,6 +5845,7 @@ int main(void) {
     CHECK(verify_dot_sum_triplet_inverse(true, false) == 0);
     CHECK(verify_dot_sum_triplet_inverse(true, true) == 0);
     CHECK(verify_derivative_product_order() == 0);
+    CHECK(verify_packed_blend_product_order() == 0);
     CHECK(verify_shared_cbuffer_product_order() == 0);
     CHECK(verify_vector_cubic_order() == 0);
     CHECK(verify_float_truthiness_comparison() == 0);
