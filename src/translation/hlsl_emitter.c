@@ -8,6 +8,7 @@
 #include "hlsl_geometry_affine.h"
 #include "hlsl_threshold_mask.h"
 #include "hlsl_normal_scale.h"
+#include "hlsl_bitfield_sum.h"
 #include "translation/usil_validation.h"
 #include <limits.h>
 #include <stdbool.h>
@@ -1648,7 +1649,7 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 }
 
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
-  if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan) return false;
+  if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan || ctx->bitfield_sum_plan) return false;
   return hlsl_source_quality_body_inventory_supported(ctx) &&
       hlsl_source_quality_cbuffer_inventory_supported(ctx);
 }
@@ -2050,6 +2051,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_geometry_affine_dispose(ctx);
   hlsl_threshold_mask_dispose(ctx);
   hlsl_normal_scale_dispose(ctx);
+  hlsl_bitfield_sum_dispose(ctx);
   hlsl_source_quality_finish_emission(ctx);
   if (ctx->straightline_guard) {
     if (sb_ok(ctx->sb) && (!straightline_model_matches(ctx) ||
@@ -2534,7 +2536,7 @@ static bool hlsl_emit_with_options_impl(
     free(ctx_ptr);
     return false;
   }
-  if (!hlsl_threshold_mask_prepare(&ctx) || !hlsl_normal_scale_prepare(&ctx)) {
+  if (!hlsl_threshold_mask_prepare(&ctx) || !hlsl_normal_scale_prepare(&ctx) || !hlsl_bitfield_sum_prepare(&ctx)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
                    HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
                    HLSL_EMIT_REASON_ALLOCATION_FAILED);

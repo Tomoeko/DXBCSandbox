@@ -446,6 +446,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLGeometryAffinePlan *geometry_affine_plan;
     struct HLSLThresholdMaskPlan *threshold_mask_plan;
     struct HLSLNormalScalePlan *normal_scale_plan;
+    struct HLSLBitfieldSumPlan *bitfield_sum_plan;
 } HLSLEmitterContext;
 
 /* Complete by-value origins only; no program/root inference. */
