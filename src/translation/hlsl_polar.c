@@ -277,9 +277,32 @@ static bool matches(HLSLEmitterContext *ctx, int first, PolarEntry *candidate) {
         return false;
     }
     const int first_lane = destination_lane(ctx, first);
-    if (first_lane < 0 || program->instructions[first].opcode != USIL_OP_MAX ||
+    const USILOpcode opcode = program->instructions[first].opcode;
+    if (first_lane < 0 || (opcode != USIL_OP_MAX && opcode != USIL_OP_MIN) ||
         program->instructions[first].operand_count != 3) {
         return false;
+    }
+    /* Independent extrema and quadrant comparisons can be interleaved.
+     * The fixed alternatives retain the same scalar SSA edges and literals. */
+    unsigned offsets[POLAR_NODES];
+    for (unsigned node = 0; node < POLAR_NODES; ++node) {
+        offsets[node] = node;
+    }
+    if (opcode == USIL_OP_MIN) {
+        offsets[0] = 1;
+        offsets[1] = 2;
+        offsets[2] = 0;
+    } else if (program->instructions[first + 1].opcode == USIL_OP_MIN) {
+        offsets[1] = 2;
+        offsets[2] = 1;
+    }
+    if (program->instructions[first + 10].opcode == USIL_OP_LT) {
+        offsets[10] = 11;
+        offsets[11] = 10;
+    }
+    if (program->instructions[first + 18].opcode == USIL_OP_MAX) {
+        offsets[18] = 19;
+        offsets[19] = 18;
     }
     for (unsigned orientation = 0; orientation < 2; ++orientation) {
         PolarEntry entry = {.first = first};
@@ -295,7 +318,7 @@ static bool matches(HLSLEmitterContext *ctx, int first, PolarEntry *candidate) {
         unsigned gap = 0;
         bool valid = true;
         for (unsigned node = 0; valid && node < POLAR_NODES; ++node) {
-            int index = first + (int)node + (int)gap;
+            int index = first + (int)offsets[node] + (int)gap;
             if (node == 20 && index < program->instruction_count &&
                 program->instructions[index].opcode == USIL_OP_DP2) {
                 if (!radius_gap(ctx, index, &entry)) {
@@ -386,7 +409,8 @@ bool hlsl_polar_prepare(HLSLEmitterContext *ctx) {
     const USILProgram *program = ctx->program;
     struct HLSLPolarPlan *plan = NULL;
     for (int first = 0; first <= program->instruction_count - POLAR_NODES; ++first) {
-        if (program->instructions[first].opcode != USIL_OP_MAX ||
+        if ((program->instructions[first].opcode != USIL_OP_MAX &&
+                program->instructions[first].opcode != USIL_OP_MIN) ||
             (plan && plan->count == POLAR_PLAN_LIMIT)) {
             continue;
         }
@@ -486,7 +510,7 @@ int hlsl_polar_instruction(HLSLEmitterContext *ctx, int instruction) {
                 cast[0] ? ")" : "");
             return sb_ok(ctx->sb) ? 1 : -1;
         }
-        for (unsigned node = 1; node + 1 < POLAR_NODES; ++node) {
+        for (unsigned node = 0; node + 1 < POLAR_NODES; ++node) {
             if (instruction == entry->instructions[node]) {
                 return 1;
             }

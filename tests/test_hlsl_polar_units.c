@@ -4,6 +4,7 @@
 #include "dxbc/dxbc_stage_contract.h"
 #include "translation/hlsl_polar.h"
 #include "translation/hlsl_source_quality.h"
+#include "translation/usil_validation.h"
 #include "test_fixture.h"
 
 #include <stdio.h>
@@ -180,6 +181,57 @@ static bool check_mutations(Fixture *fixture) {
     return true;
 }
 
+static bool check_instruction_schedules(Fixture *fixture) {
+    USILProgram *program = &fixture->program;
+    USILInstruction original[23];
+    memcpy(original, program->instructions + 1, sizeof(original));
+    static const unsigned prefixes[3][3] = {{0, 1, 2}, {2, 0, 1}, {0, 2, 1}};
+    for (unsigned prefix = 0; prefix < 3; ++prefix) {
+        for (unsigned middle = 0; middle < 2; ++middle) {
+            for (unsigned tail = 0; tail < 2; ++tail) {
+                /* Permute complete instructions; ownership returns to the
+                 * original slots before the fixture is disposed. */
+                memcpy(program->instructions + 1, original, sizeof(original));
+                for (unsigned index = 0; index < 3; ++index) {
+                    program->instructions[index + 1] = original[prefixes[prefix][index]];
+                }
+                if (middle) {
+                    program->instructions[11] = original[11];
+                    program->instructions[12] = original[10];
+                }
+                if (tail) {
+                    program->instructions[19] = original[19];
+                    program->instructions[20] = original[18];
+                }
+                HLSLEmitterContext *ctx = analyze(program);
+                CHECK(ctx && hlsl_polar_matches(ctx, 1));
+                dispose_analysis(ctx);
+                HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+                StringBuilder source;
+                sb_init(&source);
+                CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+                CHECK(strstr(source.buf, "atan2("));
+                CHECK(!strstr(source.buf, "max(abs("));
+                sb_free(&source);
+                /* Clobbering a root invalidates later quadrant comparisons. */
+                const unsigned maximum = prefix == 1 ? 2u : 1u;
+                DXBCOperand *destination = &program->instructions[maximum].operands[0];
+                const DXBCOperand saved = *destination;
+                const DXBCOperand *input = &program->instructions[maximum].operands[1];
+                destination->register_index = input->register_index;
+                destination->index_values[0] = (unsigned)input->register_index;
+                destination->destination_mask = 16 << usil_operand_source_component(input, 0);
+                ctx = analyze(program);
+                CHECK(ctx && !hlsl_polar_matches(ctx, 1));
+                dispose_analysis(ctx);
+                *destination = saved;
+            }
+        }
+    }
+    memcpy(program->instructions + 1, original, sizeof(original));
+    return true;
+}
+
 static bool check_radius_gap(Fixture *fixture) {
     USILProgram *program = &fixture->program;
     const int count = program->instruction_count;
@@ -219,7 +271,8 @@ int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
         Fixture fixture;
         if (!load_fixture(&fixture, model) || !check_emission(&fixture) ||
-            !check_mutations(&fixture) || !check_radius_gap(&fixture)) {
+            !check_mutations(&fixture) || !check_instruction_schedules(&fixture) ||
+            !check_radius_gap(&fixture)) {
             return 1;
         }
         dispose_fixture(&fixture);
