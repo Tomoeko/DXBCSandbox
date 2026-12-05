@@ -1,4 +1,7 @@
 #include "translation/hlsl_emitter_internal.h"
+#include "dxbc/dxbc_document.h"
+#include "dxbc/dxbc_stage_contract.h"
+#include "test_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,6 +149,123 @@ static int verify_authority_precedence_and_projection(void) {
   CHECK(strstr(output.buf, "commonUnused") == NULL);
   sb_free(&output);
   return 0;
+}
+
+static int verify_partial_common_array_aliases(void) {
+    USILProgram program;
+    USILInstruction instruction;
+    USILConstantBuffer cbuffer;
+    DXBCSignatureElement output_signature;
+    init_program(&program, &instruction, &cbuffer, &output_signature, 4);
+    instruction.operands[0].destination_mask = 16;
+    instruction.operands[1].swizzle_mode = 2;
+    instruction.operands[1].swizzle[0] = 0;
+    instruction.operands[1].rel_offset0 = 3;
+    instruction.operands[1].index_values[1] = 3;
+    SerializedProgramParameters common;
+    SerializedConstantBuffer buffer;
+    SerializedResourceParam binding;
+    SerializedVariable fields[3];
+    init_vector(&fields[0], "Slots", 0, 1, 4);
+    init_vector(&fields[1], "First", 0, 1, 0);
+    init_vector(&fields[2], "Last", 48, 1, 0);
+    init_params(&common, &buffer, &binding, fields, 3, "ControlledStorage");
+    buffer.size = 64;
+    buffer.has_is_partial = buffer.is_partial = true;
+    for (int mutation = -1; mutation < 7; ++mutation) {
+        SerializedVariable saved[3];
+        memcpy(saved, fields, sizeof(saved));
+        switch (mutation) {
+            case 0:
+                buffer.is_partial = false;
+                break;
+            case 1:
+                buffer.has_is_partial = false;
+                break;
+            case 2:
+                fields[1].layout[0] = 4;
+                break;
+            case 3:
+                fields[1].layout[2] = 1;
+                break;
+            case 4:
+                fields[1].layout[3] = 2;
+                break;
+            case 5:
+                fields[2].name = "First";
+                break;
+            case 6:
+                fields[1].name = "bad;name";
+                break;
+            default:
+                break;
+        }
+        StringBuilder output;
+        sb_init(&output);
+        const bool emitted = hlsl_emit(&program, &output, NULL, &common, NULL);
+        if (mutation < 0) {
+            CHECK(emitted && sb_ok(&output));
+            CHECK(strstr(output.buf, "float Slots[4] : packoffset(c0);") != NULL);
+            CHECK(strstr(output.buf, "float First : packoffset(c0);") != NULL);
+            CHECK(strstr(output.buf, "float Last : packoffset(c3);") != NULL);
+            CHECK(strstr(output.buf, "Slots[3]") != NULL);
+            CHECK(strstr(output.buf, "o0.x = Last;") != NULL);
+        } else {
+            CHECK(!emitted);
+        }
+        sb_free(&output);
+        memcpy(fields, saved, sizeof(saved));
+        buffer.has_is_partial = buffer.is_partial = true;
+    }
+    return 0;
+}
+
+static int verify_native_array_alias_fixture(void) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    CHECK(test_fixture_decode_base64(DXBC_STORAGE_ALIAS_FIXTURE, &bytes, &size));
+    DXBCDocument document;
+    dxbc_document_init(&document);
+    DXBCContainer semantic = {0};
+    DXBCStageContract contract;
+    dxbc_stage_contract_init(&contract);
+    USILProgram program = {0};
+    CHECK(dxbc_document_parse(&document, bytes, size, NULL));
+    CHECK(dxbc_document_decode_semantic(&document, &semantic));
+    CHECK(dxbc_stage_contract_decode(&document, &semantic, &contract, NULL));
+    CHECK(usil_translate_with_stage_contract(&program, &semantic, &contract));
+    SerializedProgramParameters stage;
+    SerializedConstantBuffer stage_buffer;
+    SerializedResourceParam stage_binding;
+    init_params(&stage, &stage_buffer, &stage_binding, NULL, 0, "ControlledStorage");
+    stage_buffer.size = 64;
+    SerializedProgramParameters common;
+    SerializedConstantBuffer buffer;
+    SerializedResourceParam binding;
+    SerializedVariable fields[3];
+    init_vector(&fields[0], "Slots", 0, 1, 4);
+    init_vector(&fields[1], "First", 0, 1, 0);
+    init_vector(&fields[2], "Last", 48, 1, 0);
+    init_params(&common, &buffer, &binding, fields, 3, "ControlledStorage");
+    buffer.size = 64;
+    buffer.has_is_partial = buffer.is_partial = true;
+    StringBuilder source;
+    sb_init(&source);
+    const HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    HLSLEmitDiagnostic diagnostic;
+    CHECK(hlsl_emit_with_options_diagnostic(
+        &program, &source, &stage, &common, NULL, &options, &diagnostic));
+    CHECK(strstr(source.buf, "First * Last") != NULL);
+    CHECK(strstr(source.buf, "Slots[asint(") != NULL);
+    CHECK(strstr(source.buf, "float First : packoffset(c0);") != NULL);
+    CHECK(strstr(source.buf, "float Last : packoffset(c3);") != NULL);
+    sb_free(&source);
+    usil_free(&program);
+    dxbc_stage_contract_free(&contract);
+    dxbc_free(&semantic);
+    dxbc_document_free(&document);
+    mem_free(bytes, size);
+    return 0;
 }
 
 /* A Unity player parameter blob begins with a loose-parameter area and then
@@ -2168,6 +2288,8 @@ static int verify_lossless_hlsl_float_literals(void) {
 }
 
 int main(void) {
+  CHECK(verify_native_array_alias_fixture() == 0);
+  CHECK(verify_partial_common_array_aliases() == 0);
   CHECK(verify_authority_precedence_and_projection() == 0);
   CHECK(verify_loose_globals_and_partial_family_shell() == 0);
   CHECK(verify_raw_register_authority() == 0);

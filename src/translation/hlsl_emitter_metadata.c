@@ -437,6 +437,28 @@ const char *resolve_cb_variable_ctx(const HLSLEmitterContext *ctx, int cb_reg,
     const HLSLCBufferLayout *layout =
         get_cbuffer_emission_layout(ctx, cb_reg);
     if (!layout || layout->raw_storage) return NULL;
+    /* A fixed read can name an exact packoffset view. Relative reads retain
+     * the typed array owner, so the original row index is never flattened. */
+    if (component_hint >= 0) {
+        const TempVariable *alias = NULL;
+        for (int index = 0; index < layout->storage_alias_count; ++index) {
+            const TempVariable *candidate = &layout->storage_aliases[index];
+            if (byte_offset < candidate->byte_offset ||
+                (uint64_t)byte_offset >= (uint64_t)candidate->byte_offset + candidate->byte_size) {
+                continue;
+            }
+            if (alias) {
+                return NULL;
+            }
+            alias = candidate;
+        }
+        if (alias) {
+            if (out_var_offset) {
+                *out_var_offset = (int)(byte_offset - alias->byte_offset);
+            }
+            return alias->name;
+        }
+    }
     const TempVariable *match = NULL;
     for (int variable = 0; variable < layout->variable_count; ++variable) {
       const TempVariable *candidate = &layout->variables[variable];

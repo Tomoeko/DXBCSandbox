@@ -108,6 +108,12 @@ typedef struct {
     const SerializedStructParam* row_struct_parameter;
     bool has_serialized_authority;
     TempVariable* variables;
+    /* Typed, explicitly overlapping packoffset views retained by a partial
+     * common parameter table. Physical reads resolve through variables;
+     * these declarations retain their separate reflection identities. */
+    TempVariable *storage_aliases;
+    int storage_alias_count;
+    int storage_alias_alloc;
     DXBCCBufferVariableUse* uses;
     int variable_count;
     int variable_alloc;

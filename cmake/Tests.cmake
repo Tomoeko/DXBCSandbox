@@ -482,6 +482,9 @@ if(BUILD_TESTING)
         tests/test_usil_validation_units.c usil_validation_units)
     dxbc_add_core_test(test_cbuffer_emission_units
         tests/test_cbuffer_emission_units.c cbuffer_emission_units)
+    target_sources(test_cbuffer_emission_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_cbuffer_emission_units PRIVATE
+        DXBC_STORAGE_ALIAS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cbuffer_storage_alias/fragment.dxbc.b64")
     dxbc_add_core_test(test_hlsl_diagnostic_units
         tests/test_hlsl_diagnostic_units.c hlsl_diagnostic_units)
     dxbc_add_core_test(test_shaderlab_state_units

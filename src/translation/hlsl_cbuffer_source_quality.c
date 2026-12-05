@@ -320,7 +320,8 @@ bool hlsl_source_quality_named_cbuffer_supported(
     const HLSLCBufferLayout *layout = &ctx->cbuffer_layouts[index];
     if (ctx->emit_mode != HLSL_EMIT_MODE_HIGH_LEVEL_CANDIDATE || layout->is_globals ||
         layout->is_unity_builtin || layout->omit_declaration || layout->raw_storage ||
-        layout->row_struct_storage || !layout->serialized_name || !layout->declaration_name ||
+        layout->row_struct_storage || layout->storage_alias_count ||
+        !layout->serialized_name || !layout->declaration_name ||
         strcmp(layout->serialized_name, layout->declaration_name) ||
         !name_available(ctx, layout, NULL, layout->declaration_name) ||
         !layout->has_serialized_authority || !layout->has_reflection_size_authority ||

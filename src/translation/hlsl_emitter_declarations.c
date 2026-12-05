@@ -6,6 +6,7 @@
 #include "translation/hlsl_global_declarations.h"
 #include "hlsl_geometry_affine.h"
 #include "hlsl_threshold_mask.h"
+#include "hlsl_source_identifier.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,6 +155,11 @@ static bool temp_variables_equal(const TempVariable *left,
 
 static bool append_cbuffer_variable(HLSLCBufferLayout *layout,
                                     const TempVariable *candidate) {
+  for (int index = 0; index < layout->storage_alias_count; ++index) {
+    if (strcmp(layout->storage_aliases[index].name, candidate->name) == 0) {
+      return temp_variables_equal(&layout->storage_aliases[index], candidate);
+    }
+  }
   for (int index = 0; index < layout->variable_count; ++index) {
     const TempVariable *existing = &layout->variables[index];
     bool same_name = strcmp(existing->name, candidate->name) == 0;
@@ -194,6 +200,76 @@ static bool append_cbuffer_variable(HLSLCBufferLayout *layout,
   }
   layout->variables[layout->variable_count++] = *candidate;
   return true;
+}
+
+/* Partial common records can retain an array and named packoffset views of
+ * its elements. Projection keeps one physical owner; declarations keep every
+ * reflection identity. Both views must come from the same partial record. */
+static bool append_cbuffer_array_alias(HLSLCBufferLayout *layout,
+    const TempVariable *candidate,
+    const SerializedConstantBuffer *source) {
+    if (candidate->authority != CBUFFER_AUTHORITY_COMMON || candidate->is_matrix ||
+        candidate->matrix_array_size || candidate->rows != 1 || !candidate->dim ||
+        candidate->dim > 4 || candidate->type != 0 || candidate->byte_size != candidate->dim * 4u ||
+        !hlsl_source_identifier_valid(candidate->name)) {
+        return false;
+    }
+    const TempVariable *owner = NULL;
+    for (int index = 0; index < layout->variable_count; ++index) {
+        const TempVariable *variable = &layout->variables[index];
+        if (strcmp(variable->name, candidate->name) == 0) {
+            return false;
+        }
+        if (!byte_ranges_overlap(variable->byte_offset,
+                variable->byte_size,
+                candidate->byte_offset,
+                candidate->byte_size)) {
+            continue;
+        }
+        if (owner || variable->authority != CBUFFER_AUTHORITY_COMMON || variable->is_matrix ||
+            !variable->matrix_array_size || variable->rows != 1 ||
+            variable->type != candidate->type || variable->dim != candidate->dim ||
+            (variable->byte_offset & 15u) || candidate->byte_offset < variable->byte_offset) {
+            return false;
+        }
+        const uint32_t relative = candidate->byte_offset - variable->byte_offset;
+        if ((relative & 15u) || relative / 16u >= variable->matrix_array_size ||
+            (uint64_t)relative + candidate->byte_size > variable->byte_size) {
+            return false;
+        }
+        owner = variable;
+    }
+    if (!owner || layout->is_globals || layout->is_unity_builtin) {
+        return false;
+    }
+    bool same_record = false;
+    for (int index = 0; index < source->var_count; ++index) {
+        same_record |= source->variables[index].name == owner->name;
+    }
+    if (!same_record || !hlsl_source_identifier_valid(owner->name)) {
+        return false;
+    }
+    for (int index = 0; index < layout->storage_alias_count; ++index) {
+        const TempVariable *alias = &layout->storage_aliases[index];
+        if (strcmp(alias->name, candidate->name) == 0) {
+            return temp_variables_equal(alias, candidate);
+        }
+    }
+    if (layout->storage_alias_count == 65536) {
+        return false;
+    }
+    if (layout->storage_alias_count == layout->storage_alias_alloc) {
+        const int capacity = layout->storage_alias_alloc ? layout->storage_alias_alloc * 2 : 8;
+        TempVariable *aliases =
+            realloc(layout->storage_aliases, (size_t)capacity * sizeof(*aliases));
+        if (!aliases) {
+            return false;
+        }
+        layout->storage_aliases = aliases;
+        layout->storage_alias_alloc = capacity;
+    }
+    layout->storage_aliases[layout->storage_alias_count++] = *candidate;
+    return true;
 }
 
 static bool append_serialized_cbuffer_source(
@@ -283,7 +359,10 @@ static bool append_serialized_cbuffer_source(
       candidate.row_major = false;
       candidate.authority = authority;
       if (!append_cbuffer_variable(layout, &candidate)) {
-        return false;
+        if (!buffer->has_is_partial || !buffer->is_partial ||
+            !append_cbuffer_array_alias(layout, &candidate, buffer)) {
+          return false;
+        }
       }
       layout->has_serialized_authority = true;
     }
@@ -1259,6 +1338,7 @@ void free_cbuffer_emission_layouts(HLSLEmitterContext *ctx) {
   for (int index = 0; index < HLSL_MAX_CBUFFER_LAYOUTS; ++index) {
     free(ctx->cbuffer_layouts[index].declaration_name);
     free(ctx->cbuffer_layouts[index].variables);
+    free(ctx->cbuffer_layouts[index].storage_aliases);
     free(ctx->cbuffer_layouts[index].uses);
     memset(&ctx->cbuffer_layouts[index], 0,
            sizeof(ctx->cbuffer_layouts[index]));
@@ -2051,6 +2131,22 @@ void emit_cbuffers(HLSLEmitterContext* ctx) {
         }
       }
 
+      for (int alias = 0; alias < layout->storage_alias_count; ++alias) {
+        const TempVariable *view = &layout->storage_aliases[alias];
+        if (!use_packoffset) {
+          fail_cbuffer_location(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+              HLSL_EMIT_PHASE_CBUFFER_EMISSION, HLSL_EMIT_REASON_UNREPRESENTABLE_LAYOUT, i, -1);
+          return;
+        }
+        const char *type = view->type == 0 ? "float" : view->type == 1 ? "int" : "bool";
+        if (view->dim == 1) {
+          sb_appendf(sb, "    %s %s : packoffset(c%u);\n", type, view->name,
+                     view->byte_offset / 16u);
+        } else {
+          sb_appendf(sb, "    %s%u %s : packoffset(c%u);\n", type, view->dim, view->name,
+                     view->byte_offset / 16u);
+        }
+      }
       if (!layout->is_globals) {
         const size_t end_begin = sb->len;
         sb_append(sb, "};\n\n");

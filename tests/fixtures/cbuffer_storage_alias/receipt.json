@@ -1,0 +1,24 @@
+{
+  "schema": "dxbc.controlled-storage-alias-fixture",
+  "version": 1,
+  "license": "GPL-3.0-only",
+  "editor_version": "2022.3.22f1",
+  "build_target": "StandaloneWindows64",
+  "graphics_api": "Direct3D11",
+  "shader": "Controlled/StorageAliases",
+  "source_sha256": "a4261de63a72c49fa7872e6cf8114c86f118c0af8ad5aea61c30553682f16da0",
+  "fragment_decoded_bytes": 324,
+  "fragment_decoded_sha256": "46f5b4027f32f50316a6f3d90501b1bfa7497317de4b5e1086d372c2f2beb1d7",
+  "recovered_source_sha256": "15de49f56827011ccd5874e7b4d81c70681c4408b3b4364cf162e88f0b23997d",
+  "released_rows": 2,
+  "matching_complete_containers": 2,
+  "parameter_bindings_equal": true,
+  "properties_equal": true,
+  "render_state_equal": true,
+  "generation_method": "BuildStorageAliasFixture.Run -probeShader Assets/Controlled.shader -probeOutput NEW_DIRECTORY",
+  "files": {
+    "BuildFixture.cs": "e7fb53ba80678f561f902dd443fca37b55938cdfc0c55de851dcd4e9c15cbf4b",
+    "fragment.dxbc.b64": "cba65e31e9d7188699f4d02c9579fc4ebd64fb882e571f408056a415c4a04028",
+    "Controlled.shader": "a4261de63a72c49fa7872e6cf8114c86f118c0af8ad5aea61c30553682f16da0"
+  }
+}
