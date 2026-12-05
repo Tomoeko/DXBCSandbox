@@ -614,23 +614,41 @@ static bool check_branch_scale(unsigned model) {
     return true;
 }
 
-static bool make_relative_body(const USILProgram *interface, Body *body) {
+static bool make_relative_body(const USILProgram *interface, bool shifted, Body *body) {
     CHECK(initialize_body(interface, true, body));
     const DXBCOperand unused = {0};
-    body->relative_index = scalar(3, 0);
+    body->relative_index = scalar(3, shifted ? 1 : 0);
     DXBCOperand relative = buffer(0, -1);
     relative.index_representations[1] = 3;
     relative.rel_op1 = &body->relative_index;
+    if (shifted) {
+        relative.swizzle[1] = 0;
+        relative.swizzle[2] = 1;
+        relative.swizzle[3] = 2;
+    }
     DXBCOperand input = tuple(1, 0xe4u);
     input.type = OPERAND_TYPE_INPUT;
+    if (shifted) {
+        input = tuple(1, 0x90u);
+        input.type = OPERAND_TYPE_INPUT;
+    }
+    const DXBCOperand vector = tuple(3, shifted ? 0x39u : 0xe4u);
+    const DXBCOperand length = scalar(shifted ? 6 : 3, 3);
+    const DXBCOperand length_destination = destination(shifted ? 6 : 3, 128);
     body->first = body->program.instruction_count;
-    CHECK(append(body, USIL_OP_ADD, 3, destination(3, 112), input, relative, unused, 1));
     CHECK(append(
-        body, USIL_OP_DP3, 3, destination(3, 128), tuple(3, 0xe4u), tuple(3, 0xe4u), unused, -1));
-    CHECK(append(body, USIL_OP_RSQ, 2, destination(3, 128), scalar(3, 3), unused, unused, -1));
+        body, USIL_OP_ADD, 3, destination(3, shifted ? 224 : 112), input, relative, unused, 1));
+    CHECK(append(body, USIL_OP_DP3, 3, length_destination, vector, vector, unused, -1));
+    CHECK(append(body, USIL_OP_RSQ, 2, length_destination, length, unused, unused, -1));
     body->target = body->program.instruction_count;
-    CHECK(append(
-        body, USIL_OP_MUL, 3, destination(7, 112), scalar(3, 3), tuple(3, 0xe4u), unused, -1));
+    CHECK(append(body,
+        USIL_OP_MUL,
+        3,
+        destination(7, 112),
+        shifted ? vector : length,
+        shifted ? length : vector,
+        unused,
+        -1));
     DXBCOperand output = destination(0, 240);
     output.type = OPERAND_TYPE_OUTPUT;
     CHECK(append(body, USIL_OP_MOV, 2, output, tuple(7, 0xe4u), unused, unused, -1));
@@ -638,7 +656,7 @@ static bool make_relative_body(const USILProgram *interface, Body *body) {
     return true;
 }
 
-static bool check_relative_normal(unsigned model) {
+static bool check_relative_normal(unsigned model, bool shifted) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -651,18 +669,18 @@ static bool check_relative_normal(unsigned model) {
     for (unsigned mutation = 0; mutation < 9; ++mutation) {
         fixture.program.cbuffers[0].dynamic_indexed = mutation != 2;
         Body body;
-        CHECK(make_relative_body(&fixture.program, &body));
+        CHECK(make_relative_body(&fixture.program, shifted, &body));
         if (mutation == 1) {
             body.relative_index.register_index = 2;
             body.relative_index.index_values[0] = 2;
         } else if (mutation == 3) {
-            body.instructions[body.first].operands[2].swizzle[0] = 2;
+            body.instructions[body.first].operands[2].swizzle[shifted ? 1 : 0] = 2;
         } else if (mutation == 4) {
             body.instructions[body.first + 1].operands[2] = tuple(2, 0xe4u);
         } else if (mutation == 5) {
             body.instructions[body.first + 2].operands[1] = scalar(2, 3);
         } else if (mutation == 6) {
-            body.instructions[body.target].operands[2] = tuple(2, 0xe4u);
+            body.instructions[body.target].operands[shifted ? 1 : 2] = tuple(2, 0xe4u);
         } else if (mutation == 7) {
             DXBCOperand *input = body.instructions[body.first].operands + 1;
             input->has_neg = false;
@@ -684,8 +702,9 @@ static bool check_relative_normal(unsigned model) {
         CHECK(!hlsl_product_order_relative_normal(ctx, -1, &output));
         CHECK(!hlsl_product_order_relative_normal(ctx, body.target, NULL));
         CHECK(hlsl_product_order_relative_normal(ctx, body.target, &output) == (mutation == 0));
-        CHECK(mutation == 0 ? output.register_index == 3 && output.destination_mask == 112
-                            : output.register_index == 73 && output.destination_mask == 48);
+        CHECK(mutation == 0
+                  ? output.register_index == 3 && output.destination_mask == (shifted ? 224 : 112)
+                  : output.register_index == 73 && output.destination_mask == 48);
         test_hlsl_analysis_destroy(ctx);
         if (mutation == 2) {
             continue;
@@ -694,7 +713,8 @@ static bool check_relative_normal(unsigned model) {
         sb_init(&source);
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
-        CHECK((strstr(source.buf, "r3.x & ~r3.x") != NULL) == (mutation == 0));
+        CHECK((strstr(source.buf, shifted ? "r3.y & ~r3.y" : "r3.x & ~r3.x") != NULL) ==
+              (mutation == 0));
         sb_free(&source);
     }
     test_hlsl_analysis_fixture_dispose(&fixture);
@@ -709,7 +729,7 @@ typedef struct {
     int products;
 } EllipticBody;
 
-static bool make_elliptic_body(const USILProgram *interface, EllipticBody *test) {
+static bool make_elliptic_body(const USILProgram *interface, bool paired, EllipticBody *test) {
     Body *body = &test->body;
     CHECK(initialize_body(interface, true, body));
     const DXBCOperand unused = {0};
@@ -729,10 +749,11 @@ static bool make_elliptic_body(const USILProgram *interface, EllipticBody *test)
         literal(UINT32_C(0x3e000000)),
         unused,
         -1));
-    CHECK(append(
-        body, USIL_OP_DP3, 3, destination(4, 16), tuple(10, 0xe4u), tuple(11, 0xe4u), unused, -1));
-    CHECK(append(
-        body, USIL_OP_DP3, 3, destination(4, 32), tuple(12, 0xe4u), tuple(11, 0xe4u), unused, -1));
+    const DXBCOperand direction = paired ? tuple(11, 0xe4u) : buffer(3, -1);
+    CHECK(
+        append(body, USIL_OP_DP3, 3, destination(4, 16), tuple(10, 0xe4u), direction, unused, -1));
+    CHECK(
+        append(body, USIL_OP_DP3, 3, destination(4, 32), tuple(12, 0xe4u), direction, unused, -1));
     test->axis = body->program.instruction_count;
     CHECK(append(body, USIL_OP_MUL, 3, destination(5, 16), scalar(4, 0), scalar(1, 0), unused, -1));
     CHECK(append(body, USIL_OP_MUL, 3, destination(5, 32), scalar(2, 0), scalar(4, 1), unused, -1));
@@ -748,8 +769,14 @@ static bool make_elliptic_body(const USILProgram *interface, EllipticBody *test)
     test->dots = body->program.instruction_count;
     CHECK(append(
         body, USIL_OP_DP3, 3, destination(9, 16), tuple(10, 0xe4u), tuple(3, 0xe4u), unused, -1));
-    CHECK(append(
-        body, USIL_OP_DP3, 3, destination(9, 32), tuple(11, 0xe4u), tuple(3, 0xe4u), unused, -1));
+    CHECK(append(body,
+        USIL_OP_DP3,
+        3,
+        destination(paired ? 9 : 10, 32),
+        tuple(11, 0xe4u),
+        tuple(3, 0xe4u),
+        unused,
+        -1));
     CHECK(append(
         body, USIL_OP_DP3, 3, destination(10, 128), tuple(12, 0xe4u), tuple(3, 0xe4u), unused, -1));
     CHECK(append(
@@ -759,8 +786,15 @@ static bool make_elliptic_body(const USILProgram *interface, EllipticBody *test)
         append(body, USIL_OP_MUL, 3, destination(12, 16), scalar(7, 1), scalar(7, 0), unused, -1));
     CHECK(
         append(body, USIL_OP_MUL, 3, destination(12, 32), scalar(2, 0), scalar(7, 2), unused, -1));
-    CHECK(append(
-        body, USIL_OP_MUL, 3, destination(14, 48), tuple(7, 1u), tuple(9, 0xe4u), unused, -1));
+    if (paired) {
+        CHECK(append(
+            body, USIL_OP_MUL, 3, destination(14, 48), tuple(7, 1u), tuple(9, 0xe4u), unused, -1));
+    } else {
+        CHECK(append(
+            body, USIL_OP_MUL, 3, destination(14, 16), scalar(7, 1), scalar(9, 0), unused, -1));
+        CHECK(append(
+            body, USIL_OP_MUL, 3, destination(14, 32), scalar(7, 0), scalar(10, 1), unused, -1));
+    }
     CHECK(
         append(body, USIL_OP_MUL, 3, destination(14, 64), scalar(6, 0), scalar(12, 0), unused, -1));
     CHECK(
@@ -786,7 +820,7 @@ static bool make_elliptic_body(const USILProgram *interface, EllipticBody *test)
     return true;
 }
 
-static bool check_elliptic(unsigned model) {
+static bool check_elliptic(unsigned model, bool paired) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -799,9 +833,9 @@ static bool check_elliptic(unsigned model) {
     /* This controlled body uses three synthetic rows, independently of the
      * borrowed fixture's compiled instruction and cbuffer inventory. */
     fixture.program.cbuffers[0].size = 4;
-    for (unsigned mutation = 0; mutation < 7; ++mutation) {
+    for (unsigned mutation = 0; mutation < (paired ? 7u : 10u); ++mutation) {
         EllipticBody test;
-        CHECK(make_elliptic_body(&fixture.program, &test));
+        CHECK(make_elliptic_body(&fixture.program, paired, &test));
         Body *body = &test.body;
         if (mutation == 1) {
             body->instructions[test.coefficients + 1].operands[2] = buffer(1, 1);
@@ -812,9 +846,19 @@ static bool check_elliptic(unsigned model) {
         } else if (mutation == 4) {
             body->instructions[test.dots + 1].operands[2] = tuple(13, 0xe4u);
         } else if (mutation == 5) {
-            body->instructions[test.products + 8].operands[1] = scalar(12, 1);
+            body->instructions[test.products + (paired ? 8 : 9)].operands[1] = scalar(12, 1);
         } else if (mutation == 6) {
             body->instructions[test.axis].operands[1] = scalar(9, 0);
+        } else if (mutation == 7) {
+            body->instructions[test.axis - 1].operands[2] = buffer(2, -1);
+        } else if (mutation == 8) {
+            body->instructions[test.axis - 1].operands[2].swizzle[2] = 0;
+        } else if (mutation == 9) {
+            DXBCOperand *direction = body->instructions[test.axis - 1].operands + 2;
+            direction->has_neg = true;
+            direction->immediate_words[0] = UINT32_C(0x41);
+            direction->extended_tokens = direction->immediate_words;
+            direction->extended_token_count = 1;
         }
         HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body->program);
         CHECK(ctx);
@@ -825,16 +869,17 @@ static bool check_elliptic(unsigned model) {
         ctx->has_deferred_float = flags;
         ctx->has_write_redirect = flags;
         DXBCOperand coefficient = {.register_index = 73, .destination_mask = 48};
-        const bool packet = mutation == 0 || mutation == 6;
+        const bool packet = mutation == 0 || mutation >= 6;
         CHECK(!hlsl_product_order_elliptic_coefficient(NULL, test.coefficients + 1, &coefficient));
         CHECK(!hlsl_product_order_elliptic_coefficient(ctx, -1, &coefficient));
         CHECK(!hlsl_product_order_elliptic_coefficient(ctx, test.coefficients + 1, NULL));
         CHECK(!hlsl_product_order_reverses_elliptic(NULL, test.axis));
         CHECK(!hlsl_product_order_reverses_elliptic(ctx, -1));
         CHECK(hlsl_product_order_elliptic_coefficient(ctx, test.coefficients + 1, &coefficient) ==
-              packet);
-        CHECK(packet ? coefficient.register_index == 7 && coefficient.destination_mask == 16
-                     : coefficient.register_index == 73 && coefficient.destination_mask == 48);
+              (packet && paired));
+        CHECK(packet && paired
+                  ? coefficient.register_index == 7 && coefficient.destination_mask == 16
+                  : coefficient.register_index == 73 && coefficient.destination_mask == 48);
         CHECK(hlsl_product_order_reverses_elliptic(ctx, test.axis) == (mutation == 0));
         CHECK(hlsl_product_order_reverses_elliptic(ctx, test.products) == packet);
         CHECK(hlsl_product_order_reverses_elliptic(ctx, test.products + 1) == packet);
@@ -843,7 +888,7 @@ static bool check_elliptic(unsigned model) {
         StringBuilder source;
         sb_init(&source);
         CHECK(hlsl_emit_with_options(&body->program, &source, NULL, NULL, NULL, &options));
-        CHECK((strstr(source.buf, "r7.x & ~r7.x") != NULL) == packet);
+        CHECK((strstr(source.buf, "r7.x & ~r7.x") != NULL) == (packet && paired));
         if (packet) {
             CHECK(strstr(source.buf, "asfloat(r7.z) * asfloat(r2.x)"));
         }
@@ -858,10 +903,10 @@ int main(void) {
         if (!check_branch_scale(model)) {
             return 1;
         }
-        if (!check_relative_normal(model)) {
+        if (!check_relative_normal(model, false) || !check_relative_normal(model, true)) {
             return 1;
         }
-        if (!check_elliptic(model)) {
+        if (!check_elliptic(model, true) || !check_elliptic(model, false)) {
             return 1;
         }
         for (OrderCase kind = MODE_SUM; kind <= PACKED_COLOR_RESPONSE; ++kind) {
