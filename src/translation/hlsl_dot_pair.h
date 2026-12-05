@@ -4,8 +4,9 @@
 
 #include "translation/hlsl_emitter_internal.h"
 
-/* Private candidate inverse for paired constant-buffer vector lengths or
- * independently clamped dot products with a shared input vector, or joint
+/* Private candidate inverse for paired constant-buffer vector lengths,
+ * paired lengths with an independent affine input, independently clamped
+ * dot products with a shared input vector, or joint
  * zero-vector checks. Matching requires current CFG/SSA, stable inputs, and
  * closed intermediate lanes; prepare additionally requires emitter storage.
  * This grants no certificate. prepare owns its plan; disposal is repeatable. */

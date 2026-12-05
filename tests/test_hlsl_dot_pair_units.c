@@ -267,6 +267,188 @@ static bool check_zero_fixture(unsigned model) {
     return true;
 }
 
+static DXBCOperand affine_temporary(int reg, int mask, const char *swizzle) {
+    const char *components = "xyzw";
+    DXBCOperand value = {.type = OPERAND_TYPE_TEMP,
+        .register_index = reg,
+        .register_index_dim = 1,
+        .index_has_immediate = {true},
+        .index_values = {(uint32_t)reg},
+        .destination_mask = mask,
+        .swizzle_mode = 1};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        value.swizzle[lane] = (uint8_t)(strchr(components, swizzle[lane]) - components);
+    }
+    return value;
+}
+
+static DXBCOperand affine_literal(uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
+    return (DXBCOperand){.type = OPERAND_TYPE_IMMEDIATE32,
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 3},
+        .imm_values = {x, y, z, w},
+        .immediate_words = {x, y, z, w},
+        .imm_value_count = 4,
+        .immediate_word_count = 4};
+}
+
+static bool affine_rejected(USILProgram *program) {
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    const bool rejected = ctx && !hlsl_dot_pair_matches(ctx, 2);
+    dispose_analysis(ctx);
+    return rejected;
+}
+
+static bool check_affine_lengths(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "length_pair", &fixture));
+    USILProgram program = fixture.program;
+    USILInstruction code[8] = {0};
+    USILConstantBuffer buffer = {.reg_idx = 0, .size = 2};
+    program.cbuffers = &buffer;
+    program.cbuffer_count = program.cbuffer_alloc = 1;
+    program.instructions = code;
+    program.instruction_count = program.instruction_alloc = 8;
+    program.temp_count = 4;
+    for (int index = 0; index < 2; ++index) {
+        code[index] = (USILInstruction){.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {affine_temporary(2 + index, 240, "xyzw"),
+                affine_literal(UINT32_C(0x3f000000),
+                    UINT32_C(0x3f200000),
+                    UINT32_C(0x3f600000),
+                    UINT32_C(0x3f800000))}};
+    }
+    code[2] = (USILInstruction){.opcode = USIL_OP_DP3,
+        .operand_count = 3,
+        .operands = {affine_temporary(0, 128, "xyzw"),
+            affine_temporary(2, 0, "xyzx"),
+            affine_temporary(2, 0, "xyzx")}};
+    static uint32_t negative = 65;
+    DXBCOperand center = {.type = OPERAND_TYPE_CONSTANT_BUFFER,
+        .register_index = 0,
+        .register_index_dim = 2,
+        .index_has_immediate = {true, true},
+        .index_values = {0, 1},
+        .rel_offset0 = 1,
+        .swizzle_mode = 1,
+        .swizzle = {0, 1, 2, 0},
+        .has_neg = true,
+        .extended_token_count = 1,
+        .extended_tokens = &negative};
+    code[3] = (USILInstruction){.opcode = USIL_OP_MAD,
+        .operand_count = 4,
+        .operands = {affine_temporary(0, 112, "xyzw"),
+            affine_temporary(3, 0, "xyzx"),
+            affine_literal(UINT32_C(0x3f000000), UINT32_C(0x3f000000), UINT32_C(0x3f000000), 0),
+            center}};
+    code[4] = (USILInstruction){.opcode = USIL_OP_DP3,
+        .operand_count = 3,
+        .operands = {affine_temporary(0, 16, "xyzw"),
+            affine_temporary(0, 0, "xyzx"),
+            affine_temporary(0, 0, "xyzx")}};
+    code[5] = (USILInstruction){.opcode = USIL_OP_SQRT,
+        .operand_count = 2,
+        .operands = {affine_temporary(0, 144, "xyzw"), affine_temporary(0, 0, "xxxw")}};
+    DXBCOperand output = affine_temporary(0, 240, "xyzw");
+    output.type = OPERAND_TYPE_OUTPUT;
+    code[6] = (USILInstruction){.opcode = USIL_OP_MOV,
+        .operand_count = 2,
+        .operands = {output, affine_temporary(0, 0, "xwxw")}};
+    code[7].opcode = USIL_OP_RET;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx && hlsl_dot_pair_matches(ctx, 2));
+    for (int node = 2; node < 6; ++node) {
+        code[node].saturate = true;
+        CHECK(!hlsl_dot_pair_matches(ctx, 2));
+        code[node].saturate = false;
+        code[node].precise_mask = 1;
+        CHECK(!hlsl_dot_pair_matches(ctx, 2));
+        code[node].precise_mask = 0;
+        code[node].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        CHECK(!hlsl_dot_pair_matches(ctx, 2));
+        code[node].condition_test = DXBC_INSTRUCTION_TEST_NONE;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_dot_pair_matches(ctx, 2));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_dot_pair_matches(ctx, 2));
+        ctx->cfg.instruction_block[node] = block;
+        for (int operand = 0; operand < code[node].operand_count; ++operand) {
+            code[node].operands[operand].has_abs = true;
+            CHECK(!hlsl_dot_pair_matches(ctx, 2));
+            code[node].operands[operand].has_abs = false;
+            code[node].operands[operand].min_precision = 1;
+            CHECK(!hlsl_dot_pair_matches(ctx, 2));
+            code[node].operands[operand].min_precision = 0;
+        }
+    }
+    buffer.dynamic_indexed = true;
+    CHECK(!hlsl_dot_pair_matches(ctx, 2));
+    buffer.dynamic_indexed = false;
+    buffer.size = 1;
+    CHECK(!hlsl_dot_pair_matches(ctx, 2));
+    buffer.size = 2;
+    code[3].operands[2].immediate_words[0] ^= 1;
+    CHECK(!hlsl_dot_pair_matches(ctx, 2));
+    code[3].operands[2].immediate_words[0] ^= 1;
+    code[3].operands[3].has_neg = false;
+    CHECK(!hlsl_dot_pair_matches(ctx, 2));
+    code[3].operands[3].has_neg = true;
+    CHECK(hlsl_dot_pair_matches(ctx, 2));
+    dispose_analysis(ctx);
+
+    const DXBCOperand observed = code[6].operands[1];
+    code[6].operands[1] = affine_temporary(0, 0, "ywyw");
+    CHECK(affine_rejected(&program));
+    code[6].operands[1] = observed;
+    const DXBCOperand input = code[3].operands[1];
+    code[3].operands[1] = affine_temporary(0, 0, "wwww");
+    CHECK(affine_rejected(&program));
+    code[3].operands[1] = input;
+    code[2].operands[2] = affine_temporary(3, 0, "xyzx");
+    CHECK(affine_rejected(&program));
+    code[2].operands[2] = code[2].operands[1];
+    code[4].operands[2] = affine_temporary(2, 0, "xyzx");
+    CHECK(affine_rejected(&program));
+    code[4].operands[2] = code[4].operands[1];
+    const DXBCOperand roots = code[5].operands[1];
+    code[5].operands[1] = affine_temporary(0, 0, "wwww");
+    CHECK(affine_rejected(&program));
+    code[5].operands[1] = roots;
+
+    for (unsigned order = 0; order < 2; ++order) {
+        code[5].operands[1] = order ? affine_temporary(0, 0, "wxxx") : roots;
+        for (unsigned readable = 0; readable < 2; ++readable) {
+            HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+            options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+            static const char *const reserved[] = {"dxbc_length_2", "dxbc_length_vector_2"};
+            options.reserved_preprocessor_identifiers = reserved;
+            options.reserved_preprocessor_identifier_count = 2;
+            HLSLSourceQualityResult quality;
+            options.source_quality = &quality;
+            StringBuilder source;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options));
+            CHECK(strstr(source.buf, "length(") && strstr(source.buf, " = mad(") &&
+                  strstr(source.buf, order ? "float2(dxbc_length_" : "float2(length(") &&
+                  !strstr(source.buf, "sqrt(") && !strstr(source.buf, "float dxbc_length_2 =") &&
+                  !strstr(source.buf, "float3 dxbc_length_vector_2 ="));
+            CHECK(quality.classification != HLSL_SOURCE_QUALITY_CLEAN &&
+                  quality.counts.incomplete_units);
+            StringBuilder repeated;
+            sb_init(&repeated);
+            CHECK(hlsl_emit_with_options(&program, &repeated, NULL, NULL, NULL, &options));
+            CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+            sb_free(&repeated);
+            sb_free(&source);
+        }
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     /* Independently authored and compiled released fixtures:
      * SM4: 0c8ba8e3b3d6bef8d37c61a39e414dde8dadedecf7ac27b110fde17a4d86a60a
@@ -275,7 +457,8 @@ int main(void) {
      * Clamped SM5: c6d20a059daeba28d8abb65a072fd208690d2fcb0114a3a002b1a29c59ab04e4 */
     hlsl_dot_pair_dispose(NULL);
     return check_fixture(4, false) && check_fixture(5, false) && check_fixture(4, true) &&
-                   check_fixture(5, true) && check_zero_fixture(4) && check_zero_fixture(5)
+                   check_fixture(5, true) && check_zero_fixture(4) && check_zero_fixture(5) &&
+                   check_affine_lengths(4) && check_affine_lengths(5)
                ? 0
                : 1;
 }
