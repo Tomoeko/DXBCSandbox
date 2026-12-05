@@ -400,6 +400,12 @@ if(BUILD_TESTING)
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_product_order_units PRIVATE
         DXBC_PRODUCT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_blend_order_units
+        tests/test_hlsl_blend_order_units.c hlsl_blend_order_units)
+    target_sources(test_hlsl_blend_order_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_blend_order_units PRIVATE
+        DXBC_BLEND_ORDER_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_packed_complement_units
         tests/test_hlsl_packed_complement_units.c hlsl_packed_complement_units)
     target_sources(test_hlsl_packed_complement_units PRIVATE

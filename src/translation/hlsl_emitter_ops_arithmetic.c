@@ -262,7 +262,8 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           break;
         }
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
-        if (hlsl_product_order_reverses_selected_normal_sum(ctx, i)) {
+        if (hlsl_product_order_reverses_selected_normal_sum(ctx, i) ||
+            hlsl_product_order_reverses_mode_blend(ctx, i)) {
           swap = true;
         }
         const char *final_src0 = swap ? src1 : src0;
@@ -312,7 +313,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             hlsl_product_order_reverses_light_product(ctx, i) ||
             hlsl_product_order_reverses_difference_product(ctx, i) ||
             hlsl_product_order_reverses_light_scale(ctx, i) ||
-            hlsl_product_order_reverses_paired_response(ctx, i)) {
+            hlsl_product_order_reverses_paired_response(ctx, i) ||
+            hlsl_product_order_reverses_mode_blend(ctx, i) ||
+            hlsl_product_order_reverses_directional_response(ctx, i)) {
           swap = true;
         }
         hlsl_product_order_shared_mad_sources(ctx, i, &swap);
@@ -430,7 +433,8 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
       case USIL_OP_MIN: {
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
         if (hlsl_product_order_reverses_clamp(ctx, i) ||
-            hlsl_product_order_reverses_merged_minimum(ctx, i)) {
+            hlsl_product_order_reverses_merged_minimum(ctx, i) ||
+            hlsl_product_order_reverses_chroma_minimum(ctx, i)) {
           swap = true;
         }
         const char *final_src0 = swap ? src1 : src0;
