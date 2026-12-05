@@ -97,7 +97,7 @@ static bool check_loop_emission(const USILProgram *original, bool raw_storage, b
         const bool emitted = hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options);
         char expected[128];
         const char *condition = raw_storage ? "asuint(r0.x)" : "asuint(asuint(r0.x))";
-        snprintf(expected, sizeof(expected), "if (%s%s) break;", nonzero ? "" : "!", condition);
+        snprintf(expected, sizeof(expected), "[flatten] if (%s%s) break;", nonzero ? "" : "!", condition);
         const bool branch = emitted && strstr(source.buf, expected);
         condition = raw_storage ? "asuint(r0.y)" : "asuint(asuint(r0.y))";
         snprintf(expected, sizeof(expected), "if (%s%s) continue;", nonzero ? "" : "!", condition);
@@ -192,10 +192,42 @@ static bool check_raw_select(unsigned model, const char *name) {
     return true;
 }
 
+static bool check_sampled_loop(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_sampled_loop_sm%u.dxbc.b64",
+        DXBC_RAW_PREDICATE_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    int breaks = 0;
+    int samples = 0;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        const USILInstruction *instruction = fixture.program.instructions + index;
+        breaks += instruction->opcode == USIL_OP_BREAKC;
+        samples += instruction->opcode == USIL_OP_SAMPLE_L;
+    }
+    CHECK(breaks == 1 && samples == 12);
+    for (unsigned readable = 0; readable < 2; ++readable) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "[flatten] if (") && strstr(source.buf, ") break;"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_model(4) && check_model(5) && check_raw_select(4, "raw_select") &&
                    check_raw_select(5, "raw_select") && check_raw_select(4, "raw_select_inplace") &&
-                   check_raw_select(5, "raw_select_inplace")
+                   check_raw_select(5, "raw_select_inplace") && check_sampled_loop(4) &&
+                   check_sampled_loop(5)
                ? 0
                : 1;
 }

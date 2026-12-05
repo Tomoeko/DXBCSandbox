@@ -228,10 +228,10 @@ void emit_flow_control_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
       case USIL_OP_BREAKC:
         if (inst->condition_test == DXBC_INSTRUCTION_TEST_NONZERO) {
           if (!hlsl_format_checked(ctx, line_buf, line_buf_sz,
-                                   "if (asuint(%s)) break;", dest)) return;
+                                   "[flatten] if (asuint(%s)) break;", dest)) return;
         } else {
           if (!hlsl_format_checked(ctx, line_buf, line_buf_sz,
-                                   "if (!asuint(%s)) break;", dest)) return;
+                                   "[flatten] if (!asuint(%s)) break;", dest)) return;
         }
         break;
       case USIL_OP_CONTINUE:
