@@ -895,6 +895,117 @@ static bool build_parameter_collection_blob(ParameterBlobBuilder* builder,
     return true;
 }
 
+static int test_unity2019_combined_program(void) {
+    const size_t initial_allocations = g_allocations_count;
+    const size_t initial_bytes = g_allocated_bytes;
+    ParameterBlobBuilder builder = {0};
+    CHECK(parameter_blob_append_u32(&builder, UNITY_2019_4_PLAYER_BLOB_VERSION));
+    CHECK(parameter_blob_append_u32(&builder, 17));
+    for (uint32_t word = 0; word < 4; ++word) {
+        CHECK(parameter_blob_append_u32(&builder, 11 + word));
+    }
+    CHECK(parameter_blob_append_u32(&builder, 1));
+    const size_t global_string_at = builder.size;
+    CHECK(parameter_blob_append_string(&builder, "CONTROLLED_LIGHT"));
+    CHECK(parameter_blob_append_u32(&builder, 1));
+    CHECK(parameter_blob_append_string(&builder, "CONTROLLED_SURFACE"));
+    const uint8_t code[] = {0x35, 0xa8, 0xb3, 0x19};
+    CHECK(parameter_blob_append_u32(&builder, sizeof(code)));
+    CHECK(parameter_blob_append_bytes(&builder, code, sizeof(code)));
+    CHECK(parameter_blob_append_u32(&builder, 0xa1));
+    CHECK(parameter_blob_append_u32(&builder, 1));
+    const size_t channel_at = builder.size;
+    CHECK(parameter_blob_append_u32(&builder, 2));
+    CHECK(parameter_blob_append_u32(&builder, 3));
+    ParameterBlobBuilder parameters_blob;
+    CHECK(build_parameter_collection_blob(&parameters_blob, 2, 1, 1, 1, 1));
+    CHECK(
+        parameter_blob_append_bytes(&builder, parameters_blob.bytes + 4, parameters_blob.size - 4));
+
+    ByteStream stream;
+    PlayerSubProgramMetadata program = {0};
+    SerializedProgramParameters parameters;
+    serialized_program_parameters_init(&parameters);
+    stream_init(&stream, builder.bytes, builder.size);
+    CHECK(subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    CHECK(stream_remaining(&stream) == 0);
+    CHECK(program.version == UNITY_2019_4_PLAYER_BLOB_VERSION);
+    CHECK(program.dialect == PLAYER_BLOB_DIALECT_UNITY_2019_4_31F1);
+    CHECK(program.global_keyword_count == 1 && program.local_keyword_count == 1);
+    CHECK(!strcmp(program.global_keywords[0], "CONTROLLED_LIGHT"));
+    CHECK(!strcmp(program.local_keywords[0], "CONTROLLED_SURFACE"));
+    CHECK(program.bytecode_length == sizeof(code) && !memcmp(program.bytecode, code, sizeof(code)));
+    CHECK(program.player_header_words[3] == 14 && program.source_map == 0xa1);
+    CHECK(program.binding_count == 1 && program.bindings[0].channel == 2 &&
+          program.bindings[0].component == 3);
+    CHECK(parameters.version == program.version && parameters.dialect == program.dialect);
+    CHECK(parameters.is_binary && parameters.cb_count == 2 && parameters.res_count == 1);
+    CHECK(!strcmp(parameters.constant_buffers[0].name, "$Globals"));
+    CHECK(parameters.constant_buffers[0].role == SERIALIZED_CBUFFER_LOOSE_PARAMETERS);
+    CHECK(parameters.constant_buffers[0].var_count == 1 &&
+          parameters.constant_buffers[0].struct_count == 1 &&
+          parameters.constant_buffers[0].struct_params[0].member_count == 1);
+    CHECK(parameters.constant_buffers[1].role == SERIALIZED_CBUFFER_NAMED);
+    CHECK(parameters.resources[0].bind_type == SERIALIZED_RESOURCE_BUFFER);
+
+    const size_t retained_allocations = g_allocations_count;
+    const size_t retained_bytes = g_allocated_bytes;
+    char **retained_globals = program.global_keywords;
+    SerializedConstantBuffer *retained_buffers = parameters.constant_buffers;
+    for (size_t length = 0; length < builder.size; ++length) {
+        stream_init(&stream, builder.bytes, length);
+        CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+        CHECK(program.global_keywords == retained_globals &&
+              parameters.constant_buffers == retained_buffers);
+        CHECK(g_allocations_count == retained_allocations && g_allocated_bytes == retained_bytes);
+    }
+    ParameterBlobBuilder changed = builder;
+    changed.bytes[global_string_at + 5] = 0;
+    stream_init(&stream, changed.bytes, changed.size);
+    CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    changed = builder;
+    changed.bytes[channel_at] = 14;
+    stream_init(&stream, changed.bytes, changed.size);
+    CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    changed = builder;
+    changed.bytes[channel_at + 4] = 31;
+    stream_init(&stream, changed.bytes, changed.size);
+    CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    changed = builder;
+    CHECK(parameter_blob_append_u32(&changed, 0));
+    stream_init(&stream, changed.bytes, changed.size);
+    CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    CHECK(program.global_keywords == retained_globals &&
+          parameters.constant_buffers == retained_buffers);
+    CHECK(g_allocations_count == retained_allocations && g_allocated_bytes == retained_bytes);
+    for (uint32_t version = UNITY_2019_4_PLAYER_BLOB_VERSION - 1;
+        version <= UNITY_2019_4_PLAYER_BLOB_VERSION + 1;
+        version += 2) {
+        changed = builder;
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            changed.bytes[byte] = (uint8_t)(version >> (byte * 8));
+        }
+        stream_init(&stream, changed.bytes, changed.size);
+        CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    }
+    PlayerSubProgramMetadata split = {0};
+    stream_init(&stream, builder.bytes, builder.size);
+    CHECK(!subprogram_metadata_parse_variant(&stream, &split));
+    stream_init(&stream, builder.bytes, builder.size);
+    CHECK(!subprogram_metadata_parse_parameters(&stream, &parameters));
+    CHECK(parameters.constant_buffers == retained_buffers);
+    changed = builder;
+    for (unsigned byte = 0; byte < 4; ++byte) {
+        changed.bytes[byte] = (uint8_t)(UNITY_2021_3_PLAYER_BLOB_VERSION >> (byte * 8));
+    }
+    stream_init(&stream, changed.bytes, changed.size);
+    CHECK(!subprogram_metadata_parse_unity2019_program(&stream, &program, &parameters));
+    subprogram_metadata_free_variant(&program);
+    serialized_program_parameters_free(&parameters);
+    CHECK(g_allocations_count == initial_allocations && g_allocated_bytes == initial_bytes);
+    return 0;
+}
+
 static int test_binary_texture_resource_dialect(void) {
     ParameterBlobBuilder builder;
     memset(&builder, 0, sizeof(builder));
@@ -1430,6 +1541,7 @@ int main(void) {
     CHECK(test_serialized_shader_profile_field_policy() == 0);
     CHECK(test_typetree_common_parameter_projection() == 0);
     CHECK(test_typetree_dynamic_parameter_collections() == 0);
+    CHECK(test_unity2019_combined_program() == 0);
     CHECK(test_binary_texture_resource_dialect() == 0);
     CHECK(test_dynamic_parameter_collections() == 0);
     CHECK(test_long_parameter_names_and_copy_ownership() == 0);

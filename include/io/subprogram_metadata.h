@@ -10,10 +10,12 @@
  * verified for Unity 2021.3.35f1.  This is not a monotonic file-format range:
  * accepting a nearby integer under this layout would be a fail-open parse. */
 #define UNITY_2021_3_PLAYER_BLOB_VERSION UINT32_C(202012090)
+#define UNITY_2019_4_PLAYER_BLOB_VERSION UINT32_C(201806140)
 
 typedef enum {
     PLAYER_BLOB_DIALECT_INVALID = 0,
-    PLAYER_BLOB_DIALECT_UNITY_2021_3_35F1 = 1
+    PLAYER_BLOB_DIALECT_UNITY_2021_3_35F1 = 1,
+    PLAYER_BLOB_DIALECT_UNITY_2019_4_31F1 = 2
 } PlayerBlobDialect;
 
 /*
@@ -196,5 +198,14 @@ bool subprogram_metadata_local_keyword_set_matches(
 
 // Deserializes a parameters block from the stream
 bool subprogram_metadata_parse_parameters(ByteStream* stream, SerializedProgramParameters* out_params);
+
+/* Unity 2019.4.31f1 LoadGpuProgramFromData consumes global keywords, local
+ * keywords, code, input bindings, and parameters from one 201806140 record.
+ * This entry point does not broaden the 2021 split-record parsers.
+ * Initialize program to zero and parameters with its initializer. Success
+ * replaces both owned outputs; failure preserves both. Bytecode borrows the
+ * stream bytes. The complete bounded record, including its tail, is required. */
+bool subprogram_metadata_parse_unity2019_program(ByteStream *stream,
+    PlayerSubProgramMetadata *out_program, SerializedProgramParameters *out_parameters);
 
 #endif // SUBPROGRAM_METADATA_H

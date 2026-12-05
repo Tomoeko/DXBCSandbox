@@ -433,108 +433,125 @@ fail:
     return false;
 }
 
-bool subprogram_metadata_parse_variant(
-    ByteStream* stream, PlayerSubProgramMetadata* out_sub) {
-    if (!stream || !out_sub) return false;
+static bool read_keyword_array(ByteStream *stream, int *count, char ***keywords) {
+    uint32_t wire_count = 0;
+    if (!stream_read_uint32(stream, &wire_count) ||
+        !wire_count_to_int(wire_count, stream_remaining(stream), sizeof(uint32_t), count) ||
+        !allocate_zeroed_array((void **)keywords, *count, sizeof(**keywords))) {
+        return false;
+    }
+    for (int index = 0; index < *count; ++index) {
+        (*keywords)[index] = read_pascal_string(stream);
+        if (!(*keywords)[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool parse_variant_payload(ByteStream *stream, PlayerSubProgramMetadata *out_sub) {
+    if (!stream_read_int32(stream, &out_sub->program_type) || out_sub->program_type <= 0 ||
+        out_sub->program_type > 32) {
+        return false;
+    }
+
+    /* Preserve the four post-type words exactly. UnityPlayer's
+     * LoadVariantFromData skips these words without validating or assigning
+     * TypeTree semantics to them. */
+    for (size_t word_index = 0;
+        word_index < sizeof(out_sub->player_header_words) / sizeof(out_sub->player_header_words[0]);
+        ++word_index) {
+        if (!stream_read_uint32(stream, &out_sub->player_header_words[word_index])) {
+            return false;
+        }
+    }
+    out_sub->has_player_blob_header = true;
+
+    if (out_sub->dialect == PLAYER_BLOB_DIALECT_UNITY_2019_4_31F1 &&
+        !read_keyword_array(stream, &out_sub->global_keyword_count, &out_sub->global_keywords)) {
+        return false;
+    }
+    if (!read_keyword_array(stream, &out_sub->local_keyword_count, &out_sub->local_keywords)) {
+        return false;
+    }
+
+    uint32_t bytecode_len;
+    if (!stream_read_uint32(stream, &bytecode_len)) {
+        goto fail;
+    }
+    out_sub->bytecode_length = bytecode_len;
+    if (bytecode_len > 0) {
+        if (bytecode_len > stream_remaining(stream)) {
+            goto fail;
+        }
+        out_sub->bytecode = stream->data + stream->position;
+        if (!stream_skip(stream, bytecode_len)) {
+            goto fail;
+        }
+        if (!stream_align(stream, 4)) {
+            goto fail;
+        }
+    }
+
+    /* UnityPlayer ORs this exact word into
+     * SerializedBindChannels::m_SourceMap. It is not the TypeTree
+     * m_ShaderRequirements scalar. */
+    if (!stream_read_uint32(stream, &out_sub->source_map)) {
+        goto fail;
+    }
+
+    uint32_t binding_count;
+    if (!stream_read_uint32(stream, &binding_count)) {
+        goto fail;
+    }
+    if (!wire_count_to_int(binding_count,
+            stream_remaining(stream),
+            2u * sizeof(uint32_t),
+            &out_sub->binding_count) ||
+        !allocate_zeroed_array(
+            (void **)&out_sub->bindings, out_sub->binding_count, sizeof(*out_sub->bindings))) {
+        goto fail;
+    }
+    for (uint32_t i = 0; i < binding_count; i++) {
+        if (!stream_read_uint32(stream, &out_sub->bindings[i].channel)) {
+            goto fail;
+        }
+        if (!stream_read_uint32(stream, &out_sub->bindings[i].component)) {
+            goto fail;
+        }
+        /* UnityPlayer 2021.3 LoadVariantFromData validates ShaderChannel
+         * against 14 values and VertexComponent against 31 values before
+         * calling SerializedBindChannels::Bind.  Component is an enum, not a
+         * four-lane swizzle index. */
+        if (out_sub->bindings[i].channel >= 14 || out_sub->bindings[i].component >= 31) {
+            goto fail;
+        }
+    }
+    return true;
+fail:
+    return false;
+}
+
+bool subprogram_metadata_parse_variant(ByteStream *stream, PlayerSubProgramMetadata *out_sub) {
+    if (!stream || !out_sub) {
+        return false;
+    }
     memset(out_sub, 0, sizeof(*out_sub));
-    
-    // 1. Read Version
-    uint32_t version;
-    if (!stream_read_uint32(stream, &version)) return false;
+    uint32_t version = 0;
+    if (!stream_read_uint32(stream, &version)) {
+        return false;
+    }
     if (!player_blob_dialect_from_version(version, &out_sub->dialect)) {
         LOG_ERROR("Unsupported subprogram version: %u", version);
         return false;
     }
     out_sub->version = version;
-    
-    // 2. Read Program Type (Stage / Platform)
-    if (!stream_read_int32(stream, &out_sub->program_type) ||
-        out_sub->program_type <= 0 || out_sub->program_type > 32) {
+    if (!parse_variant_payload(stream, out_sub) || stream_remaining(stream) != 0) {
+        subprogram_metadata_free_variant(out_sub);
         return false;
     }
-    
-    /* 3. Preserve the four post-type words exactly. UnityPlayer's
-     * LoadVariantFromData skips these words without validating or assigning
-     * TypeTree semantics to them. */
-    for (size_t word_index = 0;
-         word_index < sizeof(out_sub->player_header_words) /
-                          sizeof(out_sub->player_header_words[0]);
-         ++word_index) {
-        if (!stream_read_uint32(stream,
-                                &out_sub->player_header_words[word_index])) {
-            return false;
-        }
-    }
-    out_sub->has_player_blob_header = true;
-    
-    // 4. Read Local Keywords List
-    uint32_t local_kw_count;
-    if (!stream_read_uint32(stream, &local_kw_count)) return false;
-    if (!wire_count_to_int(local_kw_count, stream_remaining(stream),
-                           sizeof(uint32_t),
-                           &out_sub->local_keyword_count)) {
-        return false;
-    }
-    if (local_kw_count > 0) {
-        if (!allocate_zeroed_array((void**)&out_sub->local_keywords,
-                                   out_sub->local_keyword_count,
-                                   sizeof(*out_sub->local_keywords))) {
-            return false;
-        }
-        for (uint32_t i = 0; i < local_kw_count; i++) {
-            out_sub->local_keywords[i] = read_pascal_string(stream);
-            if (!out_sub->local_keywords[i]) goto fail;
-        }
-    }
-    
-    /* The verified 2021.3 dialect does not carry the historical inline
-     * global-keyword array here.  Global keywords are separate TypeTree
-     * authority and must not be guessed from an older player-wire layout. */
-    
-    // 6. Read Bytecode Length & Payload
-    uint32_t bytecode_len;
-    if (!stream_read_uint32(stream, &bytecode_len)) goto fail;
-    out_sub->bytecode_length = bytecode_len;
-    if (bytecode_len > 0) {
-        if (bytecode_len > stream_remaining(stream)) goto fail;
-        out_sub->bytecode = stream->data + stream->position;
-        if (!stream_skip(stream, bytecode_len)) goto fail;
-        if (!stream_align(stream, 4)) goto fail;
-    }
-    
-    /* 7. UnityPlayer ORs this exact word into
-     * SerializedBindChannels::m_SourceMap. It is not the TypeTree
-     * m_ShaderRequirements scalar. */
-    if (!stream_read_uint32(stream, &out_sub->source_map)) goto fail;
-    
-    // 8. Read Vertex Channel Bindings List
-    uint32_t binding_count;
-    if (!stream_read_uint32(stream, &binding_count)) goto fail;
-    if (!wire_count_to_int(binding_count, stream_remaining(stream),
-                           2u * sizeof(uint32_t),
-                           &out_sub->binding_count) ||
-        !allocate_zeroed_array((void**)&out_sub->bindings,
-                               out_sub->binding_count,
-                               sizeof(*out_sub->bindings))) goto fail;
-    for (uint32_t i = 0; i < binding_count; i++) {
-        if (!stream_read_uint32(stream, &out_sub->bindings[i].channel)) goto fail;
-        if (!stream_read_uint32(stream, &out_sub->bindings[i].component)) goto fail;
-        /* UnityPlayer 2021.3 LoadVariantFromData validates ShaderChannel
-         * against 14 values and VertexComponent against 31 values before
-         * calling SerializedBindChannels::Bind.  Component is an enum, not a
-         * four-lane swizzle index. */
-        if (out_sub->bindings[i].channel >= 14 ||
-            out_sub->bindings[i].component >= 31) goto fail;
-    }
-    if (stream_remaining(stream) != 0) goto fail;
-
     return true;
-
-fail:
-    subprogram_metadata_free_variant(out_sub);
-    return false;
 }
-
 bool subprogram_metadata_local_keyword_set_matches(
     const PlayerSubProgramMetadata* player,
     const SerializedSubProgram* serialized) {
@@ -603,18 +620,16 @@ void subprogram_metadata_free_variant(PlayerSubProgramMetadata* sub) {
     sub->binding_count = 0;
 }
 
-bool subprogram_metadata_parse_parameters(
-    ByteStream* stream, SerializedProgramParameters* out_params) {
+static bool parse_parameter_payload(ByteStream *stream, uint32_t version,
+    PlayerBlobDialect dialect, SerializedProgramParameters *out_params) {
     if (!stream || !out_params) return false;
 
     SerializedProgramParameters parsed;
     serialized_program_parameters_init(&parsed);
     parsed.is_binary = true;
 
-    uint32_t version = 0;
-    if (!stream_read_uint32(stream, &version)) goto fail;
-    if (!player_blob_dialect_from_version(version, &parsed.dialect)) goto fail;
     parsed.version = version;
+    parsed.dialect = dialect;
 
     uint32_t wire_cb_count = 0;
     if (!stream_read_uint32(stream, &wire_cb_count) ||
@@ -783,4 +798,42 @@ bool subprogram_metadata_parse_parameters(
 fail:
     serialized_program_parameters_free(&parsed);
     return false;
+}
+
+bool subprogram_metadata_parse_parameters(
+    ByteStream *stream, SerializedProgramParameters *out_params) {
+    uint32_t version = 0;
+    PlayerBlobDialect dialect;
+    if (!stream || !out_params || !stream_read_uint32(stream, &version) ||
+        !player_blob_dialect_from_version(version, &dialect)) {
+        return false;
+    }
+    return parse_parameter_payload(stream, version, dialect, out_params);
+}
+
+bool subprogram_metadata_parse_unity2019_program(ByteStream *stream,
+    PlayerSubProgramMetadata *out_program,
+    SerializedProgramParameters *out_parameters) {
+    if (!stream || !out_program || !out_parameters) {
+        return false;
+    }
+    PlayerSubProgramMetadata program = {0};
+    SerializedProgramParameters parameters;
+    serialized_program_parameters_init(&parameters);
+    if (!stream_read_uint32(stream, &program.version) ||
+        program.version != UNITY_2019_4_PLAYER_BLOB_VERSION) {
+        return false;
+    }
+    program.dialect = PLAYER_BLOB_DIALECT_UNITY_2019_4_31F1;
+    if (!parse_variant_payload(stream, &program) || !variant_has_valid_shape(&program) ||
+        !parse_parameter_payload(stream, program.version, program.dialect, &parameters)) {
+        subprogram_metadata_free_variant(&program);
+        serialized_program_parameters_free(&parameters);
+        return false;
+    }
+    subprogram_metadata_free_variant(out_program);
+    serialized_program_parameters_free(out_parameters);
+    *out_program = program;
+    *out_parameters = parameters;
+    return true;
 }
