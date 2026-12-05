@@ -1547,6 +1547,66 @@ static int terminal_scale_graph(USILInstruction code[32]) {
     return 9;
 }
 
+static int contiguous_carrier_pair_graph(USILInstruction code[32]) {
+    const int count = carrier_graph(code);
+    code[3].operands[0] = temporary(4, 112, "xyzw");
+    code[3].operands[1] = temporary(5, 0, "yxxy");
+    code[3].operands[2] = temporary(4, 0, "xyzx");
+    code[4].operands[0] = temporary(4, 112, "xyzw");
+    code[4].operands[1] = temporary(5, 0, "xzwx");
+    code[4].operands[2] = temporary(4, 0, "xyzx");
+    return count;
+}
+
+static int fog_final_blend_graph(USILInstruction code[32]) {
+    initialize_register(code, 4);
+    initialize_register(code + 1, 5);
+    initialize_register(code + 2, 2);
+    code[3] = operation(USIL_OP_MUL,
+        3,
+        temporary(2, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(2, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_MAX,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        literal(0, 0, 0, 0, false),
+        (DXBCOperand){0});
+    code[5] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        temporary(4, 0, "wwww"),
+        temporary(1, 0, "xyzx"));
+    code[6] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 112, "xyzw"),
+        temporary(2, 0, "xyzx"),
+        literal(UINT32_C(0x3f200000), UINT32_C(0x3f200000), UINT32_C(0x3f200000), 0, false),
+        (DXBCOperand){0});
+    USILInstruction fog[32] = {0};
+    fog_coordinate_graph(fog);
+    memcpy(code + 7, fog + 1, 4 * sizeof(*code));
+    code[10].operands[0] = temporary(0, 128, "xyzw");
+    code[11] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 128, "xyzw"),
+        temporary(0, 0, "wwww"),
+        literal(UINT32_C(0x3f400000), 0, 0, 0, true),
+        literal(UINT32_C(0x3e000000), 0, 0, 0, true));
+    code[11].saturate = true;
+    code[12] = operation(USIL_OP_MAD,
+        4,
+        temporary(0, 112, "xyzw"),
+        temporary(0, 0, "wwww"),
+        temporary(1, 0, "xyzx"),
+        temporary(0, 0, "xyzx"));
+    code[13].opcode = USIL_OP_RET;
+    return 14;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1613,7 +1673,10 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_reverses_light_scale, light_scale_graph, 3, 4},
         {shadow_value_match, phi_shadow_value_graph, 6, 8},
         {hlsl_product_order_reverses_merged_minimum, saturated_dot_minimum_graph, 10, 10},
-        {hlsl_product_order_fences_retained_scale, terminal_scale_graph, 4, 7}};
+        {hlsl_product_order_fences_retained_scale, terminal_scale_graph, 4, 7},
+        {hlsl_product_order_reverses_color_carrier, contiguous_carrier_pair_graph, 3, 3},
+        {hlsl_product_order_reverses_color_carrier, contiguous_carrier_pair_graph, 4, 4},
+        {hlsl_product_order_reverses_final_blend, fog_final_blend_graph, 3, 12}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -1799,7 +1862,10 @@ static bool check_graphs(unsigned model) {
             2,
             8,
             -1,
-            4};
+            4,
+            2,
+            2,
+            6};
         const int literal_operand[] = {2,
             2,
             1,
@@ -1854,6 +1920,9 @@ static bool check_graphs(unsigned model) {
             2,
             2,
             -1,
+            2,
+            1,
+            1,
             2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =

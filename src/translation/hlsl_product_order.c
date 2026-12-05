@@ -208,13 +208,86 @@ static int clamped_blend_index(HLSLEmitterContext *ctx, int index) {
                : -1;
 }
 
+static bool scaled_fog_blend(HLSLEmitterContext *ctx, int index, int blend) {
+    if (blend > ctx->program->instruction_count - 4 ||
+        !shape(ctx, blend + 1, USIL_OP_MUL, 3, 3, -1) ||
+        !shape(ctx, blend + 2, USIL_OP_DIV, 3, 1, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions;
+    const DXBCOperand *product = code[index].operands;
+    const DXBCOperand *scale = code[blend + 1].operands + 2;
+    if (product[0].destination_mask != 112 || product[2].type != OPERAND_TYPE_TEMP ||
+        product[0].register_index != product[2].register_index || !scale->imm_values[0] ||
+        scale->imm_values[0] >= UINT32_C(0x3f800000) ||
+        !vector_literal_bits(scale, 112, scale->imm_values[0]) ||
+        code[blend + 2].operands[1].type != OPERAND_TYPE_INPUT ||
+        !buffer_scalar_reference(ctx, code[blend + 2].operands + 2, false)) {
+        return false;
+    }
+    HLSLScalarValue original[PRODUCT_COMPONENTS];
+    HLSLScalarValue scaled[PRODUCT_COMPONENTS];
+    HLSLScalarValue accumulated[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index, original) || !values(ctx, blend + 1, 1, input) ||
+        !equal(original, input, 3) || !destinations(ctx, blend + 1, scaled) ||
+        !destinations(ctx, blend, accumulated)) {
+        return false;
+    }
+    for (int operand = 1; operand <= 2; ++operand) {
+        if (!values(ctx, index, operand, input)) {
+            return false;
+        }
+        for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+            if (input[lane].operand.type != OPERAND_TYPE_TEMP || input[lane].component != lane ||
+                input[lane].variable < 0 ||
+                ctx->ssa.ssa_var_defs[input[lane].variable] == HLSL_DEFINITION_UNKNOWN) {
+                return false;
+            }
+        }
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    const int available = ctx->program->instruction_count - blend - 1;
+    const int last =
+        blend + (available < HALF_CLAMP_SEARCH_LIMIT ? available : HALF_CLAMP_SEARCH_LIMIT);
+    for (int later = blend + 1; later <= last; ++later) {
+        if (block < 0 || ctx->cfg.instruction_block[later] != block) {
+            return false;
+        }
+        if (later <= blend + 2) {
+            continue;
+        }
+        if (shape(ctx, later, USIL_OP_MAD, 4, 3, -1)) {
+            HLSLScalarValue weight[PRODUCT_COMPONENTS];
+            return values(ctx, later, 1, weight) && hlsl_scalar_equal(weight, weight + 1) &&
+                   hlsl_scalar_equal(weight, weight + 2) && weight[0].variable >= 0 &&
+                   ctx->ssa.ssa_var_defs[weight[0].variable] >= 0 && values(ctx, later, 2, input) &&
+                   equal(scaled, input, 3) && values(ctx, later, 3, input) &&
+                   equal(accumulated, input, 3);
+        }
+        const USILInstruction *instruction = code + later;
+        if (instruction->operands[0].type != OPERAND_TYPE_TEMP ||
+            get_mask_component_count(instruction->operands[0].destination_mask) != 1 ||
+            ctx->skip_instruction[later]) {
+            return false;
+        }
+    }
+    return false;
+}
+
 bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || index < 0 ||
         index > ctx->program->instruction_count - 4) {
         return false;
     }
     const int blend = clamped_blend_index(ctx, index);
-    if (blend < 0 || !shape(ctx, blend + 1, USIL_OP_MAD, 4, 3, -1) ||
+    if (blend < 0) {
+        return false;
+    }
+    if (scaled_fog_blend(ctx, index, blend)) {
+        return true;
+    }
+    if (!shape(ctx, blend + 1, USIL_OP_MAD, 4, 3, -1) ||
         ctx->cfg.instruction_block[blend + 1] != ctx->cfg.instruction_block[index]) {
         return false;
     }
@@ -994,7 +1067,9 @@ static bool color_carrier_pair(HLSLEmitterContext *ctx, int first) {
     const int carrier_register = code[-1].operands[0].register_index;
     if (block < 0 || ctx->cfg.instruction_block[first - 1] != block ||
         ctx->cfg.instruction_block[first + 1] != block ||
-        !is_mask_non_contiguous(code[0].operands[0].destination_mask) ||
+        (!is_mask_non_contiguous(code[0].operands[0].destination_mask) &&
+            !(code[0].operands[0].destination_mask == 112 &&
+                code[-1].operands[0].destination_mask == 224)) ||
         code[0].operands[0].register_index != code[1].operands[0].register_index ||
         code[0].operands[0].destination_mask != code[1].operands[0].destination_mask ||
         constant->type != OPERAND_TYPE_IMMEDIATE32 || constant->register_index_dim ||
