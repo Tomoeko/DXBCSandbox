@@ -212,6 +212,115 @@ void hlsl_cross_product_dispose(HLSLEmitterContext *ctx) {
     }
 }
 
+static bool zero_move(HLSLEmitterContext *ctx, int index) {
+    const USILInstruction *instruction = ctx->program->instructions + index;
+    const DXBCOperand *value = instruction->operands + 1;
+    if (instruction->opcode != USIL_OP_MOV || instruction->operand_count != 2 ||
+        instruction->precise_mask || instruction->saturate ||
+        instruction->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index] ||
+        !destination(ctx, index) || !hlsl_scalar_modifier(value, 0) ||
+        value->type != OPERAND_TYPE_IMMEDIATE32 ||
+        (value->imm_value_count != 1 && value->imm_value_count != 4) ||
+        value->immediate_word_count != value->imm_value_count) {
+        return false;
+    }
+    for (int word = 0; word < value->imm_value_count; ++word) {
+        if (value->imm_values[word] || value->immediate_words[word]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cross_join_lane(
+    HLSLEmitterContext *ctx, int block, int reg, int lane, int cross, int zero) {
+    const HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+    if (phis->phi_count < 0 || phis->phi_count > 256 ||
+        ctx->cfg.blocks[block].predecessor_count != 2) {
+        return false;
+    }
+    for (int index = 0; index < phis->phi_count; ++index) {
+        const HLSLPhiNode *phi = phis->phis + index;
+        if (phi->register_index != reg || phi->component != lane) {
+            continue;
+        }
+        if (!phi->incoming_vars || !phi->incoming_blocks || phi->ssa_var < 0 ||
+            phi->ssa_var >= ctx->ssa.ssa_var_count ||
+            ctx->ssa.ssa_var_defs[phi->ssa_var] != HLSL_DEFINITION_AMBIGUOUS) {
+            return false;
+        }
+        unsigned definitions = 0;
+        for (int edge = 0; edge < 2; ++edge) {
+            const int variable = phi->incoming_vars[edge];
+            if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
+                phi->incoming_blocks[edge] != ctx->cfg.blocks[block].predecessors[edge]) {
+                return false;
+            }
+            const int definition = ctx->ssa.ssa_var_defs[variable];
+            if ((definition != cross && definition != zero) ||
+                hlsl_scalar_variable(ctx, definition, 0, lane) != variable) {
+                return false;
+            }
+            definitions |= definition == cross ? 1u : 2u;
+        }
+        return definitions == 3u;
+    }
+    return false;
+}
+
+bool hlsl_cross_product_join(HLSLEmitterContext *ctx, int index, DXBCOperand *output) {
+    if (!output || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps ||
+        !ctx->cross_product_plan || !ctx->cfg.instruction_flow || !ctx->ssa.block_phis ||
+        index < 2 || index >= ctx->program->instruction_count - 1) {
+        return false;
+    }
+    const USILInstruction *end = ctx->program->instructions + index;
+    if (end->opcode != USIL_OP_ENDIF || end->operand_count || end->saturate || end->precise_mask ||
+        end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index] ||
+        !zero_move(ctx, index - 1)) {
+        return false;
+    }
+    const int branch = ctx->cfg.instruction_flow[index].jump_scope;
+    HLSLIfRegion region;
+    if (branch < 0 || index - branch > 256 || !hlsl_cfg_if_region(ctx, branch, &region) ||
+        region.end_instruction != index || region.else_instruction < 0) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index + 1];
+    if (block < 0 || block >= ctx->cfg.block_count) {
+        return false;
+    }
+    const DXBCOperand *zero = ctx->program->instructions[index - 1].operands;
+    for (unsigned item = 0; item < ctx->cross_product_plan->count; ++item) {
+        const CrossEntry *entry = ctx->cross_product_plan->entries + item;
+        if (entry->first <= branch || entry->first + 1 >= region.else_instruction ||
+            entry->destination.register_index != zero->register_index ||
+            entry->destination.destination_mask != zero->destination_mask ||
+            (ctx->inst_reg_is_scrambled &&
+                hlsl_register_is_scrambled(ctx, index, zero->register_index))) {
+            continue;
+        }
+        bool joined = true;
+        for (int lane = 0; lane < 4; ++lane) {
+            if ((zero->destination_mask & (16 << lane)) &&
+                !cross_join_lane(
+                    ctx, block, zero->register_index, lane, entry->first + 1, index - 1)) {
+                joined = false;
+                break;
+            }
+        }
+        if (joined) {
+            *output = *zero;
+            output->swizzle_mode = 0;
+            for (int lane = 0; lane < 4; ++lane) {
+                output->swizzle[lane] = (uint8_t)lane;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 int hlsl_cross_product_instruction(HLSLEmitterContext *ctx, int instruction) {
     const struct HLSLCrossProductPlan *plan = ctx->cross_product_plan;
     if (!plan) {

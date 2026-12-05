@@ -290,13 +290,126 @@ static bool check_packed(unsigned model, bool xzw) {
     return true;
 }
 
+static bool check_join(unsigned model, bool zero) {
+    Fixture fixture;
+    CHECK(load_named_fixture(&fixture, zero ? "cross_join" : "cross_join_nonzero", model));
+    HLSLEmitterContext *ctx = analyze(&fixture.program);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    DXBCOperand result = {.register_index = 73, .destination_mask = 48};
+    CHECK(!hlsl_cross_product_join(NULL, 0, &result));
+    CHECK(!hlsl_cross_product_join(ctx, 0, NULL));
+    CHECK(!hlsl_cross_product_join(ctx, -1, &result));
+    CHECK(!hlsl_cross_product_join(ctx, fixture.program.instruction_count, &result));
+    CHECK(result.register_index == 73 && result.destination_mask == 48);
+    const int count = fixture.program.instruction_count;
+    ctx->compiler_model.claim_owner = malloc((size_t)count * sizeof(int));
+    CHECK(ctx->compiler_model.claim_owner);
+    for (int index = 0; index < count; ++index) {
+        ctx->compiler_model.claim_owner[index] = -1;
+        CHECK(!hlsl_cross_product_join(ctx, index, &result));
+    }
+    CHECK(hlsl_cross_product_prepare(ctx) && ctx->cross_product_plan);
+    int end = -1;
+    for (int index = 0; index < count; ++index) {
+        if (hlsl_cross_product_join(ctx, index, &result)) {
+            CHECK(end < 0);
+            end = index;
+        }
+    }
+    CHECK((end >= 0) == zero);
+    if (zero) {
+        CHECK(result.destination_mask == 112 && result.swizzle_mode == 0);
+        const int reg = result.register_index;
+        USILInstruction *move = fixture.program.instructions + end - 1;
+        move->saturate = true;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        move->saturate = false;
+        move->precise_mask = 1;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        move->precise_mask = 0;
+        move->operands[1].immediate_words[0] = move->operands[1].imm_values[0] = 1;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        move->operands[1].immediate_words[0] = move->operands[1].imm_values[0] = 0;
+        ctx->skip_instruction[end] = true;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        ctx->skip_instruction[end] = false;
+        const int branch = ctx->cfg.instruction_flow[end].jump_scope;
+        ctx->cfg.instruction_flow[end].jump_scope = -1;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        ctx->cfg.instruction_flow[end].jump_scope = branch;
+        const int block = ctx->cfg.instruction_block[end + 1];
+        HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+        int found = 0;
+        for (int index = 0; index < phis->phi_count; ++index) {
+            HLSLPhiNode *phi = phis->phis + index;
+            if (phi->register_index != reg || phi->component > 2) {
+                continue;
+            }
+            ++found;
+            const int incoming = phi->incoming_vars[0];
+            phi->incoming_vars[0] = -1;
+            CHECK(!hlsl_cross_product_join(ctx, end, &result));
+            phi->incoming_vars[0] = incoming;
+            const int predecessor = phi->incoming_blocks[0];
+            phi->incoming_blocks[0] = -1;
+            CHECK(!hlsl_cross_product_join(ctx, end, &result));
+            phi->incoming_blocks[0] = predecessor;
+        }
+        CHECK(found == 3);
+        bool scrambled[512] = {false};
+        CHECK((size_t)(count + 1) * (size_t)ctx->temp_state_count <= sizeof(scrambled));
+        ctx->inst_reg_is_scrambled = scrambled;
+        scrambled[(size_t)end * (size_t)ctx->temp_state_count + (unsigned)reg] = true;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        ctx->inst_reg_is_scrambled = NULL;
+        ctx->use_uint_temps = false;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        ctx->use_uint_temps = true;
+        fixture.program.has_parsed_signature_authority = false;
+        CHECK(!hlsl_cross_product_join(ctx, end, &result));
+        fixture.program.has_parsed_signature_authority = true;
+        CHECK(hlsl_cross_product_join(ctx, end, &result));
+    } else {
+        CHECK(result.register_index == 73 && result.destination_mask == 48);
+    }
+    hlsl_cross_product_dispose(ctx);
+    hlsl_cross_product_dispose(ctx);
+    free(ctx->compiler_model.claim_owner);
+    ctx->compiler_model.claim_owner = NULL;
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        if (!mode || !zero) {
+            CHECK((strstr(source.buf, "cross product independent across the branch join") !=
+                      NULL) == zero);
+        }
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        StringBuilder repeated;
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(&fixture.program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     /* Independently compiled released fixture SHA-256:
      * SM4 4b58bcd4ba474473bd8ba506b50fb67469f138fc6f102c23afd429bd1f71de24
      * SM5 a7068ec205d76fa0bb4a364382294d5d5f38548b0837124bdaa5d8116abff00a */
     for (unsigned model = 4; model <= 5; ++model) {
-        if (!check_reused_scratch(model) || !check_packed(model, false) ||
-            !check_packed(model, true)) {
+        if (!check_join(model, true) || !check_join(model, false) || !check_reused_scratch(model) ||
+            !check_packed(model, false) || !check_packed(model, true)) {
             return 1;
         }
         Fixture fixture;

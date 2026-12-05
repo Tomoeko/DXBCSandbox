@@ -8,6 +8,7 @@
 #include "hlsl_scalar_lifetime.h"
 #include "hlsl_product_order.h"
 #include "hlsl_uv_rotation.h"
+#include "hlsl_cross_product.h"
 #include "translation/hlsl_emitter_ops_internal.h"
 #include <stdio.h>
 #include <string.h>
@@ -1180,7 +1181,9 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
                               hlsl_product_order_product_input(ctx, i, &preserved) ||
                               hlsl_product_order_lighting_weight(ctx, i, &preserved);
     const bool coordinate_join = !packet_fence && hlsl_uv_join_coordinate(ctx, i + 1, &preserved);
-    if ((packet_fence || coordinate_join) &&
+    const bool cross_join = !packet_fence && !coordinate_join &&
+                            hlsl_cross_product_join(ctx, i, &preserved);
+    if ((packet_fence || coordinate_join || cross_join) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
         char scalar[128];
@@ -1200,6 +1203,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         if (coordinate_join) {
             sb_append(
                 sb, "// Keep the coordinate pair independent across the branch join in FXC.\n");
+        } else if (cross_join) {
+            sb_append(sb, "// Keep the cross product independent across the branch join in FXC.\n");
         } else if (component.destination_mask == preserved.destination_mask) {
             sb_append(
                 sb, "// Keep the independent scalar out of the preceding packed add in FXC.\n");
@@ -1213,11 +1218,11 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
             scalar,
             destination,
             destination);
-        if (coordinate_join) {
+        if (coordinate_join || cross_join) {
             hlsl_source_quality_emission(ctx,
                 HLSL_SOURCE_ARTIFACT_LANE_TRANSPORT | HLSL_SOURCE_ARTIFACT_INSTRUCTION_ASSIGNMENT,
                 false,
-                i + 1);
+                coordinate_join ? i + 1 : i);
         }
     }
 }
