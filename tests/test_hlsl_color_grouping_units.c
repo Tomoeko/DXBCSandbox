@@ -1607,6 +1607,21 @@ static int fog_final_blend_graph(USILInstruction code[32]) {
     return 14;
 }
 
+static int shifted_fog_final_blend_graph(USILInstruction code[32]) {
+    const int count = fog_final_blend_graph(code);
+    code[3].operands[2] = temporary(2, 0, "yzwy");
+    return count;
+}
+
+static int literal_fog_final_blend_graph(USILInstruction code[32]) {
+    const int count = fog_final_blend_graph(code);
+    code[3].operands[2] =
+        literal(UINT32_C(0x3f200000), UINT32_C(0x3f200000), UINT32_C(0x3f200000), 0, false);
+    code[6].operands[1] = temporary(5, 0, "xyzx");
+    code[6].operands[2] = temporary(2, 0, "xyzx");
+    return count;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1676,7 +1691,10 @@ static bool check_graphs(unsigned model) {
         {hlsl_product_order_fences_retained_scale, terminal_scale_graph, 4, 7},
         {hlsl_product_order_reverses_color_carrier, contiguous_carrier_pair_graph, 3, 3},
         {hlsl_product_order_reverses_color_carrier, contiguous_carrier_pair_graph, 4, 4},
-        {hlsl_product_order_reverses_final_blend, fog_final_blend_graph, 3, 12}};
+        {hlsl_product_order_reverses_final_blend, fog_final_blend_graph, 3, 12},
+        {hlsl_product_order_reverses_final_blend, shifted_fog_final_blend_graph, 3, 12},
+        {hlsl_product_order_fences_blend_scale, literal_fog_final_blend_graph, 3, 12},
+        {hlsl_product_order_reverses_final_blend, literal_fog_final_blend_graph, 6, 12}};
     for (unsigned kind = 0; kind < sizeof(cases) / sizeof(*cases); ++kind) {
         const GraphCase *test = cases + kind;
         USILInstruction code[32] = {0};
@@ -1865,7 +1883,10 @@ static bool check_graphs(unsigned model) {
             4,
             2,
             2,
-            6};
+            6,
+            6,
+            3,
+            3};
         const int literal_operand[] = {2,
             2,
             1,
@@ -1923,6 +1944,9 @@ static bool check_graphs(unsigned model) {
             2,
             1,
             1,
+            2,
+            2,
+            2,
             2};
         if (literal_instruction[kind] >= 0) {
             DXBCOperand *constant =
