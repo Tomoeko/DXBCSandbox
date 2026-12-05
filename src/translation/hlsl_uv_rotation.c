@@ -693,3 +693,46 @@ bool hlsl_uv_join_coordinate(HLSLEmitterContext *ctx, int index, DXBCOperand *co
     }
     return true;
 }
+
+bool hlsl_uv_join_packet(HLSLEmitterContext *ctx, int index, DXBCOperand *packet) {
+    DXBCOperand coordinate;
+    if (!packet || !hlsl_uv_join_coordinate(ctx, index, &coordinate) ||
+        coordinate.destination_mask != 192 || !ctx->has_int_temp || !ctx->has_ftoi_temp ||
+        !ctx->has_deferred_float || !ctx->has_write_redirect ||
+        is_register_decomposed(ctx, coordinate.register_index)) {
+        return false;
+    }
+    const int reg = coordinate.register_index;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+            ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane]) {
+            return false;
+        }
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    const HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+    for (int lane = 0; lane < 2; ++lane) {
+        bool joined = false;
+        for (int item = 0; item < phis->phi_count; ++item) {
+            const HLSLPhiNode *phi = phis->phis + item;
+            if (phi->register_index != reg || phi->component != lane) {
+                continue;
+            }
+            if (joined || phi->ssa_var < 0 || phi->ssa_var >= ctx->ssa.ssa_var_count) {
+                return false;
+            }
+            HLSLScalarValue value = {
+                .operand = coordinate, .component = lane, .variable = phi->ssa_var};
+            if (!coordinate_join_phi(ctx, block, &value)) {
+                return false;
+            }
+            joined = true;
+        }
+        if (!joined) {
+            return false;
+        }
+    }
+    coordinate.destination_mask = 240;
+    *packet = coordinate;
+    return true;
+}

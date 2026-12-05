@@ -477,13 +477,35 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     CHECK(strstr(source.buf, expressions[raw][kind]));
     sb_free(&repeated);
     sb_free(&source);
+    if (kind == MODE_SUM && raw) {
+        Body reversed;
+        CHECK(make_body(&fixture.program, kind, true, &reversed));
+        USILInstruction *product = reversed.instructions + reversed.target;
+        const DXBCOperand left = product->operands[1];
+        product->operands[1] = product->operands[2];
+        product->operands[2] = left;
+        ctx = test_hlsl_analysis_create(&reversed.program);
+        CHECK(ctx);
+        CHECK(!hlsl_product_order_reverses_mode_blend(ctx, reversed.target));
+        CHECK(hlsl_product_order_reverses_mode_blend(ctx, reversed.target + 4));
+        ctx->skip_instruction[reversed.target + 4] = true;
+        CHECK(!hlsl_product_order_reverses_mode_blend(ctx, reversed.target + 4));
+        test_hlsl_analysis_destroy(ctx);
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&reversed.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "max(asfloat(r10.xyz), asfloat(r2.xyz))"));
+        sb_free(&source);
+    }
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
 }
 
-static bool make_branch_body(const USILProgram *interface, bool separated, Body *body) {
+typedef enum { BRANCH_ADJACENT, BRANCH_SEPARATED, BRANCH_ORDERED } BranchLayout;
+
+static bool make_branch_body(const USILProgram *interface, BranchLayout layout, Body *body) {
     CHECK(initialize_body(interface, true, body));
     const DXBCOperand unused = {0};
+    const DXBCOperand base = tuple(2, layout == BRANCH_ORDERED ? 0x39u : 0xe4u);
     const USILInstruction *sample = NULL;
     for (int node = 0; node < interface->instruction_count; ++node) {
         if (interface->instructions[node].opcode == USIL_OP_SAMPLE) {
@@ -539,24 +561,34 @@ static bool make_branch_body(const USILProgram *interface, bool separated, Body 
         USIL_OP_MOVC,
         4,
         destination(10, 112),
-        buffer(0, 0),
+        buffer(0, layout == BRANCH_ORDERED ? 3 : 0),
         tuple(9, 0xe4u),
-        tuple(2, 0xe4u),
+        base,
         -1));
+    if (layout == BRANCH_ORDERED) {
+        CHECK(append(
+            body, USIL_OP_MOVC, 4, destination(11, 112), buffer(1, 0), tuple(9, 0xe4u), base, -1));
+    }
     CHECK(append(body,
         USIL_OP_MOVC,
         4,
         destination(9, 112),
-        buffer(0, 1),
+        buffer(layout == BRANCH_ORDERED ? 1 : 0, 1),
         tuple(9, 0xe4u),
-        tuple(2, 0xe4u),
+        base,
         -1));
     CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused, -1));
-    CHECK(append(body, USIL_OP_MOV, 2, destination(10, 112), tuple(2, 0xe4u), unused, unused, -1));
-    CHECK(append(body, USIL_OP_MOV, 2, destination(9, 112), tuple(2, 0xe4u), unused, unused, -1));
+    if (layout == BRANCH_ORDERED) {
+        CHECK(append(body, USIL_OP_MOV, 2, destination(7, 112), literal(0), unused, unused, -1));
+    }
+    CHECK(append(body, USIL_OP_MOV, 2, destination(10, 112), base, unused, unused, -1));
+    if (layout == BRANCH_ORDERED) {
+        CHECK(append(body, USIL_OP_MOV, 2, destination(11, 112), base, unused, unused, -1));
+    }
+    CHECK(append(body, USIL_OP_MOV, 2, destination(9, 112), base, unused, unused, -1));
     body->last = body->program.instruction_count;
     CHECK(append(body, USIL_OP_MOV, 2, destination(8, 112), literal(0), unused, unused, -1));
-    if (separated) {
+    if (layout == BRANCH_SEPARATED) {
         CHECK(append(
             body, USIL_OP_MOV, 2, destination(11, 112), tuple(2, 0xe4u), unused, unused, -1));
     }
@@ -586,7 +618,7 @@ static bool make_branch_body(const USILProgram *interface, bool separated, Body 
     return true;
 }
 
-static bool check_branch_scale(unsigned model, bool separated) {
+static bool check_branch_scale(unsigned model, BranchLayout layout) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -597,7 +629,7 @@ static bool check_branch_scale(unsigned model, bool separated) {
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     for (unsigned mutation = 0; mutation < 7; ++mutation) {
         Body body;
-        CHECK(make_branch_body(&fixture.program, separated, &body));
+        CHECK(make_branch_body(&fixture.program, layout, &body));
         if (mutation == 1 || mutation == 2 || mutation == 6) {
             const int node = mutation == 6 ? body.last : body.target - (mutation == 1 ? 1 : 2);
             body.instructions[node].operands[1] = literal(1);
@@ -629,6 +661,22 @@ static bool check_branch_scale(unsigned model, bool separated) {
         CHECK(hlsl_product_order_branch_scale(ctx, body.target, &value) == (mutation == 0));
         CHECK(mutation == 0 ? value.register_index == 4 && value.destination_mask == 16
                             : value.register_index == 73 && value.destination_mask == 48);
+        if (layout == BRANCH_ORDERED) {
+            HLSLVectorFallbackOrder order = {.count = 73};
+            CHECK(!hlsl_product_order_vector_fallbacks(NULL, body.target, &order));
+            CHECK(!hlsl_product_order_vector_fallbacks(ctx, -1, &order));
+            CHECK(!hlsl_product_order_vector_fallbacks(ctx, body.target, NULL));
+            CHECK(hlsl_product_order_vector_fallbacks(ctx, body.target, &order) == (mutation == 0));
+            if (!mutation) {
+                const int expected[5] = {7, 10, 11, 9, 8};
+                CHECK(order.count == 5);
+                for (unsigned item = 0; item < order.count; ++item) {
+                    CHECK(order.registers[item] == expected[item]);
+                }
+            } else {
+                CHECK(order.count == 73);
+            }
+        }
         if (!mutation) {
             int other = 73;
             const int block = ctx->cfg.instruction_block[body.target + 1];
@@ -656,6 +704,11 @@ static bool check_branch_scale(unsigned model, bool separated) {
             const char *second = strstr(source.buf, "uint4 r9 = (uint4)0;");
             const char *third = strstr(source.buf, "uint4 r8 = (uint4)0;");
             CHECK(first && second && third && first < second && second < third);
+            if (layout == BRANCH_ORDERED) {
+                const char *start = strstr(source.buf, "uint4 r7 = (uint4)0;");
+                const char *middle = strstr(source.buf, "uint4 r11 = (uint4)0;");
+                CHECK(start && middle && start < first && first < middle && middle < second);
+            }
         }
         sb_free(&source);
     }
@@ -663,7 +716,7 @@ static bool check_branch_scale(unsigned model, bool separated) {
     return true;
 }
 
-static bool make_threshold_body(const USILProgram *interface, Body *body) {
+static bool make_threshold_body(const USILProgram *interface, bool copied, Body *body) {
     CHECK(initialize_body(interface, true, body));
     const DXBCOperand unused = {0};
     body->first = body->program.instruction_count;
@@ -698,19 +751,19 @@ static bool make_threshold_body(const USILProgram *interface, Body *body) {
     CHECK(append(body,
         USIL_OP_MOVC,
         4,
-        destination(6, 192),
+        destination(copied ? 8 : 6, copied ? 80 : 192),
         scalar(3, 1),
-        tuple(5, 0x10u),
-        tuple(6, 0xb0u),
+        tuple(5, copied ? 1u : 0x10u),
+        tuple(6, copied ? 0x23u : 0xb0u),
         -1));
     DXBCOperand output = destination(0, 240);
     output.type = OPERAND_TYPE_OUTPUT;
-    CHECK(append(body, USIL_OP_MOV, 2, output, tuple(6, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, output, tuple(copied ? 8 : 6, 0xe4u), unused, unused, -1));
     CHECK(append(body, USIL_OP_RET, 0, unused, unused, unused, unused, -1));
     return true;
 }
 
-static bool check_threshold_pair(unsigned model) {
+static bool check_threshold_pair(unsigned model, bool copied) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -721,7 +774,7 @@ static bool check_threshold_pair(unsigned model) {
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     for (unsigned mutation = 0; mutation < 8; ++mutation) {
         Body body;
-        CHECK(make_threshold_body(&fixture.program, &body));
+        CHECK(make_threshold_body(&fixture.program, copied, &body));
         if (mutation == 1) {
             body.instructions[body.first + 3].operands[2] = buffer(0, 2);
             DXBCOperand *negative = body.instructions[body.first + 3].operands + 2;
@@ -771,7 +824,7 @@ static bool check_threshold_pair(unsigned model) {
             StringBuilder source;
             sb_init(&source);
             CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
-            CHECK(strstr(source.buf, "(r6.zw).yx ="));
+            CHECK(strstr(source.buf, copied ? "(r8.xz).yx =" : "(r6.zw).yx ="));
             sb_free(&source);
         }
     }
@@ -950,7 +1003,7 @@ static bool check_relative_normal(unsigned model, bool shifted) {
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     CHECK(fixture.program.cbuffer_count == 1);
-    for (unsigned mutation = 0; mutation < 9; ++mutation) {
+    for (unsigned mutation = 0; mutation < 10; ++mutation) {
         fixture.program.cbuffers[0].dynamic_indexed = mutation != 2;
         Body body;
         CHECK(make_relative_body(&fixture.program, shifted, &body));
@@ -972,6 +1025,8 @@ static bool check_relative_normal(unsigned model, bool shifted) {
             input->extended_tokens = NULL;
         } else if (mutation == 8) {
             body.instructions[body.target].operands[0] = destination(3, 112);
+        } else if (mutation == 9) {
+            body.relative_index = scalar(2, 3);
         }
         HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body.program);
         CHECK(ctx);
@@ -985,8 +1040,9 @@ static bool check_relative_normal(unsigned model, bool shifted) {
         CHECK(!hlsl_product_order_relative_normal(NULL, body.target, &output));
         CHECK(!hlsl_product_order_relative_normal(ctx, -1, &output));
         CHECK(!hlsl_product_order_relative_normal(ctx, body.target, NULL));
-        CHECK(hlsl_product_order_relative_normal(ctx, body.target, &output) == (mutation == 0));
-        CHECK(mutation == 0
+        const bool supported = mutation == 0 || mutation == 1 || mutation == 9;
+        CHECK(hlsl_product_order_relative_normal(ctx, body.target, &output) == supported);
+        CHECK(supported
                   ? output.register_index == 3 && output.destination_mask == (shifted ? 224 : 112)
                   : output.register_index == 73 && output.destination_mask == 48);
         test_hlsl_analysis_destroy(ctx);
@@ -997,8 +1053,7 @@ static bool check_relative_normal(unsigned model, bool shifted) {
         sb_init(&source);
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
-        CHECK((strstr(source.buf, shifted ? "r3.y & ~r3.y" : "r3.x & ~r3.x") != NULL) ==
-              (mutation == 0));
+        CHECK((strstr(source.buf, shifted ? "r3.y & ~r3.y" : "r3.x & ~r3.x") != NULL) == supported);
         sb_free(&source);
     }
     test_hlsl_analysis_fixture_dispose(&fixture);
@@ -1227,7 +1282,7 @@ static bool check_elliptic(unsigned model, bool paired, bool scattered) {
 
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
-        if (!check_threshold_pair(model)) {
+        if (!check_threshold_pair(model, false) || !check_threshold_pair(model, true)) {
             return 1;
         }
         for (unsigned kind = 0; kind < 3; ++kind) {
@@ -1235,7 +1290,9 @@ int main(void) {
                 return 1;
             }
         }
-        if (!check_branch_scale(model, false) || !check_branch_scale(model, true)) {
+        if (!check_branch_scale(model, BRANCH_ADJACENT) ||
+            !check_branch_scale(model, BRANCH_SEPARATED) ||
+            !check_branch_scale(model, BRANCH_ORDERED)) {
             return 1;
         }
         if (!check_relative_normal(model, false) || !check_relative_normal(model, true)) {

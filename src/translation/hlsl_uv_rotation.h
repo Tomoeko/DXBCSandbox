@@ -14,6 +14,9 @@ bool hlsl_uv_coordinate_matches(HLSLEmitterContext *ctx, int instruction);
  * Requires current parsed PS/CFG/SSA and unified uint storage. Success copies
  * a TEMP destination; failure leaves it unchanged. No certificate is granted. */
 bool hlsl_uv_join_coordinate(HLSLEmitterContext *ctx, int instruction, DXBCOperand *coordinate);
+/* An upper coordinate pair and an independently joined lower pair share one
+ * raw temporary. Preserve the full packet after the ordinary pair fence. */
+bool hlsl_uv_join_packet(HLSLEmitterContext *ctx, int instruction, DXBCOperand *packet);
 bool hlsl_uv_rotation_prepare(HLSLEmitterContext *ctx);
 void hlsl_uv_rotation_dispose(HLSLEmitterContext *ctx);
 /* 1: emitted, 0: ordinary instruction, -1: emission failed. */

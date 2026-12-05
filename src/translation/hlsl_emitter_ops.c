@@ -18,6 +18,29 @@ static const char *operand_expression_text(const StringBuilder *expression) {
     return expression && expression->buf ? expression->buf : "";
 }
 
+static void emit_raw_lifetime_fence(HLSLEmitterContext *ctx, const DXBCOperand *preserved) {
+    char scalar[128];
+    char destination[128];
+    DXBCOperand component = *preserved;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (preserved->destination_mask & (16 << lane)) {
+            component.destination_mask = 16 << lane;
+            break;
+        }
+    }
+    format_native_dest_operand_hlsl(
+        ctx, &component, component.destination_mask, false, scalar, sizeof(scalar));
+    format_native_dest_operand_hlsl(
+        ctx, preserved, preserved->destination_mask, false, destination, sizeof(destination));
+    sb_append_spaces(ctx->sb, ctx->indent);
+    sb_appendf(ctx->sb,
+        "[branch] if ((%s & ~%s) != 0u) { %s = %s + 1u; }\n",
+        scalar,
+        scalar,
+        destination,
+        destination);
+}
+
 static void free_operand_expressions(
     StringBuilder expressions[DXBC_MAX_OPERANDS]) {
     for (int index = 0; index < DXBC_MAX_OPERANDS; ++index)
@@ -1190,38 +1213,22 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     if ((packet_fence || coordinate_join || cross_join) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
-        char scalar[128];
-        char destination[128];
-        DXBCOperand component = preserved;
-        for (int lane = 0; lane < 4; ++lane) {
-            if (preserved.destination_mask & (16 << lane)) {
-                component.destination_mask = 16 << lane;
-                break;
-            }
-        }
-        format_native_dest_operand_hlsl(
-            ctx, &component, component.destination_mask, false, scalar, sizeof(scalar));
-        format_native_dest_operand_hlsl(
-            ctx, &preserved, preserved.destination_mask, false, destination, sizeof(destination));
         sb_append_spaces(sb, ctx->indent);
         if (coordinate_join) {
             sb_append(
                 sb, "// Keep the coordinate pair independent across the branch join in FXC.\n");
         } else if (cross_join) {
             sb_append(sb, "// Keep the cross product independent across the branch join in FXC.\n");
-        } else if (component.destination_mask == preserved.destination_mask) {
+        } else if (get_mask_component_count(preserved.destination_mask) == 1) {
             sb_append(
                 sb, "// Keep the independent scalar out of the preceding packed add in FXC.\n");
         } else {
             sb_append(sb, "// Keep the shared vector live before its later product in FXC.\n");
         }
-        sb_append_spaces(sb, ctx->indent);
-        sb_appendf(sb,
-            "[branch] if ((%s & ~%s) != 0u) { %s = %s + 1u; }\n",
-            scalar,
-            scalar,
-            destination,
-            destination);
+        emit_raw_lifetime_fence(ctx, &preserved);
+        if (coordinate_join && hlsl_uv_join_packet(ctx, i + 1, &preserved)) {
+            emit_raw_lifetime_fence(ctx, &preserved);
+        }
         if (coordinate_join || cross_join) {
             hlsl_source_quality_emission(ctx,
                 HLSL_SOURCE_ARTIFACT_LANE_TRANSPORT | HLSL_SOURCE_ARTIFACT_INSTRUCTION_ASSIGNMENT,

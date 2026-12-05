@@ -28,6 +28,15 @@ typedef struct {
  * the decoded export order; failure leaves the result unchanged. */
 bool hlsl_product_order_vector_exports(
     HLSLEmitterContext *ctx, int instruction, HLSLVectorExportPair *order);
+enum { HLSL_VECTOR_FALLBACK_LIMIT = 8 };
+typedef struct {
+    int registers[HLSL_VECTOR_FALLBACK_LIMIT];
+    unsigned count;
+} HLSLVectorFallbackOrder;
+/* A closed cross/zero merge exports optional vectors to one base tuple.
+ * The bounded contiguous register set follows its decoded ELSE write order. */
+bool hlsl_product_order_vector_fallbacks(
+    HLSLEmitterContext *ctx, int instruction, HLSLVectorFallbackOrder *order);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */

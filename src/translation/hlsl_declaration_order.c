@@ -7,10 +7,15 @@
 
 #include <stdlib.h>
 
-enum { DECLARATION_PAIR_LIMIT = 16 };
+enum { DECLARATION_ENTRY_LIMIT = 32 };
+
+typedef struct {
+    int ordinal;
+    int reg;
+} DeclarationEntry;
 
 struct HLSLDeclarationOrderPlan {
-    HLSLVectorExportPair pairs[DECLARATION_PAIR_LIMIT];
+    DeclarationEntry entries[DECLARATION_ENTRY_LIMIT];
     unsigned count;
 };
 
@@ -47,6 +52,28 @@ static void order_cross_exports(HLSLEmitterContext *ctx, int index, HLSLVectorEx
     }
 }
 
+static int mapping_index(const struct HLSLDeclarationOrderPlan *plan, int ordinal) {
+    for (unsigned index = 0; index < plan->count; ++index) {
+        if (plan->entries[index].ordinal == ordinal) {
+            return (int)index;
+        }
+    }
+    return -1;
+}
+
+static bool append_mapping(struct HLSLDeclarationOrderPlan *plan, int ordinal, int reg) {
+    if (plan->count == DECLARATION_ENTRY_LIMIT || mapping_index(plan, ordinal) >= 0) {
+        return false;
+    }
+    for (unsigned index = 0; index < plan->count; ++index) {
+        if (plan->entries[index].reg == reg) {
+            return false;
+        }
+    }
+    plan->entries[plan->count++] = (DeclarationEntry){.ordinal = ordinal, .reg = reg};
+    return true;
+}
+
 bool hlsl_declaration_order_prepare(HLSLEmitterContext *ctx) {
     if (!ctx || !ctx->program || ctx->declaration_order_plan) {
         return false;
@@ -55,7 +82,28 @@ bool hlsl_declaration_order_prepare(HLSLEmitterContext *ctx) {
         !ctx->use_uint_temps) {
         return true;
     }
-    struct HLSLDeclarationOrderPlan *plan = NULL;
+    struct HLSLDeclarationOrderPlan candidate = {0};
+    struct HLSLDeclarationOrderPlan *plan = &candidate;
+    for (int index = 0; index < ctx->program->instruction_count; ++index) {
+        HLSLVectorFallbackOrder order;
+        if (!hlsl_product_order_vector_fallbacks(ctx, index, &order)) {
+            continue;
+        }
+        int first = order.registers[0];
+        for (unsigned item = 0; item < order.count; ++item) {
+            const int reg = order.registers[item];
+            if (!ordinary_storage(ctx, reg)) {
+                goto unsupported;
+            }
+            first = reg < first ? reg : first;
+        }
+        for (unsigned item = 0; item < order.count; ++item) {
+            if (!append_mapping(plan, first + (int)item, order.registers[item])) {
+                goto unsupported;
+            }
+        }
+    }
+    const unsigned packet_entries = plan->count;
     for (int index = 0; index < ctx->program->instruction_count - 1; ++index) {
         HLSLVectorExportPair pair;
         if (!hlsl_product_order_vector_exports(ctx, index, &pair)) {
@@ -65,27 +113,28 @@ bool hlsl_declaration_order_prepare(HLSLEmitterContext *ctx) {
         if (!ordinary_storage(ctx, pair.first) || !ordinary_storage(ctx, pair.second)) {
             continue;
         }
-        if (!plan) {
-            plan = calloc(1, sizeof(*plan));
-            if (!plan) {
-                return false;
-            }
+        const int first = mapping_index(plan, pair.first);
+        const int second = mapping_index(plan, pair.second);
+        if (first >= 0 && second >= 0 && (unsigned)first < packet_entries &&
+            (unsigned)second < packet_entries) {
+            continue;
         }
-        if (plan->count == DECLARATION_PAIR_LIMIT) {
-            free(plan);
-            return true;
+        if (!append_mapping(plan, pair.first, pair.second) ||
+            !append_mapping(plan, pair.second, pair.first)) {
+            goto unsupported;
         }
-        for (unsigned previous = 0; previous < plan->count; ++previous) {
-            const HLSLVectorExportPair *other = plan->pairs + previous;
-            if (pair.first == other->first || pair.first == other->second ||
-                pair.second == other->first || pair.second == other->second) {
-                free(plan);
-                return true;
-            }
-        }
-        plan->pairs[plan->count++] = pair;
     }
-    ctx->declaration_order_plan = plan;
+    if (plan->count) {
+        struct HLSLDeclarationOrderPlan *owned = malloc(sizeof(*owned));
+        if (!owned) {
+            return false;
+        }
+        *owned = candidate;
+        ctx->declaration_order_plan = owned;
+    }
+    return true;
+
+unsupported:
     return true;
 }
 
@@ -99,14 +148,9 @@ void hlsl_declaration_order_dispose(HLSLEmitterContext *ctx) {
 int hlsl_declaration_order_register(const HLSLEmitterContext *ctx, int ordinal) {
     const struct HLSLDeclarationOrderPlan *plan = ctx ? ctx->declaration_order_plan : NULL;
     if (plan) {
-        for (unsigned index = 0; index < plan->count; ++index) {
-            const HLSLVectorExportPair *pair = plan->pairs + index;
-            if (ordinal == pair->first) {
-                return pair->second;
-            }
-            if (ordinal == pair->second) {
-                return pair->first;
-            }
+        const int index = mapping_index(plan, ordinal);
+        if (index >= 0) {
+            return plan->entries[index].reg;
         }
     }
     return ordinal;

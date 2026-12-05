@@ -3110,7 +3110,17 @@ bool hlsl_product_order_reverses_mode_blend(HLSLEmitterContext *ctx, int index) 
     HLSLScalarValue right[PRODUCT_COMPONENTS];
     HLSLScalarValue weight[PRODUCT_COMPONENTS];
     if (!values(ctx, start + 1, 1, left) || !values(ctx, start + 1, 2, right) ||
-        equal(left, right, 3) || !mode_sum(ctx, start, left, right)) {
+        equal(left, right, 3)) {
+        return false;
+    }
+    if (opcode == USIL_OP_MAX && source_is(ctx, start + 3, 3, right, 3)) {
+        for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+            const HLSLScalarValue value = left[lane];
+            left[lane] = right[lane];
+            right[lane] = value;
+        }
+    }
+    if (!mode_sum(ctx, start, left, right)) {
         return false;
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
@@ -3504,8 +3514,86 @@ bool hlsl_product_order_branch_scale(HLSLEmitterContext *ctx, int index, DXBCOpe
     return true;
 }
 
+bool hlsl_product_order_vector_fallbacks(
+    HLSLEmitterContext *ctx, int index, HLSLVectorFallbackOrder *order) {
+    DXBCOperand scalar;
+    DXBCOperand cross;
+    if (!order || !hlsl_product_order_branch_scale(ctx, index, &scalar) ||
+        !hlsl_cross_product_join(ctx, index, &cross)) {
+        return false;
+    }
+    const int branch = ctx->cfg.instruction_flow[index].jump_scope;
+    HLSLIfRegion region;
+    if (!hlsl_cfg_if_region(ctx, branch, &region)) {
+        return false;
+    }
+    const int first = region.else_instruction + 1;
+    const int count = index - first - 2;
+    if (count < 3 || count > HLSL_VECTOR_FALLBACK_LIMIT) {
+        return false;
+    }
+    HLSLVectorFallbackOrder candidate = {.count = (unsigned)count};
+    HLSLScalarValue common_base[PRODUCT_COMPONENTS];
+    HLSLScalarValue common_selected[PRODUCT_COMPONENTS];
+    unsigned copies = 0;
+    bool cross_zero = false;
+    int minimum = ctx->temp_state_count;
+    int maximum = -1;
+    for (int item = 0; item < count; ++item) {
+        const int node = first + item;
+        const USILInstruction *copy = ctx->program->instructions + node;
+        const DXBCOperand *destination = copy->operands;
+        if (!shape(ctx, node, USIL_OP_MOV, 2, 3, -1) || destination->destination_mask != 112 ||
+            !raw_value_storage(ctx, node, destination) ||
+            !fallback_joined(ctx, &region, branch, node)) {
+            return false;
+        }
+        const int reg = destination->register_index;
+        for (int previous = 0; previous < item; ++previous) {
+            if (candidate.registers[previous] == reg) {
+                return false;
+            }
+        }
+        candidate.registers[item] = reg;
+        minimum = reg < minimum ? reg : minimum;
+        maximum = reg > maximum ? reg : maximum;
+        if (literal_bits(copy->operands + 1, 0)) {
+            cross_zero |= reg == cross.register_index;
+            continue;
+        }
+        int selection = -1;
+        for (int lane = 0; lane < 3; ++lane) {
+            int other = -1;
+            if (!hlsl_scalar_join_definition(ctx, region.join_block, reg, lane, node, &other) ||
+                (lane && other != selection)) {
+                return false;
+            }
+            selection = other;
+        }
+        HLSLScalarValue base[PRODUCT_COMPONENTS];
+        HLSLScalarValue selected[PRODUCT_COMPONENTS];
+        if (copy->operands[1].type != OPERAND_TYPE_TEMP || !values(ctx, node, 1, base) ||
+            !shape(ctx, selection, USIL_OP_MOVC, 4, 3, -1) ||
+            !buffer_scalar(ctx, ctx->program->instructions[selection].operands + 1) ||
+            !source_is(ctx, selection, 3, base, 3) || !values(ctx, selection, 2, selected) ||
+            (copies && (!equal(common_base, base, 3) || !equal(common_selected, selected, 3)))) {
+            return false;
+        }
+        for (int lane = 0; lane < 3; ++lane) {
+            common_base[lane] = base[lane];
+            common_selected[lane] = selected[lane];
+        }
+        ++copies;
+    }
+    if (!cross_zero || copies < 2 || maximum - minimum != count - 1) {
+        return false;
+    }
+    *order = candidate;
+    return true;
+}
+
 static bool relative_vector_buffer(
-    HLSLEmitterContext *ctx, const DXBCOperand *value, int reg, int first_lane) {
+    HLSLEmitterContext *ctx, const DXBCOperand *value, int first_lane) {
     const DXBCOperand *index = value->rel_op1;
     if (value->type != OPERAND_TYPE_CONSTANT_BUFFER || value->register_index < 0 ||
         value->register_index_dim != 2 || !value->index_has_immediate[0] ||
@@ -3517,8 +3605,7 @@ static bool relative_vector_buffer(
         value->rel_op2 || value->has_neg || value->has_abs || value->min_precision ||
         value->extended_token_count || value->extended_tokens || !index ||
         !hlsl_scalar_modifier(index, 0) || !hlsl_scalar_register(ctx, index) ||
-        index->type != OPERAND_TYPE_TEMP || index->register_index != reg ||
-        !is_replicate_swizzle(index) || index->swizzle[0] != first_lane) {
+        index->type != OPERAND_TYPE_TEMP || !is_replicate_swizzle(index) || index->swizzle[0] > 3) {
         return false;
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
@@ -3557,7 +3644,7 @@ bool hlsl_product_order_relative_normal(HLSLEmitterContext *ctx, int index, DXBC
         (delta->destination_mask != 112 && delta->destination_mask != 224) ||
         !hlsl_scalar_modifier(delta, 0) || position->type != OPERAND_TYPE_INPUT ||
         !hlsl_scalar_register(ctx, position) || !hlsl_scalar_modifier(position, 1) ||
-        !relative_vector_buffer(ctx, code[0].operands + 2, delta->register_index, first_lane) ||
+        !relative_vector_buffer(ctx, code[0].operands + 2, first_lane) ||
         code[1].operands[0].register_index != code[2].operands[0].register_index ||
         code[1].operands[0].destination_mask != code[2].operands[0].destination_mask ||
         (code[1].operands[0].register_index == delta->register_index &&
@@ -4000,8 +4087,8 @@ bool hlsl_product_order_reverses_threshold_pair(HLSLEmitterContext *ctx, int ind
         !values(ctx, first, 2, incoming) ||
         selected[0].operand.register_index != selected[1].operand.register_index ||
         selected[0].component != 1 || selected[1].component != 0 ||
-        fallback[0].operand.register_index != code[6].operands[0].register_index ||
-        fallback[1].operand.register_index != code[6].operands[0].register_index ||
+        fallback[0].operand.register_index != fallback[1].operand.register_index ||
+        fallback[0].variable < 0 || fallback[1].variable < 0 ||
         fallback[0].component <= fallback[1].component) {
         return false;
     }

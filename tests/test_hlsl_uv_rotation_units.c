@@ -303,6 +303,158 @@ static bool check_coordinate_order(unsigned model) {
     return true;
 }
 
+static DXBCOperand packet_temporary(int reg, int mask, unsigned swizzle) {
+    DXBCOperand value = {.type = OPERAND_TYPE_TEMP,
+        .register_index = reg,
+        .register_index_dim = 1,
+        .destination_mask = (uint8_t)mask,
+        .swizzle_mode = mask ? 0 : 1};
+    value.index_has_immediate[0] = true;
+    value.index_values[0] = (unsigned)reg;
+    for (int lane = 0; lane < 4; ++lane) {
+        value.swizzle[lane] = (uint8_t)((swizzle >> (2 * lane)) & 3u);
+    }
+    return value;
+}
+
+static DXBCOperand packet_literal(uint32_t bits) {
+    DXBCOperand value = {.type = OPERAND_TYPE_IMMEDIATE32,
+        .swizzle_mode = 2,
+        .imm_value_count = 1,
+        .immediate_word_count = 1};
+    value.imm_values[0] = value.immediate_words[0] = bits;
+    return value;
+}
+
+static bool check_coordinate_packet(unsigned model) {
+    char path[1024];
+    snprintf(path,
+        sizeof(path),
+        "%s/compiler_uv_join_sm%u.dxbc.b64",
+        DXBC_ROTATION_FIXTURE_DIRECTORY,
+        model);
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    const USILInstruction *level = NULL;
+    const USILInstruction *gradient = NULL;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        const USILInstruction *instruction = fixture.program.instructions + index;
+        if (instruction->opcode == USIL_OP_SAMPLE_L) {
+            level = instruction;
+        } else if (instruction->opcode == USIL_OP_SAMPLE_D) {
+            gradient = instruction;
+        }
+    }
+    CHECK(level && gradient);
+    DXBCOperand input = packet_temporary(0, 0, 0xe4u);
+    input.type = OPERAND_TYPE_INPUT;
+    DXBCOperand upper_input = input;
+    upper_input.swizzle[2] = 0;
+    upper_input.swizzle[3] = 1;
+    DXBCOperand lower_input = input;
+    lower_input.swizzle[0] = 1;
+    lower_input.swizzle[1] = 0;
+    DXBCOperand condition = packet_temporary(1, 0, 0);
+    condition.type = OPERAND_TYPE_CONSTANT_BUFFER;
+    condition.register_index_dim = 2;
+    condition.index_has_immediate[1] = true;
+    DXBCOperand output = packet_temporary(0, 240, 0);
+    output.type = OPERAND_TYPE_OUTPUT;
+    /* Only the parsed interface is borrowed. This independently assembled
+     * body checks a valid two-pair SSA join, not a native compiler receipt. */
+    USILInstruction code[] = {{.opcode = USIL_OP_MOV,
+                                  .operand_count = 2,
+                                  .operands = {packet_temporary(2, 240, 0), packet_literal(0)}},
+        {.opcode = USIL_OP_IF,
+            .operand_count = 1,
+            .condition_test = DXBC_INSTRUCTION_TEST_NONZERO,
+            .operands = {condition}},
+        {.opcode = USIL_OP_LOOP},
+        *level,
+        {.opcode = USIL_OP_BREAK},
+        {.opcode = USIL_OP_ENDLOOP},
+        {.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {packet_temporary(3, 192, 0), packet_temporary(4, 0, 0x40u)}},
+        {.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {packet_temporary(3, 48, 0), packet_temporary(4, 0, 0x0eu)}},
+        {.opcode = USIL_OP_ELSE},
+        {.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {packet_temporary(3, 192, 0), upper_input}},
+        {.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {packet_temporary(3, 48, 0), lower_input}},
+        {.opcode = USIL_OP_ENDIF},
+        *gradient,
+        {.opcode = USIL_OP_AND,
+            .operand_count = 3,
+            .operands = {packet_temporary(6, 16, 0),
+                packet_temporary(5, 0, 255u),
+                packet_literal(7)}},
+        {.opcode = USIL_OP_MOV,
+            .operand_count = 2,
+            .operands = {output, packet_temporary(5, 0, 0xe4u)}},
+        {.opcode = USIL_OP_RET}};
+    code[3].operands[0] = packet_temporary(4, 240, 0);
+    code[3].operands[1] = input;
+    code[12].operands[0] = packet_temporary(5, 240, 0);
+    code[12].operands[1] = packet_temporary(3, 0, 0x0eu);
+    code[12].operands[4] = packet_temporary(2, 0, 0xe4u);
+    code[12].operands[5] = packet_temporary(2, 0, 0x0eu);
+    USILProgram program = fixture.program;
+    program.instructions = code;
+    program.instruction_count = program.instruction_alloc = sizeof(code) / sizeof(*code);
+    program.temp_count = 8;
+    for (int index = 0; index < program.instruction_count; ++index) {
+        code[index].source_instruction_index = (unsigned)index;
+        snprintf(
+            code[index].original_asm, sizeof(code[index].original_asm), "synthetic uv %d", index);
+    }
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    HLSLTempLaneFlags flags[8] = {{false}};
+    ctx->has_int_temp = flags;
+    ctx->has_ftoi_temp = flags;
+    ctx->has_deferred_float = flags;
+    ctx->has_write_redirect = flags;
+    DXBCOperand packet = {.register_index = 73, .destination_mask = 48};
+    CHECK(!hlsl_uv_join_packet(NULL, 12, &packet));
+    CHECK(!hlsl_uv_join_packet(ctx, -1, &packet));
+    CHECK(!hlsl_uv_join_packet(ctx, 12, NULL));
+    CHECK(hlsl_uv_join_packet(ctx, 12, &packet));
+    CHECK(packet.register_index == 3 && packet.destination_mask == 240);
+    flags[3][0] = true;
+    CHECK(!hlsl_uv_join_packet(ctx, 12, &packet));
+    flags[3][0] = false;
+    const int block = ctx->cfg.instruction_block[12];
+    HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+    bool checked = false;
+    for (int index = 0; index < phis->phi_count; ++index) {
+        HLSLPhiNode *phi = phis->phis + index;
+        if (phi->register_index == 3 && phi->component == 0) {
+            const int incoming = phi->incoming_vars[1];
+            phi->incoming_vars[1] = phi->incoming_vars[0];
+            CHECK(!hlsl_uv_join_packet(ctx, 12, &packet));
+            phi->incoming_vars[1] = incoming;
+            checked = true;
+        }
+    }
+    CHECK(checked && hlsl_uv_join_packet(ctx, 12, &packet));
+    dispose_analysis(ctx);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options));
+    CHECK(strstr(source.buf, "r3.z & ~r3.z") && strstr(source.buf, "r3.x & ~r3.x"));
+    CHECK(strstr(source.buf, "r3 = r3 + 1u;"));
+    sb_free(&source);
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 static bool check_coordinate_join(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -413,7 +565,9 @@ int main(void) {
     return check_fixture(4) && check_fixture(5) && check_named_packing(4, false) &&
                    check_named_packing(5, false) && check_named_packing(4, true) &&
                    check_named_packing(5, true) && check_coordinate_order(4) &&
-                   check_coordinate_order(5) && check_coordinate_join(4) && check_coordinate_join(5)
+                   check_coordinate_order(5) && check_coordinate_join(4) &&
+                   check_coordinate_join(5) && check_coordinate_packet(4) &&
+                   check_coordinate_packet(5)
                ? 0
                : 1;
 }
