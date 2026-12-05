@@ -1180,7 +1180,9 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
                               hlsl_product_order_fog_coordinate(ctx, i, &preserved) ||
                               hlsl_product_order_product_input(ctx, i, &preserved) ||
                               hlsl_product_order_lighting_weight(ctx, i, &preserved) ||
-                              hlsl_product_order_branch_scale(ctx, i, &preserved);
+                              hlsl_product_order_branch_scale(ctx, i, &preserved) ||
+                              hlsl_product_order_relative_normal(ctx, i, &preserved) ||
+                              hlsl_product_order_elliptic_coefficient(ctx, i, &preserved);
     const bool coordinate_join = !packet_fence && hlsl_uv_join_coordinate(ctx, i + 1, &preserved);
     const bool cross_join = !packet_fence && !coordinate_join &&
                             hlsl_cross_product_join(ctx, i, &preserved);

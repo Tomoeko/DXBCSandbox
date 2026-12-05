@@ -55,6 +55,14 @@ bool hlsl_product_order_reverses_packed_color_response(HLSLEmitterContext *ctx, 
  * cross/zero branch merge. Copies the independent scalar only on success. */
 bool hlsl_product_order_branch_scale(
     HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
+/* Keep a relative-indexed XYZ difference distinct from its normalized copy. */
+bool hlsl_product_order_relative_normal(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
+/* Four shared scalar coefficients feed two complete squared-length ratios.
+ * Retain their first scalar and choose the paired products' source order. */
+bool hlsl_product_order_elliptic_coefficient(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
+bool hlsl_product_order_reverses_elliptic(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_buffer_blend_product(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_half_blend(HLSLEmitterContext *ctx, int instruction);

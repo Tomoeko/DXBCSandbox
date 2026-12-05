@@ -3279,7 +3279,7 @@ static bool absolute_scale_remainder(
     return source_is(ctx, index, 1, scale, 1);
 }
 
-static bool raw_join_scalar(HLSLEmitterContext *ctx, int index, const DXBCOperand *value) {
+static bool raw_value_storage(HLSLEmitterContext *ctx, int index, const DXBCOperand *value) {
     if (!ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
         !ctx->has_write_redirect || !hlsl_scalar_register(ctx, value) ||
         value->type != OPERAND_TYPE_TEMP ||
@@ -3327,8 +3327,8 @@ bool hlsl_product_order_branch_scale(HLSLEmitterContext *ctx, int index, DXBCOpe
         !literal_bits(code[-1].operands + 1, UINT32_C(0x3f800000)) ||
         zero->register_index == cross.register_index ||
         unit->register_index == cross.register_index ||
-        zero->register_index == unit->register_index || !raw_join_scalar(ctx, index, zero) ||
-        !raw_join_scalar(ctx, index, unit)) {
+        zero->register_index == unit->register_index || !raw_value_storage(ctx, index, zero) ||
+        !raw_value_storage(ctx, index, unit)) {
         return false;
     }
     const int block = ctx->cfg.instruction_block[index + 1];
@@ -3374,4 +3374,364 @@ bool hlsl_product_order_branch_scale(HLSLEmitterContext *ctx, int index, DXBCOpe
     }
     *value = *zero;
     return true;
+}
+
+static bool relative_vector_buffer(HLSLEmitterContext *ctx, const DXBCOperand *value, int reg) {
+    const DXBCOperand *index = value->rel_op1;
+    if (value->type != OPERAND_TYPE_CONSTANT_BUFFER || value->register_index < 0 ||
+        value->register_index_dim != 2 || !value->index_has_immediate[0] ||
+        !value->index_has_immediate[1] || value->index_representations[0] ||
+        value->index_representations[1] != 3 || value->index_value_exceeds_int[0] ||
+        value->index_value_exceeds_int[1] || value->rel_offset0 < 0 ||
+        value->index_values[0] != (unsigned)value->register_index ||
+        value->index_values[1] != (unsigned)value->rel_offset0 || value->rel_op0 ||
+        value->rel_op2 || value->has_neg || value->has_abs || value->min_precision ||
+        value->extended_token_count || value->extended_tokens || !index ||
+        !hlsl_scalar_modifier(index, 0) || !hlsl_scalar_register(ctx, index) ||
+        index->type != OPERAND_TYPE_TEMP || index->register_index != reg ||
+        !is_replicate_swizzle(index) || index->swizzle[0] != 0) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (usil_operand_source_component(value, lane) != lane) {
+            return false;
+        }
+    }
+    int declarations = 0;
+    for (int item = 0; item < ctx->program->cbuffer_count; ++item) {
+        const USILConstantBuffer *buffer = ctx->program->cbuffers + item;
+        if (buffer->reg_idx == value->register_index) {
+            if (!buffer->dynamic_indexed || buffer->size <= value->rel_offset0) {
+                return false;
+            }
+            ++declarations;
+        }
+    }
+    return declarations == 1;
+}
+
+bool hlsl_product_order_relative_normal(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 3 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index - 2, USIL_OP_DP3, 3, 1, -1) ||
+        !shape(ctx, index - 1, USIL_OP_RSQ, 2, 1, -1) ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index - 3;
+    const DXBCOperand *delta = code[0].operands;
+    const DXBCOperand *position = code[0].operands + 1;
+    if (code[0].opcode != USIL_OP_ADD || code[0].operand_count != 3 || code[0].saturate ||
+        code[0].precise_mask || code[0].condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index - 3] || delta->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, delta) || delta->destination_mask != 112 ||
+        !hlsl_scalar_modifier(delta, 0) || position->type != OPERAND_TYPE_INPUT ||
+        !hlsl_scalar_register(ctx, position) || !hlsl_scalar_modifier(position, 1) ||
+        !relative_vector_buffer(ctx, code[0].operands + 2, delta->register_index) ||
+        code[1].operands[0].register_index != delta->register_index ||
+        code[1].operands[0].destination_mask != 128 ||
+        code[2].operands[0].register_index != delta->register_index ||
+        code[2].operands[0].destination_mask != 128 ||
+        code[3].operands[0].register_index == delta->register_index ||
+        code[3].operands[0].destination_mask != 112 || !raw_value_storage(ctx, index, delta)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int offset = 0; offset < 4; ++offset) {
+        if (block < 0 || ctx->cfg.instruction_block[index - 3 + offset] != block) {
+            return false;
+        }
+    }
+    HLSLScalarValue difference[PRODUCT_COMPONENTS];
+    HLSLScalarValue dot[PRODUCT_COMPONENTS];
+    HLSLScalarValue reciprocal[PRODUCT_COMPONENTS];
+    HLSLScalarValue factor[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index - 3, difference) || !squared_vector(ctx, index - 2, difference) ||
+        !destinations(ctx, index - 2, dot) || !source_is(ctx, index - 1, 1, dot, 1) ||
+        !destinations(ctx, index - 1, reciprocal) || !source_is(ctx, index, 2, difference, 3) ||
+        !values(ctx, index, 1, factor)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (usil_operand_source_component(position, lane) != lane ||
+            !hlsl_scalar_equal(factor + lane, reciprocal)) {
+            return false;
+        }
+    }
+    *value = *delta;
+    return true;
+}
+
+typedef struct {
+    int first;
+    int products;
+    HLSLScalarValue bases[2];
+    HLSLScalarValue coefficients[4];
+} EllipticPacket;
+
+static bool dot_input(HLSLEmitterContext *ctx, int index, int operand, HLSLScalarValue output[3]) {
+    for (int lane = 0; lane < 3; ++lane) {
+        if (!hlsl_scalar_value(ctx, index, operand, lane, output + lane)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool elliptic_coefficients(HLSLEmitterContext *ctx, int first, EllipticPacket *packet) {
+    if (first < 0 || first > ctx->program->instruction_count - 4) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + first;
+    const int block = ctx->cfg.instruction_block[first];
+    HLSLScalarValue bases[4][PRODUCT_COMPONENTS];
+    HLSLScalarValue output[4][PRODUCT_COMPONENTS];
+    for (int item = 0; item < 4; ++item) {
+        if (block < 0 || ctx->cfg.instruction_block[first + item] != block ||
+            !shape(ctx, first + item, USIL_OP_MUL, 3, 1, -1) ||
+            !buffer_scalar(ctx, code[item].operands + 2) ||
+            !values(ctx, first + item, 1, bases[item]) || bases[item][0].variable < 0 ||
+            ctx->ssa.ssa_var_defs[bases[item][0].variable] == HLSL_DEFINITION_UNKNOWN ||
+            !destinations(ctx, first + item, output[item])) {
+            return false;
+        }
+    }
+    const DXBCOperand *widths[4] = {
+        code[0].operands + 2, code[1].operands + 2, code[2].operands + 2, code[3].operands + 2};
+    if (widths[0]->register_index != widths[1]->register_index ||
+        widths[0]->register_index != widths[2]->register_index ||
+        widths[0]->register_index != widths[3]->register_index ||
+        widths[0]->rel_offset0 != widths[1]->rel_offset0 ||
+        widths[0]->swizzle[0] == widths[1]->swizzle[0] ||
+        widths[2]->rel_offset0 <= widths[1]->rel_offset0 ||
+        widths[3]->rel_offset0 <= widths[2]->rel_offset0 ||
+        !hlsl_scalar_equal(bases[0], bases[2]) || !hlsl_scalar_equal(bases[1], bases[3]) ||
+        hlsl_scalar_equal(bases[0], bases[1]) || bases[0][0].operand.type != OPERAND_TYPE_TEMP ||
+        bases[1][0].operand.type != OPERAND_TYPE_TEMP) {
+        return false;
+    }
+    const int reg = output[0][0].operand.register_index;
+    for (int item = 0; item < 3; ++item) {
+        if (output[item][0].operand.register_index != reg || output[item][0].component != item ||
+            reg == bases[0][0].operand.register_index ||
+            reg == bases[1][0].operand.register_index) {
+            return false;
+        }
+    }
+    if (output[3][0].operand.register_index != bases[1][0].operand.register_index ||
+        output[3][0].component != bases[1][0].component) {
+        return false;
+    }
+    *packet = (EllipticPacket){.first = first,
+        .products = -1,
+        .bases = {bases[0][0], bases[1][0]},
+        .coefficients = {output[0][0], output[1][0], output[2][0], output[3][0]}};
+    return true;
+}
+
+static bool elliptic_products(HLSLEmitterContext *ctx, int first, const EllipticPacket *packet) {
+    if (first < 4 || first > ctx->program->instruction_count - 11) {
+        return false;
+    }
+    static const USILOpcode opcodes[] = {USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_DP3,
+        USIL_OP_DIV,
+        USIL_OP_DP3,
+        USIL_OP_DIV};
+    const int block = ctx->cfg.instruction_block[first];
+    HLSLScalarValue output[11][PRODUCT_COMPONENTS];
+    for (int item = 0; item < 11; ++item) {
+        if (block < 0 || ctx->cfg.instruction_block[first + item] != block ||
+            !shape(ctx, first + item, opcodes[item], 3, item == 2 ? 2 : 1, -1) ||
+            !destinations(ctx, first + item, output[item])) {
+            return false;
+        }
+    }
+    HLSLScalarValue dots[4];
+    HLSLScalarValue direction[PRODUCT_COMPONENTS];
+    for (int item = 0; item < 4; ++item) {
+        HLSLScalarValue current[PRODUCT_COMPONENTS];
+        HLSLScalarValue result[PRODUCT_COMPONENTS];
+        const int node = first - 4 + item;
+        if (ctx->cfg.instruction_block[node] != block || !shape(ctx, node, USIL_OP_DP3, 3, 1, -1) ||
+            !destinations(ctx, node, result) || !dot_input(ctx, node, 2, current) ||
+            (item && !equal(current, direction, 3))) {
+            return false;
+        }
+        if (!item) {
+            for (int lane = 0; lane < 3; ++lane) {
+                direction[lane] = current[lane];
+            }
+        }
+        dots[item] = result[0];
+    }
+    const HLSLScalarValue *coeff = packet->coefficients;
+    HLSLScalarValue pair[PRODUCT_COMPONENTS];
+    HLSLScalarValue weight[2][PRODUCT_COMPONENTS];
+    if (!source_is(ctx, first, 1, coeff + 1, 1) || !source_is(ctx, first, 2, coeff, 1) ||
+        !source_is(ctx, first + 1, 1, coeff + 3, 1) ||
+        !source_is(ctx, first + 1, 2, coeff + 2, 1) || !values(ctx, first + 2, 1, pair) ||
+        !hlsl_scalar_equal(pair, coeff + 1) || !hlsl_scalar_equal(pair + 1, coeff) ||
+        !source_is(ctx, first + 2, 2, dots, 2) || !source_is(ctx, first + 3, 2, output[0], 1) ||
+        !source_is(ctx, first + 4, 1, coeff + 3, 1) || !source_is(ctx, first + 4, 2, dots + 2, 1) ||
+        !source_is(ctx, first + 5, 1, coeff + 2, 1) || !source_is(ctx, first + 5, 2, dots + 3, 1) ||
+        !source_is(ctx, first + 6, 2, output[1], 1) || !values(ctx, first + 3, 1, weight[0]) ||
+        !values(ctx, first + 6, 1, weight[1]) || !hlsl_scalar_equal(weight[0], weight[1])) {
+        return false;
+    }
+    HLSLScalarValue vectors[2][PRODUCT_COMPONENTS] = {
+        {output[2][0], output[2][1], output[3][0]}, {output[4][0], output[5][0], output[6][0]}};
+    return squared_vector(ctx, first + 7, vectors[0]) &&
+           source_is(ctx, first + 8, 1, output[0], 1) &&
+           source_is(ctx, first + 8, 2, output[7], 1) &&
+           squared_vector(ctx, first + 9, vectors[1]) &&
+           source_is(ctx, first + 10, 1, output[1], 1) &&
+           source_is(ctx, first + 10, 2, output[9], 1);
+}
+
+static bool elliptic_packet(HLSLEmitterContext *ctx, int first, EllipticPacket *packet) {
+    EllipticPacket candidate;
+    if (!elliptic_coefficients(ctx, first, &candidate)) {
+        return false;
+    }
+    const int last = ctx->program->instruction_count - 11;
+    for (int node = first + 4; node <= last && node - first <= 64; ++node) {
+        if (ctx->cfg.instruction_block[node] != ctx->cfg.instruction_block[first]) {
+            break;
+        }
+        if (elliptic_products(ctx, node, &candidate)) {
+            candidate.products = node;
+            *packet = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hlsl_product_order_elliptic_coefficient(
+    HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    EllipticPacket packet;
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
+        index >= ctx->program->instruction_count || !elliptic_packet(ctx, index - 1, &packet)) {
+        return false;
+    }
+    const DXBCOperand *coefficient = ctx->program->instructions[index - 1].operands;
+    if (!raw_value_storage(ctx, index, coefficient)) {
+        return false;
+    }
+    *value = *coefficient;
+    return true;
+}
+
+static bool elliptic_axis_product(HLSLEmitterContext *ctx, int index) {
+    if (index < 0 || index > ctx->program->instruction_count - 9 ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, index + 1, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, index + 2, USIL_OP_DP3, 3, 1, -1) ||
+        !shape(ctx, index + 3, USIL_OP_SQRT, 2, 1, -1) ||
+        !shape(ctx, index + 4, USIL_OP_MUL, 3, 1, -1)) {
+        return false;
+    }
+    EllipticPacket packet;
+    if (!elliptic_packet(ctx, index + 5, &packet)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const int reg = code[0].operands[0].register_index;
+    const int block = ctx->cfg.instruction_block[index];
+    if (code[0].operands[0].destination_mask != 16 || code[1].operands[0].register_index != reg ||
+        code[1].operands[0].destination_mask != 32 ||
+        ctx->cfg.instruction_block[index + 5] != block) {
+        return false;
+    }
+    for (int offset = 0; offset < 5; ++offset) {
+        if (block < 0 || ctx->cfg.instruction_block[index + offset] != block) {
+            return false;
+        }
+    }
+    HLSLScalarValue dot[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue clamp[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue vector[PRODUCT_COMPONENTS];
+    HLSLScalarValue output[PRODUCT_COMPONENTS];
+    HLSLScalarValue root[PRODUCT_COMPONENTS];
+    HLSLScalarValue length[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 1, dot[0]) || !values(ctx, index + 1, 2, dot[1]) ||
+        !values(ctx, index, 2, clamp[0]) || !values(ctx, index + 1, 1, clamp[1]) ||
+        !hlsl_scalar_equal(clamp[0], packet.bases) ||
+        !hlsl_scalar_equal(clamp[1], packet.bases + 1) || !destinations(ctx, index, output) ||
+        !destinations(ctx, index + 1, root)) {
+        return false;
+    }
+    vector[0] = output[0];
+    vector[1] = root[0];
+    if (!hlsl_scalar_value(ctx, index + 2, 1, 2, vector + 2) ||
+        vector[2].operand.register_index != reg || vector[2].component != 2 ||
+        !squared_vector(ctx, index + 2, vector) || !destinations(ctx, index + 2, length) ||
+        !source_is(ctx, index + 3, 1, length, 1) || !destinations(ctx, index + 3, root) ||
+        !source_is(ctx, index + 4, 1, root, 1)) {
+        return false;
+    }
+    HLSLScalarValue common[PRODUCT_COMPONENTS];
+    uint32_t lower_bound = 0;
+    for (int item = 0; item < 2; ++item) {
+        if (dot[item][0].variable < 0 || clamp[item][0].variable < 0) {
+            return false;
+        }
+        const int projection = ctx->ssa.ssa_var_defs[dot[item][0].variable];
+        const int minimum = ctx->ssa.ssa_var_defs[clamp[item][0].variable];
+        HLSLScalarValue direction[PRODUCT_COMPONENTS];
+        if (projection < 0 || projection >= index || minimum < 0 || minimum >= index ||
+            index - projection > 32 || index - minimum > 32 ||
+            ctx->cfg.instruction_block[projection] != block ||
+            ctx->cfg.instruction_block[minimum] != block ||
+            !shape(ctx, projection, USIL_OP_DP3, 3, 1, -1) ||
+            !shape(ctx, minimum, USIL_OP_MAX, 3, 1, -1) ||
+            !dot_input(ctx, projection, 2, direction)) {
+            return false;
+        }
+        const DXBCOperand *constant = ctx->program->instructions[minimum].operands + 2;
+        if (constant->type != OPERAND_TYPE_IMMEDIATE32 || constant->imm_value_count != 1 ||
+            constant->immediate_word_count != 1 || !constant->imm_values[0] ||
+            constant->imm_values[0] >= UINT32_C(0x3f800000) ||
+            constant->imm_values[0] != constant->immediate_words[0] ||
+            (item && (lower_bound != constant->imm_values[0] || !equal(common, direction, 3)))) {
+            return false;
+        }
+        lower_bound = constant->imm_values[0];
+        for (int lane = 0; lane < 3; ++lane) {
+            common[lane] = direction[lane];
+        }
+    }
+    return true;
+}
+
+bool hlsl_product_order_reverses_elliptic(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MUL, 3, 1, -1)) {
+        return false;
+    }
+    if (elliptic_axis_product(ctx, index)) {
+        return true;
+    }
+    for (int first = index - 1; first <= index; ++first) {
+        HLSLScalarValue left[PRODUCT_COMPONENTS];
+        HLSLScalarValue right[PRODUCT_COMPONENTS];
+        if (first < 0 || !shape(ctx, first, USIL_OP_MUL, 3, 1, -1) ||
+            !values(ctx, first, 1, left) || !values(ctx, first, 2, right) || left[0].variable < 0 ||
+            right[0].variable < 0) {
+            continue;
+        }
+        const int coefficient = ctx->ssa.ssa_var_defs[right[0].variable];
+        EllipticPacket packet;
+        if (coefficient >= 0 && elliptic_packet(ctx, coefficient, &packet) &&
+            packet.products == first && (index == first || index == first + 1)) {
+            return true;
+        }
+    }
+    return false;
 }

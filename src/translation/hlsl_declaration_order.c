@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "hlsl_declaration_order.h"
+#include "hlsl_cross_product.h"
 #include "hlsl_product_order.h"
 #include "hlsl_scalar_value.h"
 
@@ -29,6 +30,21 @@ static bool ordinary_storage(HLSLEmitterContext *ctx, int reg) {
     return true;
 }
 
+static void order_cross_exports(HLSLEmitterContext *ctx, int index, HLSLVectorExportPair *pair) {
+    const int branch = ctx->cfg.instruction_flow[index].parent;
+    HLSLIfRegion region;
+    DXBCOperand scalar;
+    DXBCOperand cross;
+    if (pair->first == pair->second + 1 && hlsl_cfg_if_region(ctx, branch, &region) &&
+        hlsl_product_order_branch_scale(ctx, region.end_instruction, &scalar) &&
+        hlsl_cross_product_join(ctx, region.end_instruction, &cross) &&
+        pair->second == cross.register_index + 1 && ordinary_storage(ctx, cross.register_index)) {
+        /* The retained scalar separates the cross/zero merge from both vector
+         * exports. Keep their independent declaration priority in that order. */
+        pair->second = cross.register_index;
+    }
+}
+
 bool hlsl_declaration_order_prepare(HLSLEmitterContext *ctx) {
     if (!ctx || !ctx->program || ctx->declaration_order_plan) {
         return false;
@@ -40,8 +56,11 @@ bool hlsl_declaration_order_prepare(HLSLEmitterContext *ctx) {
     struct HLSLDeclarationOrderPlan *plan = NULL;
     for (int index = 0; index < ctx->program->instruction_count - 1; ++index) {
         HLSLVectorExportPair pair;
-        if (!hlsl_product_order_vector_exports(ctx, index, &pair) ||
-            !ordinary_storage(ctx, pair.first) || !ordinary_storage(ctx, pair.second)) {
+        if (!hlsl_product_order_vector_exports(ctx, index, &pair)) {
+            continue;
+        }
+        order_cross_exports(ctx, index, &pair);
+        if (!ordinary_storage(ctx, pair.first) || !ordinary_storage(ctx, pair.second)) {
             continue;
         }
         if (!plan) {
