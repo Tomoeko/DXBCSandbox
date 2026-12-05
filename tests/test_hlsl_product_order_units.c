@@ -737,6 +737,102 @@ static bool check_unit_pair(unsigned model, bool eligible) {
     return true;
 }
 
+static bool check_buffer_select(unsigned model) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, "buffer_select_live", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && program->temp_count <= 16);
+    ctx->use_uint_temps = true;
+    HLSLTempLaneFlags integers[16] = {{false}};
+    HLSLTempLaneFlags floats[16] = {{false}};
+    HLSLTempLaneFlags deferred[16] = {{false}};
+    HLSLTempLaneFlags redirected[16] = {{false}};
+    ctx->has_int_temp = integers;
+    ctx->has_ftoi_temp = floats;
+    ctx->has_deferred_float = deferred;
+    ctx->has_write_redirect = redirected;
+    CHECK(!hlsl_product_order_rotates_buffer_select(NULL, 0) &&
+          !hlsl_product_order_rotates_buffer_select(ctx, -1) &&
+          !hlsl_product_order_rotates_buffer_select(ctx, program->instruction_count));
+    int select = -1;
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (hlsl_product_order_rotates_buffer_select(ctx, index)) {
+            CHECK(select < 0);
+            select = index;
+        }
+    }
+    CHECK(select >= 0);
+    USILInstruction *instruction = program->instructions + select;
+    const DXBCOperand saved_condition = instruction->operands[1];
+    instruction->operands[1].register_index = instruction->operands[0].register_index;
+    instruction->operands[1].index_values[0] = (unsigned)instruction->operands[0].register_index;
+    CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+    instruction->operands[1] = saved_condition;
+    for (int operand = 0; operand < 4; ++operand) {
+        instruction->operands[operand].min_precision = 1;
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        instruction->operands[operand].min_precision = 0;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        HLSLScalarValue fallback;
+        CHECK(hlsl_scalar_value(ctx, select, 3, lane, &fallback));
+        const int definition = ctx->ssa.ssa_var_defs[fallback.variable];
+        CHECK(definition >= 0);
+        USILInstruction *load = program->instructions + definition;
+        load->precise_mask = 1;
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        load->precise_mask = 0;
+        ctx->skip_instruction[definition] = true;
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        ctx->skip_instruction[definition] = false;
+        const int block = ctx->cfg.instruction_block[definition];
+        ctx->cfg.instruction_block[definition] = -1;
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        ctx->cfg.instruction_block[definition] = block;
+        const DXBCOperand saved = load->operands[1];
+        ++load->operands[1].rel_offset0;
+        ++load->operands[1].index_values[1];
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        load->operands[1] = saved;
+        load->operands[1].swizzle[0] = (saved.swizzle[0] + 1u) % 4u;
+        CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+        load->operands[1] = saved;
+    }
+    bool scrambled[512] = {false};
+    CHECK((size_t)(program->instruction_count + 1) * (size_t)ctx->temp_state_count <=
+          sizeof(scrambled));
+    ctx->inst_reg_is_scrambled = scrambled;
+    scrambled[(size_t)(select + 1) * (size_t)ctx->temp_state_count +
+              (unsigned)instruction->operands[0].register_index] = true;
+    CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+    ctx->inst_reg_is_scrambled = NULL;
+    CHECK(hlsl_product_order_rotates_buffer_select(ctx, select));
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        if (!mode) {
+            CHECK(strstr(source.buf, ").yzx = asuint("));
+        }
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        StringBuilder repeated;
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
@@ -749,7 +845,7 @@ int main(void) {
                    check_shared_mad(4, "shared_mad_scalar") &&
                    check_shared_mad(5, "shared_mad_scalar") && check_unit_pair(4, true) &&
                    check_unit_pair(5, true) && check_unit_pair(4, false) &&
-                   check_unit_pair(5, false)
+                   check_unit_pair(5, false) && check_buffer_select(4) && check_buffer_select(5)
                ? 0
                : 1;
 }

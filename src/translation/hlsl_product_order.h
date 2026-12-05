@@ -15,6 +15,9 @@ bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int instruct
  * conditional packet. Requires initialized TEMP storage. Both source tuples
  * and the destination reverse together. */
 bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int instruction);
+/* Align a cyclic TEMP tuple and three scalar loads from adjacent cbuffer rows
+ * before selection. Requires initialized raw TEMP storage; retains the loads. */
+bool hlsl_product_order_rotates_buffer_select(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */

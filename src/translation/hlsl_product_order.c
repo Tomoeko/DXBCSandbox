@@ -2777,18 +2777,17 @@ bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int index, b
     return found;
 }
 
-bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int index) {
-    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
-        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MOVC, 4, 2, -1) ||
-        !ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
+static bool raw_select_storage(HLSLEmitterContext *ctx, int index) {
+    if (!ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
         !ctx->has_write_redirect) {
         return false;
     }
     const USILInstruction *select = ctx->program->instructions + index;
-    if (!buffer_scalar(ctx, select->operands + 1)) {
+    const int mask = select->operands[0].destination_mask;
+    if (ctx->inst_reg_is_scrambled &&
+        hlsl_register_is_scrambled(ctx, index + 1, select->operands[0].register_index)) {
         return false;
     }
-    const int mask = select->operands[0].destination_mask;
     for (int operand = 0; operand < 4; ++operand) {
         if (operand == 1) {
             continue;
@@ -2814,6 +2813,21 @@ bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int index) {
             return false;
         }
     }
+    return true;
+}
+
+bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MOVC, 4, 2, -1)) {
+        return false;
+    }
+    const USILInstruction *select = ctx->program->instructions + index;
+    if (!buffer_scalar(ctx, select->operands + 1)) {
+        return false;
+    }
+    if (!raw_select_storage(ctx, index)) {
+        return false;
+    }
     HLSLScalarValue selected[PRODUCT_COMPONENTS];
     HLSLScalarValue fallback[PRODUCT_COMPONENTS];
     if (!values(ctx, index, 2, selected) || !values(ctx, index, 3, fallback) ||
@@ -2830,4 +2844,56 @@ bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int index) {
            ctx->cfg.instruction_block[value] == block && shape(ctx, unit, USIL_OP_MOV, 2, 1, -1) &&
            literal_bits(ctx->program->instructions[unit].operands + 1, UINT32_C(0x3f800000)) &&
            shape(ctx, value, USIL_OP_MOVC, 4, 1, -1);
+}
+
+bool hlsl_product_order_rotates_buffer_select(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 3 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MOVC, 4, 3, -1) ||
+        !raw_select_storage(ctx, index)) {
+        return false;
+    }
+    const USILInstruction *select = ctx->program->instructions + index;
+    const DXBCOperand *condition = select->operands + 1;
+    const int block = ctx->cfg.instruction_block[index];
+    if (select->operands[0].destination_mask != 112 || block < 0 ||
+        condition->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, condition) ||
+        !is_replicate_swizzle(condition) ||
+        condition->register_index == select->operands[0].register_index) {
+        return false;
+    }
+    HLSLScalarValue selected[PRODUCT_COMPONENTS];
+    HLSLScalarValue fallback[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 2, selected) || !values(ctx, index, 3, fallback)) {
+        return false;
+    }
+    int definitions[PRODUCT_COMPONENTS];
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (selected[lane].component != (lane + 2) % PRODUCT_COMPONENTS ||
+            fallback[lane].component != lane || fallback[lane].variable < 0) {
+            return false;
+        }
+        definitions[lane] = ctx->ssa.ssa_var_defs[fallback[lane].variable];
+        if (definitions[lane] < 0 || definitions[lane] >= index || index - definitions[lane] > 16 ||
+            !shape(ctx, definitions[lane], USIL_OP_MOV, 2, 1, -1) ||
+            ctx->cfg.instruction_block[definitions[lane]] != block) {
+            return false;
+        }
+    }
+    const DXBCOperand *first = ctx->program->instructions[definitions[1]].operands + 1;
+    if (!buffer_scalar(ctx, first)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        const int row = (lane + 2) % PRODUCT_COMPONENTS;
+        const USILInstruction *load = ctx->program->instructions + definitions[lane];
+        const DXBCOperand *source = load->operands + 1;
+        if (load->operands[0].register_index != fallback[lane].operand.register_index ||
+            load->operands[0].destination_mask != (16 << lane) || !buffer_scalar(ctx, source) ||
+            source->register_index != first->register_index ||
+            source->rel_offset0 - row != first->rel_offset0 ||
+            source->swizzle[0] != first->swizzle[0]) {
+            return false;
+        }
+    }
+    return true;
 }
