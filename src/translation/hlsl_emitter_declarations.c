@@ -1648,7 +1648,7 @@ static bool emit_cbuffer_padding(
     return sb_ok(ctx->sb);
 }
 
-/* Explicit packoffset changes the selected compiler's scalar comparison
+/* Explicit packoffset changes the selected compiler's comparison
  * ordering. Prepared geometry, threshold, or rotation plans may use natural
  * packing only when named scalar/vector fields preserve the complete physical layout.
  * Gaps and the reflection tail remain fields, never omitted bytes. */
@@ -1656,10 +1656,9 @@ static bool compiler_cbuffer_natural_packing(
     HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
     if ((!ctx->geometry_affine_plan && !ctx->uv_rotation_plan &&
             !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg)) ||
-        !layout->has_serialized_authority ||
-        !layout->has_reflection_size_authority || layout->raw_storage ||
-        layout->row_struct_storage || layout->compact_global_layout || layout->is_globals ||
-        layout->is_unity_builtin || layout->variable_count <= 0 ||
+        !layout->has_serialized_authority || !layout->has_reflection_size_authority ||
+        layout->raw_storage || layout->row_struct_storage || layout->compact_global_layout ||
+        layout->is_globals || layout->is_unity_builtin || layout->variable_count <= 0 ||
         (layout->reflection_size_bytes & 15u)) {
         return false;
     }
@@ -1682,7 +1681,8 @@ static bool compiler_cbuffer_natural_packing(
     for (int index = 0; index < ctx->program->instruction_count; ++index) {
         const USILInstruction *instruction = &ctx->program->instructions[index];
         if (instruction->opcode != USIL_OP_IEQ || instruction->operand_count != 3 ||
-            get_mask_component_count(instruction->operands[0].destination_mask) != 1) {
+            !instruction->operands[0].destination_mask ||
+            (instruction->operands[0].destination_mask & ~240)) {
             continue;
         }
         for (int source = 1; source <= 2; ++source) {
@@ -1690,7 +1690,9 @@ static bool compiler_cbuffer_natural_packing(
             const DXBCOperand *literal = &instruction->operands[3 - source];
             if (operand->type != OPERAND_TYPE_CONSTANT_BUFFER ||
                 operand->register_index != layout->reg ||
-                literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->imm_value_count != 1 ||
+                literal->type != OPERAND_TYPE_IMMEDIATE32 ||
+                (literal->imm_value_count != 1 && literal->imm_value_count != 4) ||
+                literal->immediate_word_count != literal->imm_value_count ||
                 operand->register_index_dim != 2 || !operand->index_has_immediate[0] ||
                 !operand->index_has_immediate[1] || operand->index_representations[0] ||
                 operand->index_representations[1] || operand->rel_op0 || operand->rel_op1 ||
@@ -1698,24 +1700,25 @@ static bool compiler_cbuffer_natural_packing(
                 operand->min_precision || operand->index_values[1] >= (uint32_t)layout->row_count) {
                 continue;
             }
-            int destination_lane = 0;
-            while (destination_lane < 4 &&
-                   !(instruction->operands[0].destination_mask & (16 << destination_lane))) {
-                ++destination_lane;
+            for (int destination_lane = 0; destination_lane < 4; ++destination_lane) {
+                if (!(instruction->operands[0].destination_mask & (16 << destination_lane))) {
+                    continue;
+                }
+                const int lane = usil_operand_source_component(operand, destination_lane);
+                if (lane < 0) {
+                    return false;
+                }
+                const uint32_t offset =
+                    (uint32_t)operand->index_values[1] * 16u + (uint32_t)lane * 4u;
+                const TempVariable *field = find_variable_at_byte(layout, offset);
+                if (!field || field->type != 1 || field->dim != 1 || field->byte_offset != offset) {
+                    continue;
+                }
+                if (source != 1) {
+                    return false;
+                }
+                cbuffer_first = true;
             }
-            const int lane = usil_operand_source_component(operand, destination_lane);
-            if (lane < 0) {
-                return false;
-            }
-            const uint32_t offset = (uint32_t)operand->index_values[1] * 16u + (uint32_t)lane * 4u;
-            const TempVariable *field = find_variable_at_byte(layout, offset);
-            if (!field || field->type != 1 || field->dim != 1 || field->byte_offset != offset) {
-                continue;
-            }
-            if (source != 1) {
-                return false;
-            }
-            cbuffer_first = true;
         }
     }
     if (!cbuffer_first) {

@@ -136,12 +136,13 @@ static bool check_fixture(unsigned model) {
     return true;
 }
 
-static bool check_named_packing(unsigned model) {
+static bool check_named_packing(unsigned model, bool vector) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
-        "%s/compiler_uv_rotation_packing_sm%u.dxbc.b64",
+        "%s/compiler_uv_rotation_%spacking_sm%u.dxbc.b64",
         DXBC_ROTATION_FIXTURE_DIRECTORY,
+        vector ? "vector_" : "",
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
@@ -163,6 +164,7 @@ static bool check_named_packing(unsigned model) {
         }
     }
     CHECK(comparison && comparison->operands[1].type == OPERAND_TYPE_CONSTANT_BUFFER);
+    CHECK(get_mask_component_count(comparison->operands[0].destination_mask) == (vector ? 4 : 1));
     for (unsigned mode = 0; mode < 2; ++mode) {
         for (unsigned common = 0; common < 2; ++common) {
             HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
@@ -212,7 +214,9 @@ static bool check_named_packing(unsigned model) {
 
 int main(void) {
     hlsl_uv_rotation_dispose(NULL);
-    return check_fixture(4) && check_fixture(5) && check_named_packing(4) && check_named_packing(5)
+    return check_fixture(4) && check_fixture(5) && check_named_packing(4, false) &&
+                   check_named_packing(5, false) && check_named_packing(4, true) &&
+                   check_named_packing(5, true)
                ? 0
                : 1;
 }
