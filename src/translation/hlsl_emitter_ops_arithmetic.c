@@ -389,6 +389,12 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         hlsl_format_checked(ctx, line_buf, line_buf_sz, "%s = %s;", dest, src0);
         break;
       case USIL_OP_MOVC: {
+        if (hlsl_product_order_reverses_unit_pair(ctx, i)) {
+          *is_custom = true;
+          sb_appendf(ctx->sb, "(%s).yx = asuint(%s) ? (%s).yx : (%s).yx;\n",
+                     dest, src0, src1, src2);
+          break;
+        }
         char truthiness_alias[64];
         if (semantic_truthiness_condition_alias(
                 ctx, ctx->current_instruction_index, 1, comp,

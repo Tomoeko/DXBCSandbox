@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_product_order.h"
 #include "translation/hlsl_scalar_value.h"
+#include "translation/hlsl_source_quality.h"
 #include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
@@ -648,6 +649,94 @@ static bool check_shared_mad(unsigned model, const char *name) {
     return true;
 }
 
+static bool check_unit_pair(unsigned model, bool eligible) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, eligible ? "unit_pair" : "unit_pair_ascending", &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && program->temp_count <= 16);
+    ctx->use_uint_temps = true;
+    HLSLTempLaneFlags integers[16] = {{false}};
+    HLSLTempLaneFlags floats[16] = {{false}};
+    HLSLTempLaneFlags deferred[16] = {{false}};
+    HLSLTempLaneFlags redirected[16] = {{false}};
+    ctx->has_int_temp = integers;
+    ctx->has_ftoi_temp = floats;
+    ctx->has_deferred_float = deferred;
+    ctx->has_write_redirect = redirected;
+    CHECK(!hlsl_product_order_reverses_unit_pair(NULL, 0) &&
+          !hlsl_product_order_reverses_unit_pair(ctx, -1) &&
+          !hlsl_product_order_reverses_unit_pair(ctx, program->instruction_count));
+    int select = -1;
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (hlsl_product_order_reverses_unit_pair(ctx, index)) {
+            CHECK(select < 0);
+            select = index;
+        }
+    }
+    CHECK((select >= 0) == eligible);
+    if (eligible) {
+        USILInstruction *instruction = program->instructions + select;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        instruction->saturate = false;
+        for (int operand = 0; operand < 4; ++operand) {
+            instruction->operands[operand].min_precision = 1;
+            CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+            instruction->operands[operand].min_precision = 0;
+        }
+        ctx->skip_instruction[select] = true;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        ctx->skip_instruction[select] = false;
+        const int block = ctx->cfg.instruction_block[select];
+        ctx->cfg.instruction_block[select] = -1;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        ctx->cfg.instruction_block[select] = block;
+        const int reg = instruction->operands[0].register_index;
+        int lane = 0;
+        while (!(instruction->operands[0].destination_mask & (16 << lane))) {
+            ++lane;
+        }
+        redirected[reg][lane] = true;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        redirected[reg][lane] = false;
+        integers[reg][lane] = true;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        integers[reg][lane] = false;
+        instruction->operands[1].index_has_immediate[1] = false;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        instruction->operands[1].index_has_immediate[1] = true;
+        ctx->use_uint_temps = false;
+        CHECK(!hlsl_product_order_reverses_unit_pair(ctx, select));
+        ctx->use_uint_temps = true;
+        CHECK(hlsl_product_order_reverses_unit_pair(ctx, select));
+    }
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+        CHECK((strstr(source.buf, ").yx = asuint(") != NULL) == eligible);
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        StringBuilder repeated;
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(program, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
@@ -658,7 +747,9 @@ int main(void) {
                    check_normal_sum(5) && check_final_blend(4) && check_final_blend(5) &&
                    check_shared_mad(4, "shared_mad") && check_shared_mad(5, "shared_mad") &&
                    check_shared_mad(4, "shared_mad_scalar") &&
-                   check_shared_mad(5, "shared_mad_scalar")
+                   check_shared_mad(5, "shared_mad_scalar") && check_unit_pair(4, true) &&
+                   check_unit_pair(5, true) && check_unit_pair(4, false) &&
+                   check_unit_pair(5, false)
                ? 0
                : 1;
 }

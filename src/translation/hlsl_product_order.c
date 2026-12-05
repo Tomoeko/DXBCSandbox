@@ -2776,3 +2776,58 @@ bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int index, b
     }
     return found;
 }
+
+bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 1 ||
+        index >= ctx->program->instruction_count || !shape(ctx, index, USIL_OP_MOVC, 4, 2, -1) ||
+        !ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
+        !ctx->has_write_redirect) {
+        return false;
+    }
+    const USILInstruction *select = ctx->program->instructions + index;
+    if (!buffer_scalar(ctx, select->operands + 1)) {
+        return false;
+    }
+    const int mask = select->operands[0].destination_mask;
+    for (int operand = 0; operand < 4; ++operand) {
+        if (operand == 1) {
+            continue;
+        }
+        const DXBCOperand *value = select->operands + operand;
+        if (!hlsl_scalar_register(ctx, value) || value->type != OPERAND_TYPE_TEMP) {
+            return false;
+        }
+        for (int lane = 0; lane < 4; ++lane) {
+            if (!(mask & (16 << lane))) {
+                continue;
+            }
+            const int component = operand ? usil_operand_source_component(value, lane) : lane;
+            if (component < 0 || component > 3 ||
+                ctx->has_write_redirect[value->register_index][component]) {
+                return false;
+            }
+        }
+        if (hlsl_operand_backing_storage(ctx, value, mask, operand == 0) !=
+                HLSL_BACKING_STORAGE_UINT ||
+            (ctx->inst_reg_is_scrambled &&
+                hlsl_register_is_scrambled(ctx, index, value->register_index))) {
+            return false;
+        }
+    }
+    HLSLScalarValue selected[PRODUCT_COMPONENTS];
+    HLSLScalarValue fallback[PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 2, selected) || !values(ctx, index, 3, fallback) ||
+        selected[0].variable < 0 || selected[1].variable < 0 ||
+        selected[0].component <= selected[1].component ||
+        hlsl_scalar_equal(fallback, fallback + 1)) {
+        return false;
+    }
+    const int unit = ctx->ssa.ssa_var_defs[selected[0].variable];
+    const int value = ctx->ssa.ssa_var_defs[selected[1].variable];
+    const int block = ctx->cfg.instruction_block[index];
+    return unit >= 0 && unit < index && index - unit <= 16 && value >= 0 && value < index &&
+           index - value <= 16 && block >= 0 && ctx->cfg.instruction_block[unit] == block &&
+           ctx->cfg.instruction_block[value] == block && shape(ctx, unit, USIL_OP_MOV, 2, 1, -1) &&
+           literal_bits(ctx->program->instructions[unit].operands + 1, UINT32_C(0x3f800000)) &&
+           shape(ctx, value, USIL_OP_MOVC, 4, 1, -1);
+}

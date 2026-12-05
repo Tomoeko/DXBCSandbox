@@ -11,6 +11,10 @@ bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instructio
 /* Choose the decoded MAD multiplicand order for an earlier shared product in
  * the same block. Success writes reverse; failure leaves it unchanged. */
 bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int instruction, bool *reverse);
+/* Put the selected value before a literal unit weight in a two-lane raw
+ * conditional packet. Requires initialized TEMP storage. Both source tuples
+ * and the destination reverse together. */
+bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */
