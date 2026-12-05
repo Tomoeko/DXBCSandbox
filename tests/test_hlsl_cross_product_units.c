@@ -403,11 +403,93 @@ static bool check_join(unsigned model, bool zero) {
     return true;
 }
 
+static bool check_delayed_zero(unsigned model, unsigned mutation) {
+    Fixture fixture;
+    CHECK(load_named_fixture(&fixture, "cross_join", model));
+    const int count = fixture.program.instruction_count;
+    int original_end = -1;
+    for (int node = 1; node < count; ++node) {
+        if (fixture.program.instructions[node].opcode == USIL_OP_ENDIF) {
+            original_end = node;
+            break;
+        }
+    }
+    CHECK(original_end > 0 && fixture.program.temp_count < 16);
+    const int extra = mutation == 3 ? 17 : 2;
+    CHECK(count < 4096 - extra);
+    USILInstruction *instructions = calloc((size_t)(count + extra), sizeof(*instructions));
+    CHECK(instructions);
+    memcpy(
+        instructions, fixture.program.instructions, (size_t)original_end * sizeof(*instructions));
+    memcpy(instructions + original_end + extra,
+        fixture.program.instructions + original_end,
+        (size_t)(count - original_end) * sizeof(*instructions));
+    const DXBCOperand cross = instructions[original_end - 1].operands[0];
+    for (int item = 0; item < extra; ++item) {
+        USILInstruction *move = instructions + original_end + item;
+        *move = instructions[original_end - 1];
+        move->operands[0].register_index = fixture.program.temp_count;
+        move->operands[0].index_values[0] = (unsigned)fixture.program.temp_count;
+        move->operands[0].destination_mask = (uint8_t)(16 << (item % 4));
+        snprintf(move->original_asm, sizeof(move->original_asm), "synthetic tail %d", item);
+    }
+    if (mutation == 1) {
+        DXBCOperand *read = instructions[original_end].operands + 1;
+        *read = cross;
+        read->destination_mask = 0;
+        read->swizzle_mode = 2;
+        for (int lane = 0; lane < 4; ++lane) {
+            read->swizzle[lane] = 0;
+        }
+    } else if (mutation == 2) {
+        instructions[original_end].operands[0] = cross;
+        instructions[original_end].operands[0].destination_mask = 16;
+    }
+    /* Added independent instructions are a controlled IR mutation, not a new
+     * native fixture or a compiler certificate. */
+    USILProgram program = fixture.program;
+    program.instructions = instructions;
+    program.instruction_count = program.instruction_alloc = count + extra;
+    ++program.temp_count;
+    HLSLEmitterContext *ctx = analyze(&program);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    ctx->compiler_model.claim_owner = malloc((size_t)program.instruction_count * sizeof(int));
+    CHECK(ctx->compiler_model.claim_owner);
+    for (int node = 0; node < program.instruction_count; ++node) {
+        ctx->compiler_model.claim_owner[node] = -1;
+    }
+    CHECK(hlsl_cross_product_prepare(ctx) && ctx->cross_product_plan);
+    DXBCOperand output = {.register_index = 73, .destination_mask = 48};
+    CHECK(hlsl_cross_product_join(ctx, original_end + extra, &output) == (mutation == 0));
+    CHECK(mutation == 0 ? output.register_index == cross.register_index
+                        : output.register_index == 73 && output.destination_mask == 48);
+    hlsl_cross_product_dispose(ctx);
+    free(ctx->compiler_model.claim_owner);
+    ctx->compiler_model.claim_owner = NULL;
+    dispose_analysis(ctx);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit_with_options(&program, &source, NULL, NULL, NULL, &options));
+    CHECK((strstr(source.buf, "cross product independent across the branch join") != NULL) ==
+          (mutation == 0));
+    sb_free(&source);
+    free(instructions);
+    dispose_fixture(&fixture);
+    return true;
+}
+
 int main(void) {
     /* Independently compiled released fixture SHA-256:
      * SM4 4b58bcd4ba474473bd8ba506b50fb67469f138fc6f102c23afd429bd1f71de24
      * SM5 a7068ec205d76fa0bb4a364382294d5d5f38548b0837124bdaa5d8116abff00a */
     for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned mutation = 0; mutation < 4; ++mutation) {
+            if (!check_delayed_zero(model, mutation)) {
+                return 1;
+            }
+        }
         if (!check_join(model, true) || !check_join(model, false) || !check_reused_scratch(model) ||
             !check_packed(model, false) || !check_packed(model, true)) {
             return 1;

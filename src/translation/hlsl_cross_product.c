@@ -6,7 +6,7 @@
 
 #include <stdlib.h>
 
-enum { CROSS_PLAN_LIMIT = 16 };
+enum { CROSS_PLAN_LIMIT = 16, CROSS_JOIN_TAIL_LIMIT = 16 };
 
 typedef struct {
     int first;
@@ -268,6 +268,40 @@ static bool cross_join_lane(
     return false;
 }
 
+static bool independent_zero_tail(HLSLEmitterContext *ctx, int zero, int end) {
+    const DXBCOperand *destination = ctx->program->instructions[zero].operands;
+    const int block = ctx->cfg.instruction_block[zero];
+    const unsigned mask = usil_operand_destination_lane_mask(destination);
+    for (int node = zero + 1; node < end; ++node) {
+        unsigned reads = 0;
+        unsigned writes = 0;
+        if (ctx->skip_instruction[node] || ctx->cfg.instruction_block[node] != block ||
+            !hlsl_compiler_temp_access_masks(ctx->program,
+                ctx->program->instructions + node,
+                destination->register_index,
+                &reads,
+                &writes) ||
+            ((reads | writes) & mask)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool joined_zero(HLSLEmitterContext *ctx, int zero, int end, int block, int cross) {
+    if (!zero_move(ctx, zero) || !independent_zero_tail(ctx, zero, end)) {
+        return false;
+    }
+    const DXBCOperand *destination = ctx->program->instructions[zero].operands;
+    for (int lane = 0; lane < 4; ++lane) {
+        if ((destination->destination_mask & (16 << lane)) &&
+            !cross_join_lane(ctx, block, destination->register_index, lane, cross, zero)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool hlsl_cross_product_join(HLSLEmitterContext *ctx, int index, DXBCOperand *output) {
     if (!output || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps ||
         !ctx->cross_product_plan || !ctx->cfg.instruction_flow || !ctx->ssa.block_phis ||
@@ -276,8 +310,7 @@ bool hlsl_cross_product_join(HLSLEmitterContext *ctx, int index, DXBCOperand *ou
     }
     const USILInstruction *end = ctx->program->instructions + index;
     if (end->opcode != USIL_OP_ENDIF || end->operand_count || end->saturate || end->precise_mask ||
-        end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index] ||
-        !zero_move(ctx, index - 1)) {
+        end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index]) {
         return false;
     }
     const int branch = ctx->cfg.instruction_flow[index].jump_scope;
@@ -290,26 +323,23 @@ bool hlsl_cross_product_join(HLSLEmitterContext *ctx, int index, DXBCOperand *ou
     if (block < 0 || block >= ctx->cfg.block_count) {
         return false;
     }
-    const DXBCOperand *zero = ctx->program->instructions[index - 1].operands;
+    const int first = index - region.else_instruction > CROSS_JOIN_TAIL_LIMIT
+                          ? index - CROSS_JOIN_TAIL_LIMIT
+                          : region.else_instruction + 1;
     for (unsigned item = 0; item < ctx->cross_product_plan->count; ++item) {
         const CrossEntry *entry = ctx->cross_product_plan->entries + item;
-        if (entry->first <= branch || entry->first + 1 >= region.else_instruction ||
-            entry->destination.register_index != zero->register_index ||
-            entry->destination.destination_mask != zero->destination_mask ||
-            (ctx->inst_reg_is_scrambled &&
-                hlsl_register_is_scrambled(ctx, index, zero->register_index))) {
+        if (entry->first <= branch || entry->first + 1 >= region.else_instruction) {
             continue;
         }
-        bool joined = true;
-        for (int lane = 0; lane < 4; ++lane) {
-            if ((zero->destination_mask & (16 << lane)) &&
-                !cross_join_lane(
-                    ctx, block, zero->register_index, lane, entry->first + 1, index - 1)) {
-                joined = false;
-                break;
+        for (int node = index - 1; node >= first; --node) {
+            const DXBCOperand *zero = ctx->program->instructions[node].operands;
+            if (entry->destination.register_index != zero->register_index ||
+                entry->destination.destination_mask != zero->destination_mask ||
+                (ctx->inst_reg_is_scrambled &&
+                    hlsl_register_is_scrambled(ctx, index, zero->register_index)) ||
+                !joined_zero(ctx, node, index, block, entry->first + 1)) {
+                continue;
             }
-        }
-        if (joined) {
             *output = *zero;
             output->swizzle_mode = 0;
             for (int lane = 0; lane < 4; ++lane) {
