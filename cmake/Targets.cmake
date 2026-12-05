@@ -110,6 +110,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_tent_filter.c
     src/translation/hlsl_cross_product.c
     src/translation/hlsl_cubic_color.c
+    src/translation/hlsl_color_power.c
     src/translation/hlsl_polar.c
     src/translation/hlsl_bitfield_sum.c
     src/translation/hlsl_normal_scale.c

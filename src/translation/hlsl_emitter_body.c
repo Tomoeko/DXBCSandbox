@@ -10,6 +10,7 @@
 #include "hlsl_dot_pair.h"
 #include "hlsl_uv_rotation.h"
 #include "hlsl_cubic_color.h"
+#include "hlsl_color_power.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
 #include "hlsl_tent_filter.h"
@@ -2362,6 +2363,13 @@ void emit_instructions(HLSLEmitterContext* ctx) {
       return;
     }
     if (cubic_color > 0) continue;
+    const int color_power = hlsl_color_power_instruction(ctx, i);
+    if (color_power < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (color_power > 0) continue;
     const int cross_product = hlsl_cross_product_instruction(ctx, i);
     if (cross_product < 0) {
       hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,

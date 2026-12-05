@@ -11,6 +11,7 @@
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_cubic_color.h"
+#include "hlsl_color_power.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
 #include "hlsl_tent_filter.h"
@@ -2064,6 +2065,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_bitfield_sum_dispose(ctx);
   hlsl_polar_dispose(ctx);
   hlsl_cubic_color_dispose(ctx);
+  hlsl_color_power_dispose(ctx);
   hlsl_cross_product_dispose(ctx);
   hlsl_texture_blend_dispose(ctx);
   hlsl_tent_filter_dispose(ctx);
@@ -2555,7 +2557,8 @@ static bool hlsl_emit_with_options_impl(
   }
   if (!hlsl_threshold_mask_prepare(&ctx) || !hlsl_normal_scale_prepare(&ctx) ||
       !hlsl_bitfield_sum_prepare(&ctx) || !hlsl_polar_prepare(&ctx) ||
-      !hlsl_cubic_color_prepare(&ctx) || !hlsl_cross_product_prepare(&ctx) ||
+      !hlsl_cubic_color_prepare(&ctx) || !hlsl_color_power_prepare(&ctx) ||
+      !hlsl_cross_product_prepare(&ctx) ||
       !hlsl_texture_blend_prepare(&ctx) || !hlsl_tent_filter_prepare(&ctx) ||
       !hlsl_dot_pair_prepare(&ctx) || !hlsl_uv_rotation_prepare(&ctx)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
