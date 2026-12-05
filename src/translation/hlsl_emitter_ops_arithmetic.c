@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_emitter_internal.h"
 #include "hlsl_lut_scale.h"
+#include "hlsl_normal_scale.h"
 #include "hlsl_product_order.h"
 #include <stdio.h>
 #include <string.h>
@@ -301,7 +302,8 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             hlsl_product_order_preserves_normal_sum(ctx, i)) {
           swap = false;
         }
-        if (hlsl_product_order_reverses_clamp(ctx, i) ||
+        if (hlsl_normal_unpack_reverses_product(ctx, i) ||
+            hlsl_product_order_reverses_clamp(ctx, i) ||
             hlsl_product_order_reverses_final_blend(ctx, i) ||
             hlsl_product_order_reverses_color_carrier(ctx, i) ||
             hlsl_product_order_reverses_packed_sample(ctx, i) ||

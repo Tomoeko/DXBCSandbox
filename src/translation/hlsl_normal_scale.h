@@ -10,6 +10,8 @@
  * prepare owns its plan; dispose accepts NULL and repeated calls. */
 /* Pure bounded recognizer over an already parsed CFG/SSA context. */
 bool hlsl_normal_scale_matches(HLSLEmitterContext *ctx, int first);
+/* Preserve a sampled red/alpha product followed by a two-axis decode. */
+bool hlsl_normal_unpack_reverses_product(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_normal_scale_prepare(HLSLEmitterContext *ctx);
 void hlsl_normal_scale_dispose(HLSLEmitterContext *ctx);
 /* 1: emitted, 0: ordinary instruction, -1: emission failed. */

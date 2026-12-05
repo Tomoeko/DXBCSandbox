@@ -5,6 +5,7 @@
 #include "translation/hlsl_normal_scale.h"
 #include "translation/hlsl_source_quality.h"
 #include "test_fixture.h"
+#include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,6 +195,79 @@ static bool check_repacked_axes(void) {
     return true;
 }
 
+static bool check_unpack_product(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_normal_unpack_sm%u.dxbc.b64",
+        DXBC_NORMAL_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx && hlsl_normal_unpack_reverses_product(ctx, 1));
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, -1));
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, fixture.program.instruction_count));
+    for (int index = 0; index < 3; ++index) {
+        USILInstruction *node = fixture.program.instructions + index;
+        node->saturate = true;
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        node->saturate = false;
+        node->precise_mask = 1;
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        node->precise_mask = 0;
+        ctx->skip_instruction[index] = true;
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        ctx->skip_instruction[index] = false;
+        const int block = ctx->cfg.instruction_block[index];
+        ctx->cfg.instruction_block[index] = -1;
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        ctx->cfg.instruction_block[index] = block;
+        for (int operand = 0; operand < node->operand_count; ++operand) {
+            node->operands[operand].min_precision = 1;
+            CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+            node->operands[operand].min_precision = 0;
+        }
+    }
+    USILInstruction *product = fixture.program.instructions + 1;
+    const DXBCOperand first = product->operands[1];
+    product->operands[1] = product->operands[2];
+    product->operands[2] = first;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    product->operands[2] = product->operands[1];
+    product->operands[1] = first;
+    DXBCOperand *channels = &fixture.program.instructions[0].operands[2];
+    const int alpha_lane = model == 4 ? 3 : 2;
+    channels->swizzle[alpha_lane] = 2;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    channels->swizzle[alpha_lane] = 3;
+    for (int operand = 2; operand <= 3; ++operand) {
+        DXBCOperand *literal = &fixture.program.instructions[2].operands[operand];
+        literal->imm_values[1] ^= 1;
+        literal->immediate_words[1] ^= 1;
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        literal->imm_values[1] ^= 1;
+        literal->immediate_words[1] ^= 1;
+    }
+    fixture.program.has_parsed_signature_authority = false;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    fixture.program.has_parsed_signature_authority = true;
+    CHECK(hlsl_normal_unpack_reverses_product(ctx, 1));
+    test_hlsl_analysis_destroy(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, model == 4 ? "r0.x = r0.w * r0.x;" : "r0.x = r0.z * r0.x;"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
         Fixture fixture;
@@ -202,5 +276,5 @@ int main(void) {
         }
         dispose_fixture(&fixture);
     }
-    return check_repacked_axes() ? 0 : 1;
+    return check_repacked_axes() && check_unpack_product(4) && check_unpack_product(5) ? 0 : 1;
 }

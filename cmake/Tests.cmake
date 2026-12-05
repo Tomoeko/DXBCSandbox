@@ -407,7 +407,8 @@ if(BUILD_TESTING)
         DXBC_BITFIELD_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_normal_scale_units
         tests/test_hlsl_normal_scale_units.c hlsl_normal_scale_units)
-    target_sources(test_hlsl_normal_scale_units PRIVATE tests/test_fixture.c)
+    target_sources(test_hlsl_normal_scale_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_normal_scale_units PRIVATE
         DXBC_NORMAL_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_threshold_mask_units
