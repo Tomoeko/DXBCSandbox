@@ -2686,3 +2686,93 @@ bool hlsl_product_order_lighting_weight(HLSLEmitterContext *ctx, int index, DXBC
     }
     return true;
 }
+
+static bool shared_product_values(
+    HLSLEmitterContext *ctx, int index, int operand, HLSLScalarValue output[PRODUCT_COMPONENTS]) {
+    const DXBCOperand *source = ctx->program->instructions[index].operands + operand;
+    if (source->type != OPERAND_TYPE_CONSTANT_BUFFER) {
+        return values(ctx, index, operand, output);
+    }
+    if (!buffer_scalar(ctx, source)) {
+        return false;
+    }
+    const int width =
+        get_mask_component_count(ctx->program->instructions[index].operands[0].destination_mask);
+    for (int lane = 0; lane < width; ++lane) {
+        output[lane] =
+            (HLSLScalarValue){.operand = *source, .component = source->swizzle[0], .variable = -1};
+    }
+    return true;
+}
+
+static bool shared_product_equal(
+    const HLSLScalarValue *left, const HLSLScalarValue *right, int width) {
+    for (int lane = 0; lane < width; ++lane) {
+        if (!hlsl_scalar_equal(left + lane, right + lane) ||
+            (left[lane].operand.type == OPERAND_TYPE_CONSTANT_BUFFER &&
+                left[lane].operand.rel_offset0 != right[lane].operand.rel_offset0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int index, bool *reverse) {
+    if (!reverse || !hlsl_scalar_graph_supported(ctx) || index < 0 ||
+        index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *product = ctx->program->instructions + index;
+    const int width = get_mask_component_count(product->operands[0].destination_mask);
+    if ((width != 1 && width != 3) || !shape(ctx, index, USIL_OP_MUL, 3, width, -1)) {
+        return false;
+    }
+    HLSLScalarValue left[PRODUCT_COMPONENTS];
+    HLSLScalarValue right[PRODUCT_COMPONENTS];
+    if (!shared_product_values(ctx, index, 1, left) ||
+        !shared_product_values(ctx, index, 2, right) || shared_product_equal(left, right, width)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    if (block < 0) {
+        return false;
+    }
+    /* Earlier common products determine the source order used when FXC later
+     * fuses a copy into MAD. Preserve that order before commoning, rather than
+     * attempting to change the already-commoned MAD expression. */
+    const int remaining = ctx->program->instruction_count - index - 1;
+    const int last = index + (remaining < 32 ? remaining : 32);
+    bool found = false;
+    bool candidate_reverse = false;
+    for (int later = index + 1; later <= last; ++later) {
+        if (ctx->cfg.instruction_block[later] != block) {
+            break;
+        }
+        const USILInstruction *blend = ctx->program->instructions + later;
+        const int negative = blend->operand_count == 4 && blend->operands[3].has_neg ? 3 : -1;
+        if (!shape(ctx, later, USIL_OP_MAD, 4, width, negative)) {
+            continue;
+        }
+        HLSLScalarValue first[PRODUCT_COMPONENTS];
+        HLSLScalarValue second[PRODUCT_COMPONENTS];
+        if (!shared_product_values(ctx, later, 1, first) ||
+            !shared_product_values(ctx, later, 2, second)) {
+            continue;
+        }
+        const bool direct =
+            shared_product_equal(left, first, width) && shared_product_equal(right, second, width);
+        const bool swapped =
+            shared_product_equal(left, second, width) && shared_product_equal(right, first, width);
+        if (direct || swapped) {
+            if (found && candidate_reverse != swapped) {
+                return false;
+            }
+            candidate_reverse = swapped;
+            found = true;
+        }
+    }
+    if (found) {
+        *reverse = candidate_reverse;
+    }
+    return found;
+}

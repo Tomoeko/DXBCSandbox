@@ -315,6 +315,7 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             hlsl_product_order_reverses_paired_response(ctx, i)) {
           swap = true;
         }
+        hlsl_product_order_shared_mad_sources(ctx, i, &swap);
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&

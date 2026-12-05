@@ -8,6 +8,9 @@
  * or attenuation clamp. Require current CFG/SSA/use-def analysis; do not move
  * or remove instructions and grant no certificate. Searches are bounded. */
 bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instruction);
+/* Choose the decoded MAD multiplicand order for an earlier shared product in
+ * the same block. Success writes reverse; failure leaves it unchanged. */
+bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int instruction, bool *reverse);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */

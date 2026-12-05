@@ -557,6 +557,97 @@ static bool check_final_blend(unsigned model) {
     return true;
 }
 
+static bool check_shared_mad(unsigned model, const char *name) {
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(load_fixture(model, name, &fixture));
+    USILProgram *program = &fixture.program;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx);
+    bool reverse = true;
+    CHECK(!hlsl_product_order_shared_mad_sources(NULL, 0, &reverse) && reverse);
+    CHECK(!hlsl_product_order_shared_mad_sources(ctx, -1, &reverse) && reverse);
+    CHECK(!hlsl_product_order_shared_mad_sources(ctx, program->instruction_count, &reverse) &&
+          reverse);
+    int product = -1;
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (hlsl_product_order_shared_mad_sources(ctx, index, &reverse)) {
+            CHECK(product < 0 && !reverse);
+            product = index;
+        }
+    }
+    CHECK(product >= 0 && !hlsl_product_order_shared_mad_sources(ctx, product, NULL));
+    int blend = product + 1;
+    while (
+        blend < program->instruction_count && program->instructions[blend].opcode != USIL_OP_MAD) {
+        ++blend;
+    }
+    CHECK(blend < program->instruction_count);
+    const int nodes[] = {product, blend};
+    for (unsigned node = 0; node < sizeof(nodes) / sizeof(*nodes); ++node) {
+        const int index = nodes[node];
+        USILInstruction *instruction = program->instructions + index;
+        reverse = true;
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+        instruction->saturate = false;
+        ctx->skip_instruction[index] = true;
+        CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+        ctx->skip_instruction[index] = false;
+        const int block = ctx->cfg.instruction_block[index];
+        ctx->cfg.instruction_block[index] = -1;
+        CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+        ctx->cfg.instruction_block[index] = block;
+        instruction->operands[1].has_abs = true;
+        CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+        instruction->operands[1].has_abs = false;
+    }
+    CHECK(hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && !reverse);
+    program->has_parsed_signature_authority = false;
+    reverse = true;
+    CHECK(!hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+    program->has_parsed_signature_authority = true;
+    test_hlsl_analysis_destroy(ctx);
+
+    /* The earlier MUL may decode either orientation. The later MAD chooses
+     * the common product's source order, with fresh SSA for each operand edit. */
+    USILInstruction *instruction = program->instructions + product;
+    const DXBCOperand first = instruction->operands[1];
+    instruction->operands[1] = instruction->operands[2];
+    instruction->operands[2] = first;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && hlsl_product_order_shared_mad_sources(ctx, product, &reverse) && reverse);
+    test_hlsl_analysis_destroy(ctx);
+    instruction->operands[2] = instruction->operands[1];
+    instruction->operands[1] = first;
+
+    DXBCOperand *source = &program->instructions[blend].operands[2];
+    const DXBCOperand saved = *source;
+    *source = program->instructions[blend].operands[3];
+    source->has_neg = false;
+    source->extended_token_count = 0;
+    source->extended_tokens = NULL;
+    ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && !hlsl_product_order_shared_mad_sources(ctx, product, &reverse));
+    test_hlsl_analysis_destroy(ctx);
+    *source = saved;
+    if (source->type == OPERAND_TYPE_CONSTANT_BUFFER) {
+        CHECK(program->cbuffer_count == 1 && program->cbuffers[0].size == 1);
+        program->cbuffers[0].size = 2;
+        source->rel_offset0 = 1;
+        source->index_values[1] = 1;
+        ctx = test_hlsl_analysis_create(program);
+        CHECK(ctx && !hlsl_product_order_shared_mad_sources(ctx, product, &reverse));
+        test_hlsl_analysis_destroy(ctx);
+        *source = saved;
+        program->cbuffers[0].size = 1;
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     return check_fixture(4, "alpha", false) && check_fixture(5, "alpha", false) &&
                    check_fixture(4, "blend", true) && check_fixture(5, "blend", true) &&
@@ -564,7 +655,10 @@ int main(void) {
                    check_clamped(4) && check_clamped(5) && check_half_clamp(4) &&
                    check_half_clamp(5) && check_curve_clamp(4) && check_curve_clamp(5) &&
                    check_paired_response(4) && check_paired_response(5) && check_normal_sum(4) &&
-                   check_normal_sum(5) && check_final_blend(4) && check_final_blend(5)
+                   check_normal_sum(5) && check_final_blend(4) && check_final_blend(5) &&
+                   check_shared_mad(4, "shared_mad") && check_shared_mad(5, "shared_mad") &&
+                   check_shared_mad(4, "shared_mad_scalar") &&
+                   check_shared_mad(5, "shared_mad_scalar")
                ? 0
                : 1;
 }
