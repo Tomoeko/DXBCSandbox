@@ -195,73 +195,113 @@ static bool check_repacked_axes(void) {
     return true;
 }
 
-static bool check_unpack_product(unsigned model) {
+static bool check_unpack_axes_layout(HLSLAnalysisFixture *fixture, int first) {
+    USILInstruction *decode = fixture->program.instructions + first + 1;
+    const USILInstruction saved = *decode;
+    decode->operands[0].destination_mask = 64 | 128;
+    decode->operands[1].swizzle_mode = 1;
+    decode->operands[1].swizzle[2] = 0;
+    decode->operands[1].swizzle[3] = 1;
+    for (int lane = 2; lane < 4; ++lane) {
+        decode->operands[2].immediate_words[lane] = UINT32_C(0x40000000);
+        decode->operands[2].imm_values[lane] = UINT32_C(0x40000000);
+        decode->operands[3].immediate_words[lane] = UINT32_C(0xbf800000);
+        decode->operands[3].imm_values[lane] = UINT32_C(0xbf800000);
+    }
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture->program);
+    CHECK(ctx && hlsl_normal_unpack_reverses_product(ctx, first));
+    decode->operands[1].swizzle[2] = 1;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
+    decode->operands[1].swizzle[2] = 0;
+    decode->operands[0].destination_mask = 16 | 64 | 128;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
+    decode->operands[0].destination_mask = 64 | 128;
+    decode->operands[0].register_index = fixture->program.temp_count;
+    decode->operands[0].index_values[0] = (unsigned)fixture->program.temp_count;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
+    test_hlsl_analysis_destroy(ctx);
+    *decode = saved;
+    return true;
+}
+
+static bool check_unpack_product(unsigned model, bool external) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
-        "%s/compiler_normal_unpack_sm%u.dxbc.b64",
+        "%s/compiler_normal_unpack%s_sm%u.dxbc.b64",
         DXBC_NORMAL_FIXTURE_DIRECTORY,
+        external ? "_external" : "",
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
-    CHECK(ctx && hlsl_normal_unpack_reverses_product(ctx, 1));
+    CHECK(ctx);
+    int first = 0;
+    while (first < fixture.program.instruction_count &&
+           fixture.program.instructions[first].opcode != USIL_OP_MUL) {
+        ++first;
+    }
+    CHECK(first > 0 && hlsl_normal_unpack_reverses_product(ctx, first));
     CHECK(!hlsl_normal_unpack_reverses_product(ctx, -1));
     CHECK(!hlsl_normal_unpack_reverses_product(ctx, fixture.program.instruction_count));
-    for (int index = 0; index < 3; ++index) {
+    for (int index = first - 1; index <= first + 1; ++index) {
         USILInstruction *node = fixture.program.instructions + index;
         node->saturate = true;
-        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
         node->saturate = false;
         node->precise_mask = 1;
-        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
         node->precise_mask = 0;
         ctx->skip_instruction[index] = true;
-        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
         ctx->skip_instruction[index] = false;
         const int block = ctx->cfg.instruction_block[index];
         ctx->cfg.instruction_block[index] = -1;
-        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
         ctx->cfg.instruction_block[index] = block;
         for (int operand = 0; operand < node->operand_count; ++operand) {
             node->operands[operand].min_precision = 1;
-            CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+            CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
             node->operands[operand].min_precision = 0;
         }
     }
-    USILInstruction *product = fixture.program.instructions + 1;
-    const DXBCOperand first = product->operands[1];
+    USILInstruction *product = fixture.program.instructions + first;
+    const DXBCOperand original_source = product->operands[1];
     product->operands[1] = product->operands[2];
-    product->operands[2] = first;
-    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    product->operands[2] = original_source;
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
     product->operands[2] = product->operands[1];
-    product->operands[1] = first;
-    DXBCOperand *channels = &fixture.program.instructions[0].operands[2];
-    const int alpha_lane = model == 4 ? 3 : 2;
+    product->operands[1] = original_source;
+    DXBCOperand *channels = &fixture.program.instructions[first - 1].operands[2];
+    const int alpha_lane = external || model == 4 ? 3 : 2;
     channels->swizzle[alpha_lane] = 2;
-    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
     channels->swizzle[alpha_lane] = 3;
     for (int operand = 2; operand <= 3; ++operand) {
-        DXBCOperand *literal = &fixture.program.instructions[2].operands[operand];
+        DXBCOperand *literal = &fixture.program.instructions[first + 1].operands[operand];
         literal->imm_values[1] ^= 1;
         literal->immediate_words[1] ^= 1;
-        CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+        CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
         literal->imm_values[1] ^= 1;
         literal->immediate_words[1] ^= 1;
     }
     fixture.program.has_parsed_signature_authority = false;
-    CHECK(!hlsl_normal_unpack_reverses_product(ctx, 1));
+    CHECK(!hlsl_normal_unpack_reverses_product(ctx, first));
     fixture.program.has_parsed_signature_authority = true;
-    CHECK(hlsl_normal_unpack_reverses_product(ctx, 1));
+    CHECK(hlsl_normal_unpack_reverses_product(ctx, first));
     test_hlsl_analysis_destroy(ctx);
+    CHECK(check_unpack_axes_layout(&fixture, first));
     for (unsigned mode = 0; mode < 2; ++mode) {
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
         StringBuilder source;
         sb_init(&source);
         CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
-        CHECK(strstr(source.buf, model == 4 ? "r0.x = r0.w * r0.x;" : "r0.x = r0.z * r0.x;"));
+        CHECK(strstr(source.buf,
+            external     ? "asfloat(r0.w) * asfloat(r0.x)"
+            : model == 4 ? "r0.x = r0.w * r0.x;"
+                         : "r0.x = r0.z * r0.x;"));
         sb_free(&source);
     }
     test_hlsl_analysis_fixture_dispose(&fixture);
@@ -276,5 +316,9 @@ int main(void) {
         }
         dispose_fixture(&fixture);
     }
-    return check_repacked_axes() && check_unpack_product(4) && check_unpack_product(5) ? 0 : 1;
+    return check_repacked_axes() && check_unpack_product(4, false) &&
+                   check_unpack_product(5, false) && check_unpack_product(4, true) &&
+                   check_unpack_product(5, true)
+               ? 0
+               : 1;
 }

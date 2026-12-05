@@ -105,6 +105,22 @@ bool hlsl_normal_unpack_reverses_product(HLSLEmitterContext *ctx, int index) {
     const USILInstruction *code = ctx->program->instructions + index;
     const int packed = code[0].operands[0].register_index;
     const int alpha_lane = usil_operand_source_component(&code[0].operands[2], 0);
+    const DXBCOperand *axes = code[1].operands;
+    const int axes_mask = axes->destination_mask;
+    if (!hlsl_scalar_register(ctx, axes) || axes->type != OPERAND_TYPE_TEMP ||
+        !plain(axes, false) || (axes_mask & ~240) || get_mask_component_count(axes_mask) != 2) {
+        return false;
+    }
+    int lanes[2] = {0};
+    unsigned components = 0;
+    unsigned next = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (axes_mask & (16 << lane)) {
+            lanes[next] = lane;
+            components |= next << (2 * lane);
+            ++next;
+        }
+    }
     if (!shape(code, USIL_OP_MUL, 3) || !shape(code + 1, USIL_OP_MAD, 4) ||
         (alpha_lane != 2 && alpha_lane != 3) ||
         code[0].condition_test != DXBC_INSTRUCTION_TEST_NONE ||
@@ -112,10 +128,9 @@ bool hlsl_normal_unpack_reverses_product(HLSLEmitterContext *ctx, int index) {
         ctx->skip_instruction[index + 1] || !destination(&code[0].operands[0], packed, 16) ||
         !source(&code[0].operands[1], packed, 16, 0, false) ||
         !source(&code[0].operands[2], packed, 16, (unsigned)alpha_lane, false) ||
-        !destination(&code[1].operands[0], packed, 48) ||
-        !source(&code[1].operands[1], packed, 48, 4, false) ||
-        !literal(&code[1].operands[2], 48, UINT32_C(0x40000000)) ||
-        !literal(&code[1].operands[3], 48, UINT32_C(0xbf800000))) {
+        !source(&code[1].operands[1], packed, axes_mask, components, false) ||
+        !literal(&code[1].operands[2], axes_mask, UINT32_C(0x40000000)) ||
+        !literal(&code[1].operands[3], axes_mask, UINT32_C(0xbf800000))) {
         return false;
     }
     HLSLScalarValue red;
@@ -124,8 +139,8 @@ bool hlsl_normal_unpack_reverses_product(HLSLEmitterContext *ctx, int index) {
     HLSLScalarValue green;
     if (!hlsl_scalar_value(ctx, index, 1, 0, &red) ||
         !hlsl_scalar_value(ctx, index, 2, 0, &alpha) || red.variable < 0 || alpha.variable < 0 ||
-        !hlsl_scalar_value(ctx, index + 1, 1, 0, &decoded_red) ||
-        !hlsl_scalar_value(ctx, index + 1, 1, 1, &green) || decoded_red.variable < 0 ||
+        !hlsl_scalar_value(ctx, index + 1, 1, lanes[0], &decoded_red) ||
+        !hlsl_scalar_value(ctx, index + 1, 1, lanes[1], &green) || decoded_red.variable < 0 ||
         green.variable < 0 || ctx->ssa.ssa_var_defs[decoded_red.variable] != index) {
         return false;
     }
@@ -159,9 +174,11 @@ bool hlsl_normal_unpack_reverses_product(HLSLEmitterContext *ctx, int index) {
             return false;
         }
     }
-    return !ctx->inst_reg_is_scrambled || (!hlsl_register_is_scrambled(ctx, sampled, packed) &&
-                                              !hlsl_register_is_scrambled(ctx, index, packed) &&
-                                              !hlsl_register_is_scrambled(ctx, index + 1, packed));
+    return !ctx->inst_reg_is_scrambled ||
+           (!hlsl_register_is_scrambled(ctx, sampled, packed) &&
+               !hlsl_register_is_scrambled(ctx, index, packed) &&
+               !hlsl_register_is_scrambled(ctx, index + 1, packed) &&
+               !hlsl_register_is_scrambled(ctx, index + 1, axes->register_index));
 }
 
 typedef struct {
