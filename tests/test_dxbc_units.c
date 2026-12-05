@@ -715,6 +715,38 @@ static int verify_signature_parser_authority(void) {
     CHECK(!dxbc_signature_element_is_valid(
         &passthrough, DXBC_SIGNATURE_ROLE_OUTPUT));
 
+    static const char *raster_semantics[] = {"SV_RenderTargetArrayIndex", "SV_ViewportArrayIndex"};
+    static const char *raster_fixtures[] = {"render_target.dxbc.b64", "viewport.dxbc.b64"};
+    for (size_t index = 0u; index < 2u; ++index) {
+        char fixture_path[1024];
+        const int length = snprintf(fixture_path,
+            sizeof(fixture_path),
+            "%s/%s",
+            DXBC_TEST_RASTER_INDEX_DIR,
+            raster_fixtures[index]);
+        CHECK(length > 0 && (size_t)length < sizeof(fixture_path));
+        uint8_t *fixture = NULL;
+        size_t fixture_size = 0u;
+        CHECK(test_fixture_decode_base64(fixture_path, &fixture, &fixture_size));
+        CHECK(dxbc_parse(&container, fixture, fixture_size));
+        CHECK(container.input_signature_count == 2 && container.output_signature_count == 2);
+        const DXBCSignatureElement *unused = &container.input_signature[1];
+        CHECK(strcmp(dxbc_signature_semantic_name(unused), raster_semantics[index]) == 0);
+        CHECK(unused->system_value == 0u && unused->component_type == 1u &&
+              unused->register_id == 1u && unused->mask == 1u && unused->rw_mask == 0u);
+        CHECK(container.output_signature[1].system_value == 4u + (uint32_t)index);
+        DXBCSignatureElement used = *unused;
+        used.rw_mask = 1u;
+        CHECK(!dxbc_signature_element_is_valid(&used, DXBC_SIGNATURE_ROLE_INPUT));
+        CHECK(!dxbc_signature_element_is_valid(unused, DXBC_SIGNATURE_ROLE_OUTPUT));
+        CHECK(!dxbc_signature_element_is_valid(unused, DXBC_SIGNATURE_ROLE_PATCH_CONSTANT));
+        used = *unused;
+        used.system_value = 5u - (uint32_t)index;
+        CHECK(!dxbc_signature_element_is_valid(&used, DXBC_SIGNATURE_ROLE_INPUT));
+        dxbc_free(&container);
+        mem_free(fixture, fixture_size);
+    }
+
     REBUILD_SIGNATURE();
     write_le_u32(bytes + record + 8u, 17u); /* sparse D3D_NAME hole */
     REHASH_SIGNATURE();

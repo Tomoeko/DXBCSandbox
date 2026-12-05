@@ -281,6 +281,7 @@ if(BUILD_TESTING)
     target_include_directories(test_dxbc_units PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_compile_definitions(test_dxbc_units PRIVATE
+        DXBC_TEST_RASTER_INDEX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/unused_raster_index"
         DXBC_TEST_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/unlit_color/target.bin"
         DXBC_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden"
         DXBC_COMPILER_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"

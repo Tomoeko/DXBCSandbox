@@ -264,6 +264,13 @@ bool dxbc_signature_element_is_valid(
     if (expected) {
         return semantic_equals_ascii_case_insensitive(semantic, expected);
     }
+    /* FXC retains unused raster-index inputs in the signature with D3D_NAME
+     * UNDEFINED and no read lanes. They have no corresponding declaration. */
+    if (role == DXBC_SIGNATURE_ROLE_INPUT && element->rw_mask == 0u &&
+        (semantic_equals_ascii_case_insensitive(semantic, signature_system_semantic(4u)) ||
+            semantic_equals_ascii_case_insensitive(semantic, signature_system_semantic(5u)))) {
+        return true;
+    }
     if (signature_semantic_is_passthrough_system_value(semantic)) {
         return true;
     }

@@ -1,0 +1,23 @@
+{
+  "schema": "dxbc.controlled-unused-raster-input-fixture",
+  "version": 1,
+  "profile": "vs_5_0",
+  "entry": "main",
+  "flags": 4096,
+  "strip_flags": 7,
+  "compiler_version": "10.0.18362.1",
+  "compiler_sha256": "4b074a3976399dc735484f5d43d04b519b7bdee8ac719d9ab8ed6bd4e6be0345",
+  "files": {
+    "render_target": {
+      "source_sha256": "115c1e768761c77145ec44d22b17b5ce3db55215292f10b3c437b216b136cf04",
+      "released_sha256": "565c6a5b716fe1edb7e4c5687254c9bd41b55c57b314803e5aa3b03470dc3daa",
+      "released_bytes": 376
+    },
+    "viewport": {
+      "source_sha256": "9d7b9b2795ff06eaacf9457f8259622dbe0201a6fa0cdcd0a09945df197fa45f",
+      "released_sha256": "603622c3a7099b16324835564e47524352b575ee708cea7615187990b0c16e9a",
+      "released_bytes": 368
+    }
+  },
+  "scope": "Compiler-authored unused input signatures; no read declaration is manufactured."
+}
