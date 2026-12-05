@@ -495,6 +495,29 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
         CHECK(hlsl_emit_with_options(&reversed.program, &source, NULL, NULL, NULL, &options));
         CHECK(strstr(source.buf, "max(asfloat(r10.xyz), asfloat(r2.xyz))"));
         sb_free(&source);
+        Body shifted;
+        CHECK(make_body(&fixture.program, kind, true, &shifted));
+        USILInstruction *comparison = shifted.instructions + shifted.target + 1;
+        comparison->operands[0] = destination(8, 224);
+        DXBCOperand *modes = comparison->operands + 2;
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            modes->imm_values[lane] = modes->immediate_words[lane] = lane;
+        }
+        shifted.instructions[shifted.target + 2].operands[1] = scalar(8, 1);
+        shifted.instructions[shifted.target + 5].operands[1] = scalar(8, 2);
+        shifted.instructions[shifted.target + 6].operands[1] = scalar(8, 3);
+        ctx = test_hlsl_analysis_create(&shifted.program);
+        CHECK(ctx && hlsl_product_order_reverses_mode_blend(ctx, shifted.first));
+        CHECK(hlsl_product_order_reverses_mode_blend(ctx, shifted.target));
+        CHECK(hlsl_product_order_reverses_mode_blend(ctx, shifted.target + 4));
+        modes->imm_values[0] = modes->immediate_words[0] = 1;
+        CHECK(!hlsl_product_order_reverses_mode_blend(ctx, shifted.first));
+        modes->imm_values[0] = modes->immediate_words[0] = 0;
+        test_hlsl_analysis_destroy(ctx);
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&shifted.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "asfloat(r2.xyz) + asfloat(r1.xyz)"));
+        sb_free(&source);
     }
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;

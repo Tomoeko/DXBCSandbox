@@ -3094,13 +3094,16 @@ bool hlsl_product_order_reverses_mode_blend(HLSLEmitterContext *ctx, int index) 
     }
     const USILInstruction *code = ctx->program->instructions + start;
     const DXBCOperand *modes = code[2].operands + 2;
-    if (code[2].operands[0].destination_mask != 112 || !buffer_scalar(ctx, code[2].operands + 1) ||
+    const int mode_mask = code[2].operands[0].destination_mask;
+    const int first_mode = mode_mask == 112 ? 0 : mode_mask == 224 ? 1 : -1;
+    if (first_mode < 0 || !buffer_scalar(ctx, code[2].operands + 1) ||
         modes->type != OPERAND_TYPE_IMMEDIATE32 || modes->register_index_dim ||
         modes->imm_value_count != 4 || modes->immediate_word_count != 4) {
         return false;
     }
     for (int lane = 0; lane < 4; ++lane) {
-        const unsigned expected = lane < 3 ? (unsigned)lane + 1u : 0u;
+        const unsigned expected =
+            lane >= first_mode && lane < first_mode + 3 ? (unsigned)(lane - first_mode) + 1u : 0u;
         if (modes->imm_values[lane] != expected || modes->immediate_words[lane] != expected ||
             usil_operand_source_component(modes, lane) != lane) {
             return false;
