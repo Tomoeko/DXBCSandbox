@@ -133,6 +133,69 @@ static bool check_model(unsigned model) {
     return result;
 }
 
+static bool check_raw_select(unsigned model, const char *name) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_%s_sm%u.dxbc.b64",
+        DXBC_RAW_PREDICATE_FIXTURE_DIRECTORY,
+        name,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    bool selected = false;
+    bool overlapping = false;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        const USILInstruction *instruction = fixture.program.instructions + index;
+        if (instruction->opcode == USIL_OP_MOVC) {
+            CHECK(!selected && instruction->operand_count == 4 &&
+                  instruction->operands[0].type == OPERAND_TYPE_TEMP);
+            selected = true;
+            overlapping =
+                instruction->operands[0].register_index ==
+                    instruction->operands[2].register_index ||
+                instruction->operands[0].register_index == instruction->operands[3].register_index;
+        }
+    }
+    CHECK(selected && (strcmp(name, "raw_select_inplace") || overlapping));
+    for (unsigned readable = 0; readable < 2; ++readable) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "uint4 r0") && strstr(source.buf, " ? ") &&
+              !strstr(source.buf, "u_xlat_temp_x = asuint(") &&
+              !strstr(source.buf, "u_xlat_temp_y = asuint(") &&
+              !strstr(source.buf, "u_xlat_temp_z = asuint(") &&
+              !strstr(source.buf, "u_xlat_temp_w = asuint("));
+        sb_free(&source);
+    }
+    /* Float-only programs retain the existing scalar snapshot path. Remove
+     * the fixture's integer operations without changing its select operands. */
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        USILInstruction *instruction = fixture.program.instructions + index;
+        if (instruction->opcode == USIL_OP_AND || instruction->opcode == USIL_OP_XOR) {
+            instruction->opcode = USIL_OP_MOV;
+            instruction->operand_count = 2;
+        }
+    }
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+    CHECK(strstr(source.buf, "float4 r0") && (strstr(source.buf, "u_xlat_temp_x = asuint(") ||
+                                                 strstr(source.buf, "u_xlat_temp_y = asuint(")));
+    sb_free(&source);
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
-    return check_model(4) && check_model(5) ? 0 : 1;
+    return check_model(4) && check_model(5) && check_raw_select(4, "raw_select") &&
+                   check_raw_select(5, "raw_select") && check_raw_select(4, "raw_select_inplace") &&
+                   check_raw_select(5, "raw_select_inplace")
+               ? 0
+               : 1;
 }

@@ -424,7 +424,11 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
                         }
                     }
                 }
-                if (has_non_identity_temp && !has_identity_temp && swizzles_different) {
+                /* Keep raw selects as simultaneous uint vector assignments.
+                 * The legacy float scratch path introduces implicit numeric
+                 * conversions and separates the original lane packet. */
+                if (has_non_identity_temp && !has_identity_temp && swizzles_different &&
+                    !ctx->use_uint_temps) {
                     split_mask = true;
                 } else {
                     split_mask = false;
