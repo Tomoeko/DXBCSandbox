@@ -451,6 +451,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLCubicColorPlan *cubic_color_plan;
     struct HLSLColorPowerPlan *color_power_plan;
     struct HLSLColorPacketPlan *color_packet_plan;
+    struct HLSLDeclarationOrderPlan *declaration_order_plan;
     struct HLSLLoopCounterPlan *loop_counter_plan;
     struct HLSLCrossProductPlan *cross_product_plan;
     struct HLSLTextureBlendPlan *texture_blend_plan;

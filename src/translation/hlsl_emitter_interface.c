@@ -4,6 +4,7 @@
 #include "translation/hlsl_source_identifier.h"
 #include "common/sha256.h"
 #include "hlsl_geometry_flow.h"
+#include "hlsl_declaration_order.h"
 #include "translation/usil_validation.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -2339,7 +2340,8 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
 
   // Declare Temps
   if (program->temp_count > 0) {
-    for (int i = 0; i < program->temp_count; i++) {
+    for (int ordinal = 0; ordinal < program->temp_count; ordinal++) {
+      const int i = hlsl_declaration_order_register(ctx, ordinal);
       if (is_register_decomposed(ctx, i)) continue;
       int max_generation = hlsl_register_max_generation(ctx, i);
       if (max_generation > 0) {

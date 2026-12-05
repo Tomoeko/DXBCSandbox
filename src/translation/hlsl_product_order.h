@@ -18,6 +18,15 @@ bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int instruct
 /* Align a cyclic TEMP tuple and three scalar loads from adjacent cbuffer rows
  * before selection. Requires initialized raw TEMP storage; retains the loads. */
 bool hlsl_product_order_rotates_buffer_select(HLSLEmitterContext *ctx, int instruction);
+typedef struct {
+    int first;
+    int second;
+} HLSLVectorExportPair;
+/* Paired optional vector exports whose ELSE copies use the same base tuple.
+ * Requires initialized raw storage and current CFG/SSA. On success, order is
+ * the decoded export order; failure leaves the result unchanged. */
+bool hlsl_product_order_vector_exports(
+    HLSLEmitterContext *ctx, int instruction, HLSLVectorExportPair *order);
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int instruction);
 /* Reverse source order for the retained product or minimum of a clamped pair
  * of blends. Both complete SSA-linked blends must lie within the search bound. */

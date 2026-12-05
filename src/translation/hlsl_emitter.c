@@ -13,6 +13,7 @@
 #include "hlsl_cubic_color.h"
 #include "hlsl_color_power.h"
 #include "hlsl_color_packet.h"
+#include "hlsl_declaration_order.h"
 #include "hlsl_loop_counter.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
@@ -2069,6 +2070,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_cubic_color_dispose(ctx);
   hlsl_color_power_dispose(ctx);
   hlsl_color_packet_dispose(ctx);
+  hlsl_declaration_order_dispose(ctx);
   hlsl_loop_counter_dispose(ctx);
   hlsl_cross_product_dispose(ctx);
   hlsl_texture_blend_dispose(ctx);
@@ -2565,7 +2567,8 @@ static bool hlsl_emit_with_options_impl(
       !hlsl_cross_product_prepare(&ctx) ||
       !hlsl_texture_blend_prepare(&ctx) || !hlsl_tent_filter_prepare(&ctx) ||
       !hlsl_dot_pair_prepare(&ctx) || !hlsl_uv_rotation_prepare(&ctx) ||
-      !hlsl_loop_counter_prepare(&ctx) || !hlsl_color_packet_prepare(&ctx)) {
+      !hlsl_loop_counter_prepare(&ctx) || !hlsl_color_packet_prepare(&ctx) ||
+      !hlsl_declaration_order_prepare(&ctx)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
                    HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
                    HLSL_EMIT_REASON_ALLOCATION_FAILED);

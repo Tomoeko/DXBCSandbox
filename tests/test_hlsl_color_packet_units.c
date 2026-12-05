@@ -3,6 +3,8 @@
 #include "test_hlsl_analysis_fixture.h"
 #include "translation/hlsl_color_packet.h"
 #include "translation/hlsl_cross_product.h"
+#include "translation/hlsl_declaration_order.h"
+#include "translation/hlsl_product_order.h"
 #include "translation/hlsl_source_quality.h"
 #include "translation/usil_validation.h"
 
@@ -148,6 +150,8 @@ typedef struct {
     USILProgram program;
     USILInstruction instructions[48];
     int first;
+    int exports;
+    int copies;
 } Body;
 
 static bool append(Body *body,
@@ -252,7 +256,26 @@ static bool make_body(const USILProgram *interface, PacketCase kind, Body *body)
     body->instructions[cross].operands[3].extended_tokens =
         body->instructions[cross].operands[3].immediate_words;
     body->instructions[cross].operands[3].extended_token_count = 1;
+    CHECK(append(body, USIL_OP_MOV, 2, destination(13, 112), tuple(10, 0xe4u), unused, unused));
+    body->exports = body->program.instruction_count;
+    CHECK(append(body,
+        USIL_OP_MOVC,
+        4,
+        destination(14, 112),
+        buffer(0, 0),
+        tuple(13, 0xe4u),
+        tuple(2, 0xe4u)));
+    CHECK(append(body,
+        USIL_OP_MOVC,
+        4,
+        destination(13, 112),
+        buffer(0, 1),
+        tuple(13, 0xe4u),
+        tuple(2, 0xe4u)));
     CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused));
+    body->copies = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_MOV, 2, destination(14, 112), tuple(2, 0xe4u), unused, unused));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(13, 112), tuple(2, 0xe4u), unused, unused));
     CHECK(append(body,
         USIL_OP_MOV,
         2,
@@ -350,6 +373,78 @@ static bool check_case(unsigned model, PacketCase kind) {
     return true;
 }
 
+static bool check_declarations(unsigned model, unsigned mutation) {
+    char path[1024];
+    snprintf(path,
+        sizeof(path),
+        "%s/compiler_color_power_sm%u.dxbc.b64",
+        DXBC_COLOR_PACKET_FIXTURE_DIRECTORY,
+        model);
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    Body body;
+    CHECK(make_body(&fixture.program, CASE_PACKET, &body));
+    if (mutation == 1) {
+        body.instructions[body.exports + 1].operands[1] = buffer(0, 0);
+    } else if (mutation == 2) {
+        body.instructions[body.copies + 1].operands[1] = tuple(1, 0xe4u);
+    } else if (mutation == 3) {
+        const USILInstruction first = body.instructions[body.copies];
+        body.instructions[body.copies] = body.instructions[body.copies + 1];
+        body.instructions[body.copies + 1] = first;
+    } else if (mutation == 4) {
+        body.instructions[body.exports].operands[2] = tuple(1, 0xe4u);
+    }
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body.program);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    HLSLTempLaneFlags flags[16] = {{false}};
+    int generations[16] = {0};
+    ctx->has_int_temp = flags;
+    ctx->has_ftoi_temp = flags;
+    ctx->has_deferred_float = flags;
+    ctx->has_write_redirect = flags;
+    ctx->generation_register_count = 16;
+    ctx->reg_max_gen = generations;
+    HLSLVectorExportPair pair = {.first = 73, .second = 41};
+    CHECK(!hlsl_product_order_vector_exports(NULL, 0, &pair));
+    CHECK(!hlsl_product_order_vector_exports(ctx, -1, &pair));
+    CHECK(!hlsl_product_order_vector_exports(ctx, body.exports, NULL));
+    const bool matched = hlsl_product_order_vector_exports(ctx, body.exports, &pair);
+    CHECK(matched == (mutation == 0));
+    if (matched) {
+        CHECK(pair.first == 14 && pair.second == 13);
+        generations[13] = 1;
+        CHECK(hlsl_declaration_order_prepare(ctx) && !ctx->declaration_order_plan);
+        generations[13] = 0;
+    } else {
+        CHECK(pair.first == 73 && pair.second == 41);
+    }
+    CHECK(hlsl_declaration_order_prepare(ctx));
+    CHECK((ctx->declaration_order_plan != NULL) == (mutation == 0));
+    bool emitted[16] = {false};
+    for (int ordinal = 0; ordinal < 16; ++ordinal) {
+        const int reg = hlsl_declaration_order_register(ctx, ordinal);
+        CHECK(reg >= 0 && reg < 16 && !emitted[reg]);
+        emitted[reg] = true;
+        CHECK(reg == (!mutation && ordinal == 13 ? 14 : !mutation && ordinal == 14 ? 13 : ordinal));
+    }
+    hlsl_declaration_order_dispose(ctx);
+    hlsl_declaration_order_dispose(ctx);
+    CHECK(hlsl_declaration_order_register(ctx, 13) == 13);
+    test_hlsl_analysis_destroy(ctx);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    StringBuilder source;
+    sb_init(&source);
+    CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
+    const char *first = strstr(source.buf, "uint4 r14 = (uint4)0;");
+    const char *second = strstr(source.buf, "uint4 r13 = (uint4)0;");
+    CHECK(first && second && (first < second) == (mutation == 0));
+    sb_free(&source);
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     hlsl_color_packet_dispose(NULL);
     if (hlsl_color_packet_prepare(NULL) || !check_permutation()) {
@@ -358,6 +453,11 @@ int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
         for (PacketCase kind = CASE_PACKET; kind <= CASE_OTHER_OUTPUT; ++kind) {
             if (!check_case(model, kind)) {
+                return 1;
+            }
+        }
+        for (unsigned mutation = 0; mutation <= 4; ++mutation) {
+            if (!check_declarations(model, mutation)) {
                 return 1;
             }
         }

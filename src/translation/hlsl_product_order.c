@@ -2897,3 +2897,79 @@ bool hlsl_product_order_rotates_buffer_select(HLSLEmitterContext *ctx, int index
     }
     return true;
 }
+
+bool hlsl_product_order_vector_exports(
+    HLSLEmitterContext *ctx, int index, HLSLVectorExportPair *order) {
+    if (!order || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps ||
+        !ctx->cfg.instruction_flow || index < 0 || index >= ctx->program->instruction_count - 1 ||
+        !shape(ctx, index, USIL_OP_MOVC, 4, 3, -1) ||
+        !shape(ctx, index + 1, USIL_OP_MOVC, 4, 3, -1) || !raw_select_storage(ctx, index) ||
+        !raw_select_storage(ctx, index + 1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *first_condition = code[0].operands + 1;
+    const DXBCOperand *second_condition = code[1].operands + 1;
+    const int first = code[0].operands[0].register_index;
+    const int second = code[1].operands[0].register_index;
+    if (first <= second || code[0].operands[0].destination_mask != 112 ||
+        code[1].operands[0].destination_mask != 112 || !buffer_scalar(ctx, first_condition) ||
+        !buffer_scalar(ctx, second_condition) ||
+        first_condition->register_index != second_condition->register_index ||
+        first_condition->rel_offset0 != second_condition->rel_offset0 ||
+        first_condition->swizzle[0] == second_condition->swizzle[0]) {
+        return false;
+    }
+    const int branch = ctx->cfg.instruction_flow[index].parent;
+    HLSLIfRegion region;
+    if (branch < 0 || !hlsl_cfg_if_region(ctx, branch, &region) ||
+        region.else_instruction <= index + 1 || region.end_instruction - branch > 256 ||
+        ctx->cfg.instruction_flow[index + 1].parent != branch) {
+        return false;
+    }
+    HLSLScalarValue selected[2][PRODUCT_COMPONENTS];
+    HLSLScalarValue base[2][PRODUCT_COMPONENTS];
+    if (!values(ctx, index, 2, selected[0]) || !values(ctx, index + 1, 2, selected[1]) ||
+        !values(ctx, index, 3, base[0]) || !values(ctx, index + 1, 3, base[1]) ||
+        !equal(selected[0], selected[1], 3) || !equal(base[0], base[1], 3)) {
+        return false;
+    }
+    for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+        if (selected[0][lane].operand.register_index != second ||
+            selected[0][lane].component != lane || base[0][lane].component != lane ||
+            base[0][lane].operand.register_index == first ||
+            base[0][lane].operand.register_index == second) {
+            return false;
+        }
+    }
+    int copies[2] = {-1, -1};
+    const int registers[2] = {first, second};
+    for (int node = region.else_instruction + 1; node < region.end_instruction; ++node) {
+        for (int item = 0; item < 2; ++item) {
+            unsigned reads = 0;
+            unsigned writes = 0;
+            if (!hlsl_compiler_temp_access_masks(ctx->program,
+                    ctx->program->instructions + node,
+                    registers[item],
+                    &reads,
+                    &writes) ||
+                (reads & 7u)) {
+                return false;
+            }
+            if (!(writes & 7u)) {
+                continue;
+            }
+            HLSLScalarValue copied[PRODUCT_COMPONENTS];
+            if (copies[item] >= 0 || writes != 7u || !shape(ctx, node, USIL_OP_MOV, 2, 3, -1) ||
+                !values(ctx, node, 1, copied) || !equal(base[0], copied, 3)) {
+                return false;
+            }
+            copies[item] = node;
+        }
+    }
+    if (copies[0] < 0 || copies[1] <= copies[0]) {
+        return false;
+    }
+    *order = (HLSLVectorExportPair){.first = first, .second = second};
+    return true;
+}
