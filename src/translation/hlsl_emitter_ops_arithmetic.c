@@ -315,7 +315,8 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             hlsl_product_order_reverses_light_scale(ctx, i) ||
             hlsl_product_order_reverses_paired_response(ctx, i) ||
             hlsl_product_order_reverses_mode_blend(ctx, i) ||
-            hlsl_product_order_reverses_directional_response(ctx, i)) {
+            hlsl_product_order_reverses_directional_response(ctx, i) ||
+            hlsl_product_order_reverses_packed_color_response(ctx, i)) {
           swap = true;
         }
         hlsl_product_order_shared_mad_sources(ctx, i, &swap);

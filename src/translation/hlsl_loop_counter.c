@@ -14,6 +14,7 @@ typedef struct {
     int loop;
     int increment;
     int end;
+    unsigned remaining_initial_mask;
     char name[96];
 } LoopCounterEntry;
 
@@ -60,6 +61,20 @@ static bool immediate(const DXBCOperand *value, uint32_t word) {
            value->imm_values[0] == word;
 }
 
+static bool zero_initial(const DXBCOperand *value) {
+    if (value->type != OPERAND_TYPE_IMMEDIATE32 ||
+        (value->imm_value_count != 1 && value->imm_value_count != 4) ||
+        value->imm_value_count != value->immediate_word_count) {
+        return false;
+    }
+    for (int lane = 0; lane < value->imm_value_count; ++lane) {
+        if (value->imm_values[lane] || value->immediate_words[lane]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool matches(HLSLEmitterContext *ctx, int loop, LoopCounterEntry *entry) {
     const USILProgram *program = ctx->program;
     if (!ctx->use_uint_temps || !ctx->cfg.instruction_flow || loop < 1 ||
@@ -76,10 +91,16 @@ static bool matches(HLSLEmitterContext *ctx, int loop, LoopCounterEntry *entry) 
     }
     const USILInstruction *initialize = program->instructions + initial;
     const USILInstruction *convert = program->instructions + loop + 1;
-    const int lane = destination_lane(ctx, initialize->operands);
+    const int lane = is_replicate_swizzle(convert->operands + 1)
+                         ? usil_operand_source_component(convert->operands + 1, 0)
+                         : -1;
     const int converted_lane = destination_lane(ctx, convert->operands);
-    if (lane < 0 || converted_lane < 0 || !node(initialize, USIL_OP_MOV, 2) ||
-        !immediate(initialize->operands + 1, 0) || !node(convert, USIL_OP_ITOF, 2)) {
+    if (lane < 0 || lane > 3 || converted_lane < 0 || !node(initialize, USIL_OP_MOV, 2) ||
+        initialize->operands[0].type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, initialize->operands) ||
+        (initialize->operands[0].destination_mask & ~240) ||
+        !(initialize->operands[0].destination_mask & (16 << lane)) ||
+        !zero_initial(initialize->operands + 1) || !node(convert, USIL_OP_ITOF, 2)) {
         return false;
     }
     const int reg = initialize->operands[0].register_index;
@@ -106,7 +127,7 @@ static bool matches(HLSLEmitterContext *ctx, int loop, LoopCounterEntry *entry) 
             return false;
         }
         if (index == initial) {
-            if ((reads & mask) || writes != mask) {
+            if ((reads & mask) || writes != initialize->operands[0].destination_mask >> 4u) {
                 return false;
             }
         } else if (index == loop + 1) {
@@ -128,8 +149,11 @@ static bool matches(HLSLEmitterContext *ctx, int loop, LoopCounterEntry *entry) 
         !hlsl_compiler_temp_lanes_dead_in_cfg(ctx, end + 1, reg, mask)) {
         return false;
     }
-    *entry =
-        (LoopCounterEntry){.initial = initial, .loop = loop, .increment = increment, .end = end};
+    *entry = (LoopCounterEntry){.initial = initial,
+        .loop = loop,
+        .increment = increment,
+        .end = end,
+        .remaining_initial_mask = initialize->operands[0].destination_mask & ~(16u << lane)};
     return true;
 }
 
@@ -144,6 +168,12 @@ static bool storage_supported(HLSLEmitterContext *ctx, const LoopCounterEntry *e
         return false;
     }
     const DXBCOperand *destination = ctx->program->instructions[entry->loop + 1].operands;
+    const DXBCOperand *initial = ctx->program->instructions[entry->initial].operands;
+    if (entry->remaining_initial_mask &&
+        hlsl_operand_backing_storage(ctx, initial, initial->destination_mask, true) !=
+            HLSL_BACKING_STORAGE_UINT) {
+        return false;
+    }
     return hlsl_operand_backing_storage(ctx, destination, destination->destination_mask, true) ==
            HLSL_BACKING_STORAGE_UINT;
 }
@@ -220,6 +250,28 @@ static bool emit_conversion(HLSLEmitterContext *ctx, const LoopCounterEntry *ent
     return formatted && sb_ok(ctx->sb);
 }
 
+static bool emit_remaining_initial(HLSLEmitterContext *ctx, const LoopCounterEntry *entry) {
+    if (!entry->remaining_initial_mask) {
+        return true;
+    }
+    const DXBCOperand *destination = ctx->program->instructions[entry->initial].operands;
+    StringBuilder name;
+    sb_init(&name);
+    const bool formatted = format_native_dest_operand_hlsl_sb(
+        ctx, destination, (int)entry->remaining_initial_mask, false, &name);
+    if (formatted) {
+        const int width = get_mask_component_count((int)entry->remaining_initial_mask);
+        sb_append_spaces(ctx->sb, ctx->indent);
+        if (width == 1) {
+            sb_appendf(ctx->sb, "%s = 0u;\n", name.buf);
+        } else {
+            sb_appendf(ctx->sb, "%s = (uint%d)0;\n", name.buf, width);
+        }
+    }
+    sb_free(&name);
+    return formatted && sb_ok(ctx->sb);
+}
+
 int hlsl_loop_counter_instruction(HLSLEmitterContext *ctx, int instruction) {
     const struct HLSLLoopCounterPlan *plan = ctx ? ctx->loop_counter_plan : NULL;
     if (!plan) {
@@ -236,6 +288,9 @@ int hlsl_loop_counter_instruction(HLSLEmitterContext *ctx, int instruction) {
         }
         if (instruction == entry->loop + 1) {
             return emit_conversion(ctx, entry) ? 1 : -1;
+        }
+        if (instruction == entry->initial && !emit_remaining_initial(ctx, entry)) {
+            return -1;
         }
         sb_append_spaces(ctx->sb, ctx->indent);
         if (instruction == entry->initial) {

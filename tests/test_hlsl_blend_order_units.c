@@ -10,7 +10,13 @@
     fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
 } } while (0)
 
-typedef enum { MODE_SUM, MODE_FUSED_SUM, CHROMA_MINIMUM, DIRECTIONAL_RESPONSE } OrderCase;
+typedef enum {
+    MODE_SUM,
+    MODE_FUSED_SUM,
+    CHROMA_MINIMUM,
+    DIRECTIONAL_RESPONSE,
+    PACKED_COLOR_RESPONSE
+} OrderCase;
 
 typedef struct {
     USILProgram program;
@@ -245,6 +251,31 @@ static bool make_response(Body *body) {
     return true;
 }
 
+static bool make_packed_response(Body *body) {
+    const DXBCOperand unused = {0};
+    body->first = body->target = body->program.instruction_count;
+    CHECK(append(
+        body, USIL_OP_MUL, 3, destination(1, 176), tuple(1, 0xe4u), tuple(2, 0x84u), unused, -1));
+    CHECK(append(body,
+        USIL_OP_MAD,
+        4,
+        destination(6, 112),
+        tuple(1, 0x34u),
+        tuple(3, 0xe4u),
+        tuple(1, 0x34u),
+        3));
+    CHECK(append(body,
+        USIL_OP_MAD,
+        4,
+        destination(1, 176),
+        buffer(1, 1),
+        tuple(6, 0x84u),
+        tuple(1, 0xe4u),
+        -1));
+    body->last = body->program.instruction_count - 1;
+    return true;
+}
+
 static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Body *body) {
     *body = (Body){0};
     /* Borrow the parsed interface, not its instructions or a native receipt. */
@@ -268,18 +299,20 @@ static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Bo
         CHECK(
             append(body, USIL_OP_AND, 3, destination(0, 16), scalar(1, 0), literal(7), unused, -1));
     }
-    CHECK(kind == CHROMA_MINIMUM         ? make_chroma(body)
-          : kind == DIRECTIONAL_RESPONSE ? make_response(body)
-                                         : make_mode(body, kind == MODE_FUSED_SUM));
+    CHECK(kind == CHROMA_MINIMUM          ? make_chroma(body)
+          : kind == DIRECTIONAL_RESPONSE  ? make_response(body)
+          : kind == PACKED_COLOR_RESPONSE ? make_packed_response(body)
+                                          : make_mode(body, kind == MODE_FUSED_SUM));
     DXBCOperand output = destination(0, 240);
     output.type = OPERAND_TYPE_OUTPUT;
     CHECK(append(body,
         USIL_OP_MOV,
         2,
         output,
-        tuple(kind == CHROMA_MINIMUM         ? 6
-              : kind == DIRECTIONAL_RESPONSE ? 7
-                                             : 12,
+        tuple(kind == CHROMA_MINIMUM          ? 6
+              : kind == DIRECTIONAL_RESPONSE  ? 7
+              : kind == PACKED_COLOR_RESPONSE ? 1
+                                              : 12,
             0xe4u),
         unused,
         unused,
@@ -292,6 +325,8 @@ static bool matches(HLSLEmitterContext *ctx, OrderCase kind, int index) {
     return kind == CHROMA_MINIMUM ? hlsl_product_order_reverses_chroma_minimum(ctx, index)
            : kind == DIRECTIONAL_RESPONSE
                ? hlsl_product_order_reverses_directional_response(ctx, index)
+           : kind == PACKED_COLOR_RESPONSE
+               ? hlsl_product_order_reverses_packed_color_response(ctx, index)
                : hlsl_product_order_reverses_mode_blend(ctx, index);
 }
 
@@ -353,11 +388,14 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     test_hlsl_analysis_destroy(ctx);
 
     for (unsigned mutation = 0; mutation < 4; ++mutation) {
-        const int offset = kind == CHROMA_MINIMUM         ? (int)mutation - 1
-                           : kind == DIRECTIONAL_RESPONSE ? (int)mutation - 2
-                                                          : (int)mutation + 2;
+        const int offset = kind == CHROMA_MINIMUM          ? (int)mutation - 1
+                           : kind == DIRECTIONAL_RESPONSE  ? (int)mutation - 2
+                           : kind == PACKED_COLOR_RESPONSE ? (mutation < 3 ? (int)mutation : 1)
+                                                           : (int)mutation + 2;
         USILInstruction *instruction = body.instructions + body.target + offset;
-        const int operand = kind == DIRECTIONAL_RESPONSE && mutation == 3 ? 2 : 1;
+        const int operand = kind == DIRECTIONAL_RESPONSE && mutation == 3    ? 2
+                            : kind == PACKED_COLOR_RESPONSE && mutation == 3 ? 3
+                                                                             : 1;
         DXBCOperand *source = instruction->operands + operand;
         const DXBCOperand saved = *source;
         *source = scalar(12, 2);
@@ -374,12 +412,13 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
     CHECK(hlsl_emit_with_options(&body.program, &repeated, NULL, NULL, NULL, &options));
     CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
-    static const char *expressions[2][4] = {
-        {"r2.xyz + r1.xyz", "r3.xyz * r4.xyz", "min(r6.w, r6.y)", "r4.x * r3.x"},
+    static const char *expressions[2][5] = {
+        {"r2.xyz + r1.xyz", "r3.xyz * r4.xyz", "min(r6.w, r6.y)", "r4.x * r3.x", "r2.xyz * r1.xyw"},
         {"asfloat(r2.xyz) + asfloat(r1.xyz)",
             "asfloat(r3.xyz) * asfloat(r4.xyz)",
             "min(asfloat(r6.w), asfloat(r6.y))",
-            "asfloat(r4.x) * asfloat(r3.x)"}};
+            "asfloat(r4.x) * asfloat(r3.x)",
+            "asfloat(r2.xyz) * asfloat(r1.xyw)"}};
     CHECK(strstr(source.buf, expressions[raw][kind]));
     sb_free(&repeated);
     sb_free(&source);
@@ -389,7 +428,7 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
 
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
-        for (OrderCase kind = MODE_SUM; kind <= DIRECTIONAL_RESPONSE; ++kind) {
+        for (OrderCase kind = MODE_SUM; kind <= PACKED_COLOR_RESPONSE; ++kind) {
             for (unsigned raw = 0; raw < 2; ++raw) {
                 if (!check_case(model, kind, raw != 0)) {
                     return 1;

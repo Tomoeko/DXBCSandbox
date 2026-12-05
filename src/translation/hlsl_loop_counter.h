@@ -6,7 +6,8 @@
 
 /* Optional unsigned counter for a sampled loop whose only counter consumers
  * are its prefix ITOF and one IADD. Requires current parsed PS4/PS5 analysis.
- * The physical lane must be dead on every loop exit. Preparation requires
+ * The physical lane must be dead on every loop exit. Other lanes in a joint
+ * zero initializer retain their original writes. Preparation requires
  * initialized naming/storage, owns its plan and reserves the complete region.
  * Unsupported or conflicting regions retain ordinary emission. No certificate
  * is granted. Disposal accepts NULL and is repeatable. */

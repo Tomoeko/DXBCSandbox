@@ -12,13 +12,15 @@
     fprintf(stderr, "Failed %s:%d: %s\n", __FILE__, __LINE__, #condition); return false; \
 } } while (0)
 
-static bool load(unsigned model, bool live, HLSLAnalysisFixture *fixture) {
+static bool load(unsigned model, bool live, bool packed, HLSLAnalysisFixture *fixture) {
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
         "%s/compiler_loop_counter%s_sm%u.dxbc.b64",
         DXBC_LOOP_COUNTER_FIXTURE_DIRECTORY,
-        live ? "_live" : "",
+        live     ? "_live"
+        : packed ? "_packed"
+                 : "",
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     return test_hlsl_analysis_fixture_load(path, fixture);
@@ -114,6 +116,8 @@ static bool check_planning(HLSLAnalysisFixture *fixture, int loop, bool conflict
     StringBuilder source;
     sb_init(&source);
     ctx->sb = &source;
+    CHECK(analyze_live_ranges(ctx));
+    ctx->current_instruction_index = loop - 1;
     CHECK(hlsl_loop_counter_prepare(ctx));
     if (conflict) {
         CHECK(!ctx->loop_counter_plan && hlsl_loop_counter_instruction(ctx, loop - 1) == 0);
@@ -124,6 +128,32 @@ static bool check_planning(HLSLAnalysisFixture *fixture, int loop, bool conflict
         char expected[128];
         snprintf(expected, sizeof(expected), "uint %s_1 = 0u;", reserved);
         CHECK(strstr(source.buf, expected));
+        const DXBCOperand *initial = fixture->program.instructions[loop - 1].operands;
+        const DXBCOperand *counter = fixture->program.instructions[loop + 1].operands + 1;
+        const int lane = counter->swizzle[0];
+        const int remaining = initial->destination_mask & ~(16 << lane);
+        if (remaining) {
+            static const char components[] = "xyzw";
+            char suffix[5] = {0};
+            int width = 0;
+            for (int component = 0; component < 4; ++component) {
+                if (remaining & (16 << component)) {
+                    suffix[width++] = components[component];
+                }
+            }
+            if (width == 1) {
+                snprintf(
+                    expected, sizeof(expected), "r%d.%s = 0u;", initial->register_index, suffix);
+            } else {
+                snprintf(expected,
+                    sizeof(expected),
+                    "r%d.%s = (uint%d)0;",
+                    initial->register_index,
+                    suffix,
+                    width);
+            }
+            CHECK(strstr(source.buf, expected));
+        }
         CHECK(hlsl_loop_counter_instruction(ctx, loop) == 0);
         source.failed = true;
         const size_t previous_length = source.len;
@@ -134,6 +164,7 @@ static bool check_planning(HLSLAnalysisFixture *fixture, int loop, bool conflict
     }
     hlsl_loop_counter_dispose(ctx);
     hlsl_loop_counter_dispose(ctx);
+    free_hlsl_generation_state(ctx);
     free(ctx->compiler_model.claim_owner);
     ctx->compiler_model.claim_owner = NULL;
     sb_free(&source);
@@ -176,9 +207,9 @@ static bool check_emission(HLSLAnalysisFixture *fixture, int loop, bool live) {
     return true;
 }
 
-static bool check_fixture(unsigned model, bool live) {
+static bool check_fixture(unsigned model, bool live, bool packed) {
     HLSLAnalysisFixture fixture = {0};
-    CHECK(load(model, live, &fixture));
+    CHECK(load(model, live, packed, &fixture));
     int loop = -1;
     if (live) {
         HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
@@ -191,6 +222,20 @@ static bool check_fixture(unsigned model, bool live) {
     } else {
         CHECK(check_guards(&fixture, &loop) && check_planning(&fixture, loop, false) &&
               check_planning(&fixture, loop, true));
+        if (packed) {
+            DXBCOperand *initial = fixture.program.instructions[loop - 1].operands;
+            const int original = initial->destination_mask;
+            /* Exercise wider joint zero writes without claiming native receipt
+             * coverage for this controlled IR mutation. */
+            const int lane = fixture.program.instructions[loop + 1].operands[1].swizzle[0];
+            for (unsigned mask = 1; mask < 16; ++mask) {
+                if (mask & (1u << (unsigned)lane)) {
+                    initial->destination_mask = (uint8_t)(mask << 4u);
+                    CHECK(check_planning(&fixture, loop, false));
+                }
+            }
+            initial->destination_mask = (uint8_t)original;
+        }
     }
     CHECK(check_emission(&fixture, loop, live));
     test_hlsl_analysis_fixture_dispose(&fixture);
@@ -199,8 +244,9 @@ static bool check_fixture(unsigned model, bool live) {
 
 int main(void) {
     hlsl_loop_counter_dispose(NULL);
-    return check_fixture(4, false) && check_fixture(5, false) && check_fixture(4, true) &&
-                   check_fixture(5, true)
+    return check_fixture(4, false, false) && check_fixture(5, false, false) &&
+                   check_fixture(4, true, false) && check_fixture(5, true, false) &&
+                   check_fixture(4, false, true) && check_fixture(5, false, true)
                ? 0
                : 1;
 }

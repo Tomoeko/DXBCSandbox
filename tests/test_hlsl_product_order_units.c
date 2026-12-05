@@ -737,6 +737,28 @@ static bool check_unit_pair(unsigned model, bool eligible) {
     return true;
 }
 
+static bool check_shifted_buffer_select(USILProgram *program, int select) {
+    DXBCOperand *selected = program->instructions[select].operands + 2;
+    const DXBCOperand saved = *selected;
+    for (int lane = 0; lane < 4; ++lane) {
+        ++selected->swizzle[lane];
+    }
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(program);
+    CHECK(ctx && program->temp_count <= 16);
+    ctx->use_uint_temps = true;
+    HLSLTempLaneFlags flags[16] = {{false}};
+    ctx->has_int_temp = flags;
+    ctx->has_ftoi_temp = flags;
+    ctx->has_deferred_float = flags;
+    ctx->has_write_redirect = flags;
+    CHECK(hlsl_product_order_rotates_buffer_select(ctx, select));
+    --selected->swizzle[0];
+    CHECK(!hlsl_product_order_rotates_buffer_select(ctx, select));
+    test_hlsl_analysis_destroy(ctx);
+    *selected = saved;
+    return true;
+}
+
 static bool check_buffer_select(unsigned model) {
     HLSLAnalysisFixture fixture = {0};
     CHECK(load_fixture(model, "buffer_select_live", &fixture));
@@ -809,6 +831,7 @@ static bool check_buffer_select(unsigned model) {
     ctx->inst_reg_is_scrambled = NULL;
     CHECK(hlsl_product_order_rotates_buffer_select(ctx, select));
     test_hlsl_analysis_destroy(ctx);
+    CHECK(check_shifted_buffer_select(program, select));
     for (unsigned mode = 0; mode < 2; ++mode) {
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
