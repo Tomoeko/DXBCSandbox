@@ -2557,3 +2557,132 @@ bool hlsl_product_order_reverses_light_scale(HLSLEmitterContext *ctx, int index)
     return hlsl_scalar_equal(response, weight) && hlsl_scalar_equal(response, weight + 1) &&
            hlsl_scalar_equal(response, weight + 2);
 }
+
+bool hlsl_product_order_lighting_weight(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 0 ||
+        index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const int start = ctx->program->instructions[index].opcode == USIL_OP_MAX ? index : index - 4;
+    if (start < 3 || start > ctx->program->instruction_count - 9 ||
+        (index != start && index != start + 4)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + start;
+    const bool clamped_shadow = shape(ctx, start - 1, USIL_OP_MIN, 3, 1, -1) &&
+                                literal_bits(code[-1].operands + 2, UINT32_C(0x3f800000));
+    const int shadow_offset = clamped_shadow ? -4 : -3;
+    const int color_offset = clamped_shadow ? -3 : -2;
+    const int normal_offset = clamped_shadow ? -2 : -1;
+    if (start + shadow_offset < 0) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[start];
+    for (int node = start + shadow_offset; node <= start + 8; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    const USILOpcode opcodes[] = {USIL_OP_MAX,
+        USIL_OP_MAD,
+        USIL_OP_ADD,
+        USIL_OP_MUL,
+        USIL_OP_MAD,
+        USIL_OP_MUL,
+        USIL_OP_MUL,
+        USIL_OP_MAD,
+        USIL_OP_MAD};
+    const int operands[] = {3, 4, 3, 3, 4, 3, 3, 4, 4};
+    const int widths[] = {1, 1, 1, 1, 1, 1, 4, 3, 3};
+    for (int step = 0; step < 9; ++step) {
+        const int negative = step == 2 ? 1 : step == 7 ? 3 : -1;
+        if (!shape_with_saturation(ctx,
+                start + step,
+                opcodes[step],
+                operands[step],
+                widths[step],
+                negative,
+                step == 3)) {
+            return false;
+        }
+    }
+    if ((clamped_shadow ? !shape(ctx, start + shadow_offset, USIL_OP_MAD, 4, 1, -1)
+                        : !shape_with_saturation(
+                              ctx, start + shadow_offset, USIL_OP_DP4, 3, 1, -1, true)) ||
+        !shape(ctx, start + color_offset, USIL_OP_MIN, 3, 3, -1) ||
+        !shape(ctx, start + normal_offset, USIL_OP_DP3, 3, 1, -1) ||
+        code[color_offset].operands[0].destination_mask != 112 ||
+        code[4].operands[0].destination_mask != 128 ||
+        code[4].operands[0].register_index != code[color_offset].operands[0].register_index ||
+        code[6].operands[0].destination_mask != 240 ||
+        code[7].operands[0].destination_mask != 112 ||
+        code[8].operands[0].destination_mask != 112 ||
+        !vector_literal_bits(code[color_offset].operands + 2, 112, UINT32_C(0x3f800000)) ||
+        !literal_bits(code[0].operands + 2, UINT32_C(0x3f000000)) ||
+        !literal_bits(code[1].operands + 2, UINT32_C(0x3f000000)) ||
+        !literal_bits(code[1].operands + 3, UINT32_C(0x3f000000)) ||
+        !literal_bits(code[4].operands + 2, UINT32_C(0xc0000000)) ||
+        !literal_bits(code[4].operands + 3, UINT32_C(0x40400000)) ||
+        !vector_literal_bits(code[7].operands + 2, 112, UINT32_C(0x3f000000))) {
+        return false;
+    }
+    HLSLScalarValue scalar[6][PRODUCT_COMPONENTS];
+    for (int step = 0; step < 6; ++step) {
+        if (!destinations(ctx, start + step, scalar[step])) {
+            return false;
+        }
+    }
+    const int producers[] = {clamped_shadow ? -1 : shadow_offset, normal_offset, 1, 2, 3, 3};
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue expected[PRODUCT_COMPONENTS];
+    if (clamped_shadow &&
+        (!values(ctx, start - 1, 1, input) || !destinations(ctx, start + shadow_offset, expected) ||
+            !equal(input, expected, 1))) {
+        return false;
+    }
+    for (int step = 0; step < 6; ++step) {
+        if (!values(ctx, start + step, 1, input) ||
+            !destinations(ctx, start + producers[step], expected) || !equal(input, expected, 1)) {
+            return false;
+        }
+    }
+    if (!values(ctx, start + 5, 2, input) || !equal(input, scalar[3], 1)) {
+        return false;
+    }
+    HLSLScalarValue color[PRODUCT_COMPONENTS];
+    HLSLScalarValue difference[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, start + color_offset, color) || !values(ctx, start + 7, 1, input) ||
+        !equal(color, input, 3) || !destinations(ctx, start + 7, difference) ||
+        !values(ctx, start + 8, 2, input) || !equal(difference, input, 3)) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        HLSLScalarValue factor;
+        HLSLScalarValue weight;
+        HLSLScalarValue product;
+        const HLSLScalarValue *wanted_weight = lane ? color + lane - 1 : scalar[4];
+        if (!hlsl_scalar_value(ctx, start + 6, 1, lane, &factor) ||
+            !hlsl_scalar_equal(&factor, scalar[lane ? 0 : 5]) ||
+            !hlsl_scalar_value(ctx, start + 6, 2, lane, &weight) ||
+            !hlsl_scalar_equal(&weight, wanted_weight) ||
+            !lane_destination(ctx, start + 6, lane, &product)) {
+            return false;
+        }
+        if (lane) {
+            if (!hlsl_scalar_value(ctx, start + 7, 3, lane - 1, &factor) ||
+                !hlsl_scalar_equal(&factor, &product) ||
+                !hlsl_scalar_value(ctx, start + 8, 3, lane - 1, &factor) ||
+                !hlsl_scalar_equal(&factor, &product)) {
+                return false;
+            }
+        } else if (!values(ctx, start + 8, 1, input) || !equal(input, &product, 1) ||
+                   !equal(input, input + 1, 1) || !equal(input, input + 2, 1)) {
+            return false;
+        }
+    }
+    *value = index == start ? code[0].operands[0] : code[color_offset].operands[0];
+    if (index != start) {
+        value->destination_mask = 240;
+    }
+    return true;
+}

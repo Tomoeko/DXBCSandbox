@@ -1172,7 +1172,8 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
          hlsl_product_order_light_intensity(ctx, i, &preserved) ||
          hlsl_product_order_shadow_value(ctx, i, &preserved) ||
          hlsl_product_order_fog_coordinate(ctx, i, &preserved) ||
-         hlsl_product_order_product_input(ctx, i, &preserved)) &&
+         hlsl_product_order_product_input(ctx, i, &preserved) ||
+         hlsl_product_order_lighting_weight(ctx, i, &preserved)) &&
         hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
             HLSL_BACKING_STORAGE_UINT) {
       char scalar[128];

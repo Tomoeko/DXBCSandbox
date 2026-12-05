@@ -1854,6 +1854,188 @@ static bool check_packed_product_difference(const USILProgram *parsed) {
     return true;
 }
 
+static int lighting_weight_graph(USILInstruction code[32]) {
+    initialize_register(code, 0);
+    initialize_register(code + 1, 1);
+    initialize_register(code + 2, 5);
+    code[3] = operation(USIL_OP_AND,
+        3,
+        temporary(6, 16, "xyzw"),
+        temporary(5, 0, "xxxx"),
+        literal(UINT32_MAX, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[4] = operation(USIL_OP_DP4,
+        3,
+        temporary(1, 128, "xyzw"),
+        temporary(5, 0, "xyzw"),
+        temporary(5, 0, "xyzw"),
+        (DXBCOperand){0});
+    code[4].saturate = true;
+    code[5] = operation(USIL_OP_MIN,
+        3,
+        temporary(2, 112, "xyzw"),
+        temporary(5, 0, "xyzx"),
+        literal(0x3f800000, 0x3f800000, 0x3f800000, 0, false),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_DP3,
+        3,
+        temporary(1, 16, "xyzw"),
+        temporary(0, 0, "xyzx"),
+        temporary(1, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_MAX,
+        3,
+        temporary(1, 32, "xyzw"),
+        temporary(1, 0, "wwww"),
+        literal(0x3f000000, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 16, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        literal(0x3f000000, 0, 0, 0, true),
+        literal(0x3f000000, 0, 0, 0, true));
+    code[9] = operation(USIL_OP_ADD,
+        3,
+        temporary(1, 16, "xyzw"),
+        negative(temporary(1, 0, "xxxx")),
+        literal(0x3f400000, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[10] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 16, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        literal(0x40800000, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[10].saturate = true;
+    code[11] = operation(USIL_OP_MAD,
+        4,
+        temporary(2, 128, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        literal(0xc0000000, 0, 0, 0, true),
+        literal(0x40400000, 0, 0, 0, true));
+    code[12] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 16, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        temporary(1, 0, "xxxx"),
+        (DXBCOperand){0});
+    code[13] = operation(USIL_OP_MUL,
+        3,
+        temporary(1, 240, "xyzw"),
+        temporary(1, 0, "xyyy"),
+        temporary(2, 0, "wxyz"),
+        (DXBCOperand){0});
+    code[14] = operation(USIL_OP_MAD,
+        4,
+        temporary(2, 112, "xyzw"),
+        temporary(2, 0, "xyzx"),
+        literal(0x3f000000, 0x3f000000, 0x3f000000, 0, false),
+        negative(temporary(1, 0, "yzwy")));
+    code[15] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 112, "xyzw"),
+        temporary(1, 0, "xxxx"),
+        temporary(2, 0, "xyzx"),
+        temporary(1, 0, "yzwy"));
+    code[16].opcode = USIL_OP_RET;
+    return 17;
+}
+
+static bool check_lighting_weight(const USILProgram *parsed, bool clamped) {
+    USILInstruction code[32] = {0};
+    USILProgram graph = *parsed;
+    graph.instructions = code;
+    graph.instruction_count = lighting_weight_graph(code);
+    if (clamped) {
+        memmove(code + 8, code + 7, 10 * sizeof(*code));
+        ++graph.instruction_count;
+        code[4] = operation(USIL_OP_MAD,
+            4,
+            temporary(1, 128, "xyzw"),
+            temporary(5, 0, "xxxx"),
+            temporary(5, 0, "yyyy"),
+            temporary(5, 0, "zzzz"));
+        code[7] = operation(USIL_OP_MIN,
+            3,
+            temporary(1, 32, "xyzw"),
+            temporary(1, 0, "wwww"),
+            literal(0x3f800000, 0, 0, 0, true),
+            (DXBCOperand){0});
+        code[8].operands[1] = temporary(1, 0, "yyyy");
+    }
+    const int clamp = clamped ? 8 : 7;
+    const int tail = clamp + 4;
+    graph.instruction_alloc = 32;
+    graph.temp_count = 8;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&graph);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    DXBCOperand value = {.register_index = 123};
+    CHECK(!hlsl_product_order_lighting_weight(NULL, clamp, &value));
+    CHECK(!hlsl_product_order_lighting_weight(ctx, -1, &value));
+    CHECK(!hlsl_product_order_lighting_weight(ctx, graph.instruction_count, &value));
+    CHECK(!hlsl_product_order_lighting_weight(ctx, clamp, NULL));
+    CHECK(value.register_index == 123);
+    CHECK(hlsl_product_order_lighting_weight(ctx, clamp, &value) && value.register_index == 1 &&
+          value.destination_mask == 32);
+    CHECK(hlsl_product_order_lighting_weight(ctx, tail, &value) && value.register_index == 2 &&
+          value.destination_mask == 240);
+    for (int selected = clamp; selected <= tail; selected += 4) {
+        ctx->use_uint_temps = false;
+        CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+        ctx->use_uint_temps = true;
+        for (int node = 4; node <= clamp + 8; ++node) {
+            code[node].precise_mask = 1;
+            CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+            code[node].precise_mask = 0;
+            code[node].saturate = !code[node].saturate;
+            CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+            code[node].saturate = !code[node].saturate;
+            ctx->skip_instruction[node] = true;
+            CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+            ctx->skip_instruction[node] = false;
+            const int block = ctx->cfg.instruction_block[node];
+            ctx->cfg.instruction_block[node] = -1;
+            CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+            ctx->cfg.instruction_block[node] = block;
+            code[node].operands[0].min_precision = 1;
+            CHECK(!hlsl_product_order_lighting_weight(ctx, selected, &value));
+            code[node].operands[0].min_precision = 0;
+        }
+    }
+    test_hlsl_analysis_destroy(ctx);
+    const int changed_nodes[] = {7, 8, 9, 10, 11, 12, 13, 13, 14, 14, 15, 15, 15};
+    const int changed_operands[] = {1, 1, 1, 1, 1, 2, 1, 2, 1, 3, 1, 2, 3};
+    for (unsigned entry = 0; entry < sizeof(changed_nodes) / sizeof(*changed_nodes); ++entry) {
+        DXBCOperand *operand =
+            &code[changed_nodes[entry] + (clamped ? 1 : 0)].operands[changed_operands[entry]];
+        const DXBCOperand saved = *operand;
+        *operand = temporary(5, 0, "xyzw");
+        ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx);
+        ctx->use_uint_temps = true;
+        value.register_index = 123;
+        CHECK(
+            !hlsl_product_order_lighting_weight(ctx, clamp, &value) && value.register_index == 123);
+        CHECK(
+            !hlsl_product_order_lighting_weight(ctx, tail, &value) && value.register_index == 123);
+        test_hlsl_analysis_destroy(ctx);
+        *operand = saved;
+    }
+    for (unsigned readable = 0; readable < 2; ++readable) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&graph, &source, NULL, NULL, NULL, &options));
+        CHECK(
+            strstr(source.buf, "{ r1.y = r1.y + 1u; }") && strstr(source.buf, "{ r2 = r2 + 1u; }"));
+        sb_free(&source);
+    }
+    return true;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1866,6 +2048,8 @@ static bool check_graphs(unsigned model) {
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     CHECK(check_masked_derivative(&fixture.program));
     CHECK(check_packed_product_difference(&fixture.program));
+    CHECK(check_lighting_weight(&fixture.program, false));
+    CHECK(check_lighting_weight(&fixture.program, true));
     /* These hand-authored IR graphs exercise recognizers with a parsed stage
      * contract. They are not counted as native compiler roundtrip evidence. */
     const GraphCase cases[] = {{hlsl_product_order_reverses_response_clamp, response_graph, 13, 12},

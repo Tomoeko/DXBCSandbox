@@ -51,5 +51,9 @@ bool hlsl_product_order_preserves_color_output(HLSLEmitterContext *ctx, int inst
 bool hlsl_product_order_fences_vector_normal(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_product_input(HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
 bool hlsl_product_order_reverses_light_scale(HLSLEmitterContext *ctx, int instruction);
+/* A shared shadow clamp and the complete RGB/polynomial weight packet feeding
+ * a packed four-lane product. Copies a TEMP destination only on success. */
+bool hlsl_product_order_lighting_weight(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
 
 #endif
