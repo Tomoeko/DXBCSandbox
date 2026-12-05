@@ -1785,6 +1785,75 @@ static bool check_masked_derivative(const USILProgram *parsed) {
     return true;
 }
 
+static bool check_packed_product_difference(const USILProgram *parsed) {
+    USILInstruction code[32] = {0};
+    initialize_register(code, 1);
+    initialize_register(code + 1, 4);
+    code[2] = operation(USIL_OP_MUL,
+        3,
+        temporary(5, 112, "xyzw"),
+        temporary(1, 0, "xzwx"),
+        temporary(4, 0, "yzwy"),
+        (DXBCOperand){0});
+    code[3] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 112, "xyzw"),
+        negative(temporary(4, 0, "yzwy")),
+        temporary(1, 0, "xzwx"),
+        temporary(1, 0, "xzwx"));
+    code[4] = operation(USIL_OP_MAD,
+        4,
+        temporary(1, 112, "xyzw"),
+        temporary(4, 0, "xxxx"),
+        temporary(1, 0, "xyzx"),
+        temporary(5, 0, "xyzx"));
+    code[5].opcode = USIL_OP_RET;
+    USILProgram graph = *parsed;
+    graph.instructions = code;
+    graph.instruction_count = 6;
+    graph.instruction_alloc = 32;
+    graph.temp_count = 8;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&graph);
+    CHECK(ctx && hlsl_product_order_explicit_blend(ctx, 3));
+    for (int node = 2; node <= 4; ++node) {
+        code[node].saturate = true;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 3));
+        code[node].saturate = false;
+        code[node].precise_mask = 1;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 3));
+        code[node].precise_mask = 0;
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 3));
+        ctx->skip_instruction[node] = false;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_product_order_explicit_blend(ctx, 3));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    test_hlsl_analysis_destroy(ctx);
+    const int changed_nodes[] = {2, 2, 3, 3, 4, 4};
+    const int changed_operands[] = {1, 2, 2, 3, 1, 3};
+    for (unsigned entry = 0; entry < sizeof(changed_nodes) / sizeof(*changed_nodes); ++entry) {
+        DXBCOperand *operand = &code[changed_nodes[entry]].operands[changed_operands[entry]];
+        const DXBCOperand saved = *operand;
+        *operand = temporary(6, 0, "xyzx");
+        ctx = test_hlsl_analysis_create(&graph);
+        CHECK(ctx && !hlsl_product_order_explicit_blend(ctx, 3));
+        test_hlsl_analysis_destroy(ctx);
+        *operand = saved;
+    }
+    for (unsigned readable = 0; readable < 2; ++readable) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&graph, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "mad(-r4.yzw, r1.xzw, r1.xzw)"));
+        sb_free(&source);
+    }
+    return true;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1796,6 +1865,7 @@ static bool check_graphs(unsigned model) {
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     CHECK(check_masked_derivative(&fixture.program));
+    CHECK(check_packed_product_difference(&fixture.program));
     /* These hand-authored IR graphs exercise recognizers with a parsed stage
      * contract. They are not counted as native compiler roundtrip evidence. */
     const GraphCase cases[] = {{hlsl_product_order_reverses_response_clamp, response_graph, 13, 12},

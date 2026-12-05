@@ -540,10 +540,11 @@ static bool explicit_packed_difference(HLSLEmitterContext *ctx, int index) {
         !values(ctx, index, 3, base) || !destinations(ctx, index, difference) ||
         !values(ctx, index + 1, 1, weight) || !values(ctx, index + 1, 2, input) ||
         !equal(difference, input, 3) || !values(ctx, index + 1, 3, added) ||
-        !hlsl_scalar_equal(right, right + 1) || !hlsl_scalar_equal(right, right + 2) ||
         !hlsl_scalar_equal(weight, weight + 1) || !hlsl_scalar_equal(weight, weight + 2)) {
         return false;
     }
+    const bool scalar_right =
+        hlsl_scalar_equal(right, right + 1) && hlsl_scalar_equal(right, right + 2);
     const HLSLScalarValue *sources[] = {left, right, base, weight, added};
     for (int source = 0; source < 5; ++source) {
         for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
@@ -555,12 +556,33 @@ static bool explicit_packed_difference(HLSLEmitterContext *ctx, int index) {
         }
     }
     for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
-        if (left[lane].component != lane + 1 || base[lane].component != lane ||
-            base[lane].operand.register_index != code[0].operands[0].register_index) {
+        if (left[lane].component != lane + 1 ||
+            base[lane].operand.register_index != code[0].operands[0].register_index ||
+            (scalar_right ? base[lane].component != lane
+                          : !hlsl_scalar_equal(base + lane, right + lane) ||
+                                weight[lane].component != 0 ||
+                                weight[lane].operand.register_index !=
+                                    left[lane].operand.register_index ||
+                                (lane && right[lane].component <= right[lane - 1].component))) {
             return false;
         }
     }
-    return true;
+    if (scalar_right) {
+        return true;
+    }
+    if (index < 1 || right[0].component != 0 || right[2].component != 3 ||
+        code[1].operands[0].destination_mask != 112 ||
+        code[1].operands[0].register_index != code[0].operands[0].register_index ||
+        ctx->cfg.instruction_block[index - 1] != ctx->cfg.instruction_block[index] ||
+        !shape(ctx, index - 1, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    HLSLScalarValue first[PRODUCT_COMPONENTS];
+    HLSLScalarValue second[PRODUCT_COMPONENTS];
+    HLSLScalarValue product[PRODUCT_COMPONENTS];
+    return values(ctx, index - 1, 1, first) && values(ctx, index - 1, 2, second) &&
+           destinations(ctx, index - 1, product) && equal(first, right, 3) &&
+           equal(second, left, 3) && equal(product, added, 3);
 }
 
 bool hlsl_product_order_explicit_blend(HLSLEmitterContext *ctx, int index) {
