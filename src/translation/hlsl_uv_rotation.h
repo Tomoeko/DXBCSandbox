@@ -8,6 +8,8 @@
  * Owns both trig outputs and all scratch lanes; unrelated uses reject the lift.
  * This grants no certificate. prepare owns its plan; disposal is repeatable. */
 bool hlsl_uv_rotation_matches(HLSLEmitterContext *ctx, int first);
+/* Bounded scale/offset packet and paired inverse, with current SSA provenance. */
+bool hlsl_uv_coordinate_matches(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_uv_rotation_prepare(HLSLEmitterContext *ctx);
 void hlsl_uv_rotation_dispose(HLSLEmitterContext *ctx);
 /* 1: emitted, 0: ordinary instruction, -1: emission failed. */

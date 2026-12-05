@@ -10,6 +10,11 @@
 enum { ROTATION_NODES = 6, ROTATION_LIMIT = 16 };
 
 typedef struct {
+    int subtract;
+    int scroll;
+} CoordinateEntry;
+
+typedef struct {
     int first;
     DXBCOperand coordinates;
     HLSLScalarValue angle;
@@ -21,6 +26,8 @@ typedef struct {
 struct HLSLUVRotationPlan {
     RotationEntry entries[ROTATION_LIMIT];
     unsigned count;
+    CoordinateEntry coordinates[ROTATION_LIMIT];
+    unsigned coordinate_count;
 };
 
 static bool destinations(
@@ -57,6 +64,153 @@ static bool source_is(HLSLEmitterContext *ctx,
     return hlsl_scalar_modifier(&ctx->program->instructions[index].operands[operand], modifier) &&
            hlsl_scalar_value(ctx, index, operand, lane, &value) &&
            hlsl_scalar_equal(&value, expected);
+}
+
+static bool coordinate_node(
+    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int operands, int mask, int negative) {
+    if (index < 0 || index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *node = ctx->program->instructions + index;
+    HLSLScalarValue output[4];
+    if (node->opcode != opcode || node->operand_count != operands || node->saturate ||
+        node->precise_mask || node->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        ctx->skip_instruction[index] || node->operands[0].destination_mask != mask ||
+        !destinations(ctx, index, 0, get_mask_component_count(mask), output)) {
+        return false;
+    }
+    for (int operand = 0; operand < operands; ++operand) {
+        const DXBCOperand *value = node->operands + operand;
+        if (!hlsl_scalar_modifier(value, operand == negative ? 1u : 0u) ||
+            (value->type == OPERAND_TYPE_TEMP && ctx->inst_reg_is_scrambled &&
+                hlsl_register_is_scrambled(ctx, index, value->register_index))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool fixed_buffer(const DXBCOperand *operand) {
+    return operand->type == OPERAND_TYPE_CONSTANT_BUFFER && hlsl_scalar_modifier(operand, 0) &&
+           operand->register_index_dim == 2 && operand->register_index >= 0 &&
+           operand->register_index < 16 && operand->rel_offset0 >= 0 &&
+           operand->index_has_immediate[0] && operand->index_has_immediate[1] &&
+           !operand->index_representations[0] && !operand->index_representations[1] &&
+           !operand->index_value_exceeds_int[0] && !operand->index_value_exceeds_int[1] &&
+           operand->index_values[0] == (unsigned)operand->register_index &&
+           operand->index_values[1] == (unsigned)operand->rel_offset0;
+}
+
+static bool coordinate_matches(HLSLEmitterContext *ctx, int index, CoordinateEntry *entry) {
+    if (index < 3 || index >= ctx->program->instruction_count - 1) {
+        return false;
+    }
+    const USILInstruction *subtract = ctx->program->instructions + index;
+    const int mask = subtract->operands[0].destination_mask;
+    HLSLScalarValue difference[2];
+    if (get_mask_component_count(mask) != 2 ||
+        !coordinate_node(ctx, index, USIL_OP_ADD, 3, mask, 1) ||
+        !coordinate_node(ctx, index + 1, USIL_OP_DIV, 3, mask, -1) ||
+        !destinations(ctx, index, 0, 2, difference)) {
+        return false;
+    }
+    int lanes[2];
+    unsigned count = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (mask & (16 << lane)) {
+            lanes[count++] = lane;
+        }
+    }
+    HLSLScalarValue offsets[2];
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        if (!hlsl_scalar_value(ctx, index, 1, lanes[lane], offsets + lane) ||
+            offsets[lane].operand.type != OPERAND_TYPE_TEMP || offsets[lane].variable < 0 ||
+            offsets[lane].component != 3 - (int)lane ||
+            !source_is(ctx, index + 1, 1, lanes[lane], 0, difference + lane)) {
+            return false;
+        }
+    }
+    const int mapping = ctx->ssa.ssa_var_defs[offsets[0].variable];
+    if (mapping < 2 || mapping >= index || index - mapping > 32 ||
+        ctx->ssa.ssa_var_defs[offsets[1].variable] != mapping ||
+        !coordinate_node(ctx, mapping, USIL_OP_ADD, 3, 240, -1) ||
+        !coordinate_node(ctx, mapping - 1, USIL_OP_MUL, 3, 192, -1) ||
+        !coordinate_node(ctx, mapping - 2, USIL_OP_MOV, 2, 48, -1)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    if (block < 0 || ctx->cfg.instruction_block[index + 1] != block) {
+        return false;
+    }
+    for (int node = mapping - 2; node <= mapping; ++node) {
+        if (ctx->cfg.instruction_block[node] != block) {
+            return false;
+        }
+    }
+    HLSLScalarValue packet[4];
+    HLSLScalarValue zero[2];
+    HLSLScalarValue product[2];
+    if (!destinations(ctx, mapping, 0, 4, packet) || !destinations(ctx, mapping - 2, 0, 2, zero) ||
+        !destinations(ctx, mapping - 1, 0, 2, product)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + mapping - 2;
+    if (code[0].operands[0].register_index != packet[0].operand.register_index ||
+        code[1].operands[0].register_index != packet[0].operand.register_index) {
+        return false;
+    }
+    const DXBCOperand *literal = &code[0].operands[1];
+    if (literal->type != OPERAND_TYPE_IMMEDIATE32 || literal->register_index_dim ||
+        literal->imm_value_count != 4 || literal->immediate_word_count != 4) {
+        return false;
+    }
+    for (unsigned word = 0; word < 4; ++word) {
+        if (literal->imm_values[word] || literal->immediate_words[word]) {
+            return false;
+        }
+    }
+    int buffer_operand = fixed_buffer(&code[2].operands[1]) ? 1 : 2;
+    if (!fixed_buffer(&code[2].operands[buffer_operand])) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (usil_operand_source_component(&code[2].operands[buffer_operand], lane) != lane ||
+            !source_is(ctx,
+                mapping,
+                3 - buffer_operand,
+                lane,
+                0,
+                lane < 2 ? zero + lane : product + lane - 2)) {
+            return false;
+        }
+    }
+    if (!fixed_buffer(&code[1].operands[1]) || !fixed_buffer(&code[1].operands[2])) {
+        return false;
+    }
+    const int vector_operand = usil_operand_source_component(&code[1].operands[1], 2) == 0 &&
+                                       usil_operand_source_component(&code[1].operands[1], 3) == 1
+                                   ? 1
+                                   : 2;
+    const DXBCOperand *vector = &code[1].operands[vector_operand];
+    const DXBCOperand *scale = &code[1].operands[3 - vector_operand];
+    if (usil_operand_source_component(vector, 2) != 0 ||
+        usil_operand_source_component(vector, 3) != 1 ||
+        usil_operand_source_component(scale, 2) != usil_operand_source_component(scale, 3)) {
+        return false;
+    }
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        if (!hlsl_scalar_equal(offsets + lane, packet + 3 - lane) ||
+            !source_is(ctx, index + 1, 2, lanes[lane], 0, packet + 1 - lane)) {
+            return false;
+        }
+    }
+    *entry = (CoordinateEntry){.subtract = index, .scroll = mapping - 2};
+    return true;
+}
+
+bool hlsl_uv_coordinate_matches(HLSLEmitterContext *ctx, int instruction) {
+    CoordinateEntry entry;
+    return hlsl_scalar_graph_supported(ctx) && coordinate_matches(ctx, instruction, &entry);
 }
 
 static bool half_literal(const DXBCOperand *operand, int mask, bool negative) {
@@ -204,6 +358,41 @@ bool hlsl_uv_rotation_prepare(HLSLEmitterContext *ctx) {
         return true;
     }
     struct HLSLUVRotationPlan *plan = NULL;
+    for (int index = 3; index < ctx->program->instruction_count - 1; ++index) {
+        CoordinateEntry entry;
+        if (ctx->program->instructions[index].opcode != USIL_OP_ADD ||
+            !coordinate_matches(ctx, index, &entry)) {
+            continue;
+        }
+        if (!plan) {
+            plan = calloc(1, sizeof(*plan));
+            if (!plan) {
+                return false;
+            }
+        }
+        bool duplicate = false;
+        for (unsigned previous = 0; previous < plan->coordinate_count; ++previous) {
+            if (plan->coordinates[previous].scroll == entry.scroll) {
+                duplicate = true;
+            }
+        }
+        const DXBCOperand *packet = &ctx->program->instructions[entry.scroll].operands[0];
+        const DXBCOperand *difference = &ctx->program->instructions[index].operands[0];
+        const HLSLBackingStorage packet_storage =
+            hlsl_operand_backing_storage(ctx, packet, 240, true);
+        const HLSLBackingStorage difference_storage =
+            hlsl_operand_backing_storage(ctx, difference, difference->destination_mask, true);
+        if (!duplicate && packet_storage != HLSL_BACKING_STORAGE_INVALID &&
+            packet_storage != HLSL_BACKING_STORAGE_MIXED &&
+            difference_storage != HLSL_BACKING_STORAGE_INVALID &&
+            difference_storage != HLSL_BACKING_STORAGE_MIXED &&
+            hlsl_compiler_claim_region(ctx, entry.scroll, entry.scroll + 1)) {
+            plan->coordinates[plan->coordinate_count++] = entry;
+        }
+        if (plan->coordinate_count == ROTATION_LIMIT) {
+            break;
+        }
+    }
     for (int first = 0; first <= ctx->program->instruction_count - ROTATION_NODES; ++first) {
         if (plan && plan->count == ROTATION_LIMIT) {
             break;
@@ -251,7 +440,7 @@ bool hlsl_uv_rotation_prepare(HLSLEmitterContext *ctx) {
             plan->entries[claimed++] = entry;
         }
     }
-    if (!claimed) {
+    if (!claimed && !plan->coordinate_count) {
         free(plan);
         return true;
     }
@@ -271,6 +460,86 @@ int hlsl_uv_rotation_instruction(HLSLEmitterContext *ctx, int instruction) {
     const struct HLSLUVRotationPlan *plan = ctx->uv_rotation_plan;
     if (!plan) {
         return 0;
+    }
+    for (unsigned index = 0; index < plan->coordinate_count; ++index) {
+        const CoordinateEntry *entry = plan->coordinates + index;
+        const USILInstruction *code = ctx->program->instructions + instruction;
+        const bool scroll = instruction == entry->scroll;
+        if (!scroll && instruction != entry->subtract) {
+            continue;
+        }
+        const int mask = scroll ? 240 : code->operands[0].destination_mask;
+        char destination[256];
+        format_native_dest_operand_hlsl(
+            ctx, &code->operands[0], mask, false, destination, sizeof(destination));
+        const HLSLBackingStorage storage =
+            hlsl_operand_backing_storage(ctx, &code->operands[0], mask, true);
+        if (storage != HLSL_BACKING_STORAGE_UINT && storage != HLSL_BACKING_STORAGE_FLOAT &&
+            storage != HLSL_BACKING_STORAGE_SINT) {
+            return -1;
+        }
+        const char *cast = storage == HLSL_BACKING_STORAGE_UINT   ? "asuint("
+                           : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
+                                                                  : "";
+        char first[256];
+        char second[256];
+        if (scroll) {
+            const USILInstruction *multiply = code + 1;
+            const int vector = usil_operand_source_component(&multiply->operands[1], 2) == 0 &&
+                                       usil_operand_source_component(&multiply->operands[1], 3) == 1
+                                   ? 1
+                                   : 2;
+            format_operand_hlsl(
+                ctx, &multiply->operands[vector], false, false, 192, false, first, sizeof(first));
+            format_operand_hlsl(ctx,
+                &multiply->operands[3 - vector],
+                false,
+                false,
+                64,
+                false,
+                second,
+                sizeof(second));
+            /* Mask after the product: the stored zero lanes stay zero even
+             * when the frame scalar is infinite or NaN. */
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb,
+                "%s = %sfloat4(0.0f, 0.0f, %s) * %s%s;\n",
+                destination,
+                cast,
+                first,
+                second,
+                cast[0] ? ")" : "");
+            sb_append_spaces(ctx->sb, ctx->indent);
+            if (storage == HLSL_BACKING_STORAGE_UINT) {
+                sb_appendf(ctx->sb,
+                    "%s = %s & uint4(0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu);\n",
+                    destination,
+                    destination);
+            } else {
+                sb_appendf(ctx->sb,
+                    "%s = %s(asuint(%s) & uint4(0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu));\n",
+                    destination,
+                    storage == HLSL_BACKING_STORAGE_FLOAT ? "asfloat" : "asint",
+                    destination);
+            }
+        } else {
+            DXBCOperand offset = code->operands[1];
+            offset.has_neg = false;
+            offset.extended_token_count = 0;
+            offset.extended_tokens = NULL;
+            format_operand_hlsl(ctx, &offset, false, false, mask, false, first, sizeof(first));
+            format_operand_hlsl(
+                ctx, &code->operands[2], false, false, mask, false, second, sizeof(second));
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb,
+                "(%s).yx = %s(%s).yx - (%s).yx%s;\n",
+                destination,
+                cast,
+                second,
+                first,
+                cast[0] ? ")" : "");
+        }
+        return sb_ok(ctx->sb) ? 1 : -1;
     }
     for (unsigned index = 0; index < plan->count; ++index) {
         const RotationEntry *entry = plan->entries + index;

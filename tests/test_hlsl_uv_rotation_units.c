@@ -212,11 +212,103 @@ static bool check_named_packing(unsigned model, bool vector) {
     return true;
 }
 
+static bool check_coordinate_order(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_uv_coordinate_sm%u.dxbc.b64",
+        DXBC_ROTATION_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx);
+    int subtract = -1;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        if (hlsl_uv_coordinate_matches(ctx, index)) {
+            CHECK(subtract == -1);
+            subtract = index;
+        }
+    }
+    CHECK(subtract >= 0);
+    CHECK(!hlsl_uv_coordinate_matches(ctx, -1));
+    CHECK(!hlsl_uv_coordinate_matches(ctx, fixture.program.instruction_count));
+    const int mask = fixture.program.instructions[subtract].operands[0].destination_mask;
+    int first_lane = 0;
+    while (!(mask & (16 << first_lane))) {
+        ++first_lane;
+    }
+    HLSLScalarValue offset;
+    CHECK(hlsl_scalar_value(ctx, subtract, 1, first_lane, &offset));
+    const int scroll = ctx->ssa.ssa_var_defs[offset.variable] - 2;
+    CHECK(scroll >= 0);
+    const int nodes[] = {scroll, scroll + 1, scroll + 2, subtract, subtract + 1};
+    for (unsigned item = 0; item < sizeof(nodes) / sizeof(nodes[0]); ++item) {
+        const int index = nodes[item];
+        USILInstruction *node = fixture.program.instructions + index;
+        node->saturate = true;
+        CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+        node->saturate = false;
+        node->precise_mask = 1;
+        CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+        node->precise_mask = 0;
+        ctx->skip_instruction[index] = true;
+        CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+        ctx->skip_instruction[index] = false;
+        const int block = ctx->cfg.instruction_block[index];
+        ctx->cfg.instruction_block[index] = -1;
+        CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+        ctx->cfg.instruction_block[index] = block;
+        for (int operand = 0; operand < node->operand_count; ++operand) {
+            node->operands[operand].min_precision = 1;
+            CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+            node->operands[operand].min_precision = 0;
+        }
+    }
+    DXBCOperand *literal = &fixture.program.instructions[scroll].operands[1];
+    for (unsigned word = 0; word < 4; ++word) {
+        literal->imm_values[word] = UINT32_C(0x80000000);
+        literal->immediate_words[word] = UINT32_C(0x80000000);
+        CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+        literal->imm_values[word] = 0;
+        literal->immediate_words[word] = 0;
+    }
+    DXBCOperand *denominator = &fixture.program.instructions[subtract + 1].operands[2];
+    const DXBCOperand saved = *denominator;
+    denominator->swizzle[first_lane] ^= 1;
+    CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+    *denominator = saved;
+    DXBCOperand *vector = &fixture.program.instructions[scroll + 1].operands[1];
+    const DXBCOperand buffer = *vector;
+    vector->index_has_immediate[1] = false;
+    CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+    *vector = buffer;
+    fixture.program.has_parsed_signature_authority = false;
+    CHECK(!hlsl_uv_coordinate_matches(ctx, subtract));
+    fixture.program.has_parsed_signature_authority = true;
+    CHECK(hlsl_uv_coordinate_matches(ctx, subtract));
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "uint4(0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu)"));
+        CHECK(strstr(source.buf, ").yx = asuint("));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     hlsl_uv_rotation_dispose(NULL);
     return check_fixture(4) && check_fixture(5) && check_named_packing(4, false) &&
                    check_named_packing(5, false) && check_named_packing(4, true) &&
-                   check_named_packing(5, true)
+                   check_named_packing(5, true) && check_coordinate_order(4) &&
+                   check_coordinate_order(5)
                ? 0
                : 1;
 }
