@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { ROTATION_NODES = 6, ROTATION_LIMIT = 16 };
 
@@ -585,4 +586,110 @@ int hlsl_uv_rotation_instruction(HLSLEmitterContext *ctx, int instruction) {
         return sb_ok(ctx->sb) ? 1 : -1;
     }
     return 0;
+}
+
+static bool coordinate_join_phi(HLSLEmitterContext *ctx, int block, const HLSLScalarValue *value) {
+    if (!ctx->ssa.block_phis || value->variable < 0 ||
+        ctx->ssa.ssa_var_defs[value->variable] != HLSL_DEFINITION_AMBIGUOUS) {
+        return false;
+    }
+    const HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+    const int predecessors = ctx->cfg.blocks[block].predecessor_count;
+    if (phis->phi_count < 0 || phis->phi_count > 256 || predecessors != 2) {
+        return false;
+    }
+    for (int index = 0; index < phis->phi_count; ++index) {
+        const HLSLPhiNode *phi = phis->phis + index;
+        if (phi->ssa_var != value->variable) {
+            continue;
+        }
+        if (phi->register_index != value->operand.register_index ||
+            phi->component != value->component || !phi->incoming_vars || !phi->incoming_blocks) {
+            return false;
+        }
+        for (int edge = 0; edge < predecessors; ++edge) {
+            if (phi->incoming_vars[edge] < 0 ||
+                phi->incoming_vars[edge] >= ctx->ssa.ssa_var_count ||
+                phi->incoming_blocks[edge] != ctx->cfg.blocks[block].predecessors[edge]) {
+                return false;
+            }
+        }
+        return phi->incoming_vars[0] != phi->incoming_vars[1];
+    }
+    return false;
+}
+
+bool hlsl_uv_join_coordinate(HLSLEmitterContext *ctx, int index, DXBCOperand *coordinate) {
+    if (!coordinate || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 2 ||
+        index >= ctx->program->instruction_count || !ctx->cfg.instruction_flow) {
+        return false;
+    }
+    const USILInstruction *sample = ctx->program->instructions + index;
+    const USILInstruction *end = sample - 1;
+    if (sample->opcode != USIL_OP_SAMPLE_D || sample->operand_count != 6 || sample->precise_mask ||
+        sample->saturate || ctx->skip_instruction[index] ||
+        sample->condition_test != DXBC_INSTRUCTION_TEST_NONE || end->opcode != USIL_OP_ENDIF ||
+        end->operand_count || end->precise_mask || end->saturate ||
+        end->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index - 1]) {
+        return false;
+    }
+    for (int operand = 0; operand < sample->operand_count; ++operand) {
+        if (!hlsl_scalar_modifier(sample->operands + operand, 0)) {
+            return false;
+        }
+    }
+    const USILTexture *texture = hlsl_instruction_texture(ctx->program, sample, 2);
+    const DXBCOperand *source = sample->operands + 1;
+    if (!texture || memcmp(texture->dimension, "2d", 3) || texture->sample_count ||
+        texture->stride || source->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, source) ||
+        sample->operands[0].register_index == source->register_index ||
+        (ctx->inst_reg_is_scrambled &&
+            hlsl_register_is_scrambled(ctx, index, source->register_index))) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    const int branch = ctx->cfg.instruction_flow[index - 1].jump_scope;
+    if (block < 0 || block >= ctx->cfg.block_count || branch < 0 || index - branch > 256 ||
+        ctx->program->instructions[branch].opcode != USIL_OP_IF ||
+        ctx->program->instructions[branch].operand_count != 1 ||
+        ctx->program->instructions[branch].precise_mask ||
+        ctx->program->instructions[branch].saturate ||
+        (ctx->program->instructions[branch].condition_test != DXBC_INSTRUCTION_TEST_ZERO &&
+            ctx->program->instructions[branch].condition_test != DXBC_INSTRUCTION_TEST_NONZERO) ||
+        ctx->cfg.instruction_flow[branch].end != index - 1 || ctx->skip_instruction[branch]) {
+        return false;
+    }
+    HLSLScalarValue axes[2];
+    if (!hlsl_scalar_value(ctx, index, 1, 0, axes) ||
+        !hlsl_scalar_value(ctx, index, 1, 1, axes + 1) || axes[0].component == axes[1].component ||
+        !coordinate_join_phi(ctx, block, axes) || !coordinate_join_phi(ctx, block, axes + 1)) {
+        return false;
+    }
+    bool sampled_loop = false;
+    for (int node = branch + 1; node < index - 1; ++node) {
+        if (ctx->program->instructions[node].opcode != USIL_OP_LOOP ||
+            ctx->skip_instruction[node]) {
+            continue;
+        }
+        const int last = ctx->cfg.instruction_flow[node].end;
+        if (last <= node || last >= index - 1 || ctx->skip_instruction[last]) {
+            return false;
+        }
+        for (int body = node + 1; body < last; ++body) {
+            const USILInstruction *operation = ctx->program->instructions + body;
+            sampled_loop |= operation->opcode == USIL_OP_SAMPLE_L &&
+                            operation->operand_count == 5 && !ctx->skip_instruction[body];
+        }
+    }
+    if (!sampled_loop) {
+        return false;
+    }
+    *coordinate = *source;
+    coordinate->destination_mask = (16 << axes[0].component) | (16 << axes[1].component);
+    coordinate->swizzle_mode = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        coordinate->swizzle[lane] = (uint8_t)lane;
+    }
+    return true;
 }

@@ -303,12 +303,117 @@ static bool check_coordinate_order(unsigned model) {
     return true;
 }
 
+static bool check_coordinate_join(unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_uv_join_sm%u.dxbc.b64",
+        DXBC_ROTATION_FIXTURE_DIRECTORY,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    DXBCOperand coordinate = {.register_index = 123};
+    CHECK(!hlsl_uv_join_coordinate(NULL, 0, &coordinate) && coordinate.register_index == 123);
+    CHECK(!hlsl_uv_join_coordinate(ctx, -1, &coordinate) && coordinate.register_index == 123);
+    CHECK(!hlsl_uv_join_coordinate(ctx, fixture.program.instruction_count, &coordinate));
+    int sample = -1;
+    for (int index = 0; index < fixture.program.instruction_count; ++index) {
+        if (hlsl_uv_join_coordinate(ctx, index, &coordinate)) {
+            CHECK(sample < 0 && coordinate.type == OPERAND_TYPE_TEMP &&
+                  coordinate.swizzle_mode == 0 &&
+                  get_mask_component_count(coordinate.destination_mask) == 2);
+            sample = index;
+        }
+    }
+    CHECK(sample > 0 && !hlsl_uv_join_coordinate(ctx, sample, NULL));
+    const int branch = ctx->cfg.instruction_flow[sample - 1].jump_scope;
+    const int nodes[] = {sample, sample - 1, branch};
+    for (unsigned node = 0; node < sizeof(nodes) / sizeof(*nodes); ++node) {
+        USILInstruction *instruction = fixture.program.instructions + nodes[node];
+        instruction->precise_mask = 1;
+        CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+        instruction->precise_mask = 0;
+        instruction->saturate = true;
+        CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+        instruction->saturate = false;
+        ctx->skip_instruction[nodes[node]] = true;
+        CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+        ctx->skip_instruction[nodes[node]] = false;
+    }
+    const int block = ctx->cfg.instruction_block[sample];
+    ctx->cfg.instruction_block[sample] = ctx->cfg.block_count;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    ctx->cfg.instruction_block[sample] = block;
+    ctx->use_uint_temps = false;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    ctx->use_uint_temps = true;
+    fixture.program.has_parsed_signature_authority = false;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    fixture.program.has_parsed_signature_authority = true;
+    USILInstruction *instruction = fixture.program.instructions + sample;
+    instruction->operands[1].min_precision = 1;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    instruction->operands[1].min_precision = 0;
+    instruction->operands[1].has_abs = true;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    instruction->operands[1].has_abs = false;
+    const int destination = instruction->operands[0].register_index;
+    instruction->operands[0].register_index = instruction->operands[1].register_index;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    instruction->operands[0].register_index = destination;
+    const int variable = hlsl_scalar_variable(ctx, sample, 1, 0);
+    HLSLPhiNode *selected = NULL;
+    for (int index = 0; index < ctx->ssa.block_phis[block].phi_count; ++index) {
+        HLSLPhiNode *phi = ctx->ssa.block_phis[block].phis + index;
+        if (phi->ssa_var == variable) {
+            selected = phi;
+        }
+    }
+    CHECK(selected);
+    const int incoming = selected->incoming_vars[1];
+    selected->incoming_vars[1] = selected->incoming_vars[0];
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    selected->incoming_vars[1] = incoming;
+    int sampled = -1;
+    for (int index = branch + 1; index < sample - 1; ++index) {
+        if (fixture.program.instructions[index].opcode == USIL_OP_LOOP) {
+            for (int body = index + 1; body < ctx->cfg.instruction_flow[index].end; ++body) {
+                if (fixture.program.instructions[body].opcode == USIL_OP_SAMPLE_L) {
+                    CHECK(sampled < 0);
+                    sampled = body;
+                }
+            }
+        }
+    }
+    CHECK(sampled >= 0);
+    ctx->skip_instruction[sampled] = true;
+    CHECK(!hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    ctx->skip_instruction[sampled] = false;
+    CHECK(hlsl_uv_join_coordinate(ctx, sample, &coordinate));
+    dispose_analysis(ctx);
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = mode ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, " & ~") && strstr(source.buf, " + 1u; }"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     hlsl_uv_rotation_dispose(NULL);
     return check_fixture(4) && check_fixture(5) && check_named_packing(4, false) &&
                    check_named_packing(5, false) && check_named_packing(4, true) &&
                    check_named_packing(5, true) && check_coordinate_order(4) &&
-                   check_coordinate_order(5)
+                   check_coordinate_order(5) && check_coordinate_join(4) && check_coordinate_join(5)
                ? 0
                : 1;
 }
