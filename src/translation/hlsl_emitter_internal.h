@@ -450,6 +450,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLPolarPlan *polar_plan;
     struct HLSLCubicColorPlan *cubic_color_plan;
     struct HLSLColorPowerPlan *color_power_plan;
+    struct HLSLLoopCounterPlan *loop_counter_plan;
     struct HLSLCrossProductPlan *cross_product_plan;
     struct HLSLTextureBlendPlan *texture_blend_plan;
     struct HLSLTentFilterPlan *tent_filter_plan;
@@ -1203,6 +1204,10 @@ bool hlsl_compiler_half_gradient_boundary_matches(const USILProgram *program, in
  * overwrite on any path from start, using a current full-program CFG. */
 bool hlsl_compiler_temp_lanes_dead_in_cfg(
     const HLSLEmitterContext *ctx, int start, int reg, unsigned int lanes);
+/* Exact TEMP lane masks using validated operand roles, including relative
+ * indices. Outputs are cleared on entry and may be partial on failure. */
+bool hlsl_compiler_temp_access_masks(const USILProgram *program,
+    const USILInstruction *instruction, int reg, unsigned int *reads, unsigned int *writes);
 bool hlsl_compiler_tent_filter_matches(const USILProgram *program, int instruction);
 void emit_compiler_tent_helpers(HLSLEmitterContext *ctx);
 bool emit_compiler_tent_filter(HLSLEmitterContext *ctx, int instruction);

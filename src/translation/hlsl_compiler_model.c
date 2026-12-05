@@ -452,6 +452,11 @@ static bool compiler_instruction_temp_access_masks(
     return true;
 }
 
+bool hlsl_compiler_temp_access_masks(const USILProgram *program,
+    const USILInstruction *instruction, int reg, unsigned int *reads, unsigned int *writes) {
+    return compiler_instruction_temp_access_masks(program, instruction, reg, reads, writes);
+}
+
 /* A compiler-model lift may stop materializing a physical temporary after
  * its logical value has been copied to a private source variable.  This
  * proof admits later register reuse only when every read is dominated by a

@@ -11,6 +11,7 @@
 #include "hlsl_uv_rotation.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_color_power.h"
+#include "hlsl_loop_counter.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
 #include "hlsl_tent_filter.h"
@@ -2303,6 +2304,15 @@ void emit_instructions(HLSLEmitterContext* ctx) {
   }
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
+    const int loop_counter = hlsl_loop_counter_instruction(ctx, i);
+    if (loop_counter < 0) {
+      hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
+                                 HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+      return;
+    }
+    if (loop_counter > 0) {
+      continue;
+    }
     const int rotation = hlsl_uv_rotation_instruction(ctx, i);
     if (rotation < 0) {
       hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,
