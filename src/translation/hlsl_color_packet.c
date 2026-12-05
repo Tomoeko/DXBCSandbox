@@ -151,6 +151,50 @@ static bool scope_supported(HLSLEmitterContext *ctx, int first, int reg) {
     return true;
 }
 
+static bool response_packet(HLSLEmitterContext *ctx, int first) {
+    unsigned pairs = 0;
+    bool cross_join = false;
+    for (int index = first + 1; index < ctx->program->instruction_count; ++index) {
+        pairs += hlsl_product_order_reverses_unit_pair(ctx, index) ? 1u : 0u;
+        DXBCOperand joined;
+        cross_join |= hlsl_cross_product_join(ctx, index, &joined);
+    }
+    return pairs >= 2 && cross_join;
+}
+
+bool hlsl_color_packet_orders_product(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        !ctx->use_uint_temps || ctx->color_packet_plan || !ctx->cfg.instruction_flow || index < 0 ||
+        index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const USILInstruction *product = ctx->program->instructions + index;
+    if (!node(product, USIL_OP_MUL, 3) || ctx->skip_instruction[index] ||
+        ctx->cfg.instruction_flow[index].parent >= 0 || !fixed_temp(product->operands) ||
+        product->operands[0].register_index >= ctx->temp_state_count ||
+        product->operands[0].destination_mask != 240 || !fixed_temp(product->operands + 1) ||
+        product->operands[1].register_index >= ctx->temp_state_count ||
+        product->operands[1].register_index == product->operands[0].register_index ||
+        !scope_supported(ctx, index, product->operands[0].register_index)) {
+        return false;
+    }
+    static const uint8_t components[4] = {0, 3, 1, 2};
+    for (int operand = 1; operand <= 2; ++operand) {
+        for (int lane = 0; lane < 4; ++lane) {
+            if (usil_operand_source_component(product->operands + operand, lane) !=
+                components[lane]) {
+                return false;
+            }
+        }
+    }
+    DXBCOperand color = product->operands[2];
+    color.swizzle_mode = 1;
+    for (int lane = 0; lane < 4; ++lane) {
+        color.swizzle[lane] = (uint8_t)lane;
+    }
+    return buffer_tuple(ctx, &color) && response_packet(ctx, index);
+}
+
 static bool candidate(HLSLEmitterContext *ctx, int first, int reg) {
     const USILInstruction *product = ctx->program->instructions + first;
     if (!node(product, USIL_OP_MUL, 3) || !fixed_temp(product->operands) ||
@@ -165,14 +209,7 @@ static bool candidate(HLSLEmitterContext *ctx, int first, int reg) {
         input->register_index == reg || !scope_supported(ctx, first, reg)) {
         return false;
     }
-    unsigned pairs = 0;
-    bool cross_join = false;
-    for (int index = first + 1; index < ctx->program->instruction_count; ++index) {
-        pairs += hlsl_product_order_reverses_unit_pair(ctx, index) ? 1u : 0u;
-        DXBCOperand joined;
-        cross_join |= hlsl_cross_product_join(ctx, index, &joined);
-    }
-    return pairs >= 2 && cross_join;
+    return response_packet(ctx, first);
 }
 
 bool hlsl_color_packet_prepare(HLSLEmitterContext *ctx) {

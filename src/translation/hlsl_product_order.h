@@ -15,6 +15,7 @@ bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int instruct
  * conditional packet. Requires initialized TEMP storage. Both source tuples
  * and the destination reverse together. */
 bool hlsl_product_order_reverses_unit_pair(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_threshold_pair(HLSLEmitterContext *ctx, int instruction);
 /* Align a cyclic TEMP tuple and three scalar loads from adjacent cbuffer rows
  * before selection. Requires initialized raw TEMP storage; retains the loads. */
 bool hlsl_product_order_rotates_buffer_select(HLSLEmitterContext *ctx, int instruction);
@@ -49,6 +50,7 @@ bool hlsl_product_order_reverses_merged_minimum(HLSLEmitterContext *ctx, int ins
  * Reverse the retained sum or product only when every tuple is SSA-linked. */
 bool hlsl_product_order_reverses_mode_blend(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_chroma_minimum(HLSLEmitterContext *ctx, int instruction);
+bool hlsl_product_order_reverses_vertex_minimum(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_directional_response(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_packed_color_response(HLSLEmitterContext *ctx, int instruction);
 /* A retained sampled scale and clamped absolute remainder accompany a
@@ -57,6 +59,10 @@ bool hlsl_product_order_branch_scale(
     HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
 /* Keep a relative-indexed XYZ difference distinct from its normalized copy. */
 bool hlsl_product_order_relative_normal(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
+/* Preserve a live fallback field's merge priority. Copies its destination
+ * only after validating the closed ELSE packet and both incoming SSA edges. */
+bool hlsl_product_order_fallback_field(
     HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
 /* Four shared scalar coefficients feed two complete squared-length ratios.
  * Retain their first scalar and choose the paired products' source order. */

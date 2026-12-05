@@ -14,6 +14,9 @@ bool hlsl_color_packet_permute(const DXBCOperand *operand, int *write_mask, DXBC
  * CFG/SSA, two unit-pair selections and a prepared cross/zero join. The final
  * RGBA output must use the same temporary. No certificate is granted. */
 bool hlsl_color_packet_prepare(HLSLEmitterContext *ctx);
+/* A root RGBA product in X/W/Y/Z input order shares the retained response
+ * packet. Emit it in logical buffer-field order with inverse destination lanes. */
+bool hlsl_color_packet_orders_product(HLSLEmitterContext *ctx, int instruction);
 void hlsl_color_packet_dispose(HLSLEmitterContext *ctx);
 void hlsl_color_packet_begin(HLSLEmitterContext *ctx);
 void hlsl_color_packet_end(HLSLEmitterContext *ctx);

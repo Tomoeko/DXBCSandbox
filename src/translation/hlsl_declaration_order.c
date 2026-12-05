@@ -35,7 +35,9 @@ static void order_cross_exports(HLSLEmitterContext *ctx, int index, HLSLVectorEx
     HLSLIfRegion region;
     DXBCOperand scalar;
     DXBCOperand cross;
-    if (pair->first == pair->second + 1 && hlsl_cfg_if_region(ctx, branch, &region) &&
+    if (pair->first == pair->second + 1 &&
+        ctx->program->instructions[index + 1].operands[0].register_index == pair->second &&
+        hlsl_cfg_if_region(ctx, branch, &region) &&
         hlsl_product_order_branch_scale(ctx, region.end_instruction, &scalar) &&
         hlsl_cross_product_join(ctx, region.end_instruction, &cross) &&
         pair->second == cross.register_index + 1 && ordinary_storage(ctx, cross.register_index)) {

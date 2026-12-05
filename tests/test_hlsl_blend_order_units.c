@@ -17,7 +17,8 @@ typedef enum {
     MODE_FUSED_SUM,
     CHROMA_MINIMUM,
     DIRECTIONAL_RESPONSE,
-    PACKED_COLOR_RESPONSE
+    PACKED_COLOR_RESPONSE,
+    VERTEX_MINIMUM
 } OrderCase;
 
 enum { BODY_LIMIT = 64 };
@@ -281,6 +282,37 @@ static bool make_packed_response(Body *body) {
     return true;
 }
 
+static bool make_vertex_minimum(Body *body) {
+    const DXBCOperand unused = {0};
+    DXBCOperand vertex = tuple(1, 0xe4u);
+    vertex.type = OPERAND_TYPE_INPUT;
+    DXBCOperand weight = tuple(1, 9u);
+    weight.type = OPERAND_TYPE_INPUT;
+    body->first = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_MUL, 3, destination(8, 112), tuple(1, 0xe4u), vertex, unused, -1));
+    CHECK(append(
+        body, USIL_OP_MAD, 4, destination(9, 112), tuple(1, 0xe4u), vertex, tuple(4, 0xe4u), 1));
+    CHECK(append(
+        body, USIL_OP_MAD, 4, destination(10, 176), weight, tuple(9, 0x84u), tuple(8, 0x84u), -1));
+    body->target = body->program.instruction_count;
+    CHECK(append(
+        body, USIL_OP_MIN, 3, destination(10, 176), tuple(2, 0x84u), tuple(10, 0xe4u), unused, -1));
+    CHECK(append(
+        body, USIL_OP_MUL, 3, destination(11, 112), scalar(3, 0), buffer(0, -1), unused, -1));
+    CHECK(append(
+        body, USIL_OP_MAD, 4, destination(12, 112), tuple(4, 0xe4u), vertex, tuple(10, 0x34u), 3));
+    CHECK(append(body,
+        USIL_OP_MAD,
+        4,
+        destination(10, 176),
+        tuple(11, 0x84u),
+        tuple(12, 0x84u),
+        tuple(10, 0xe4u),
+        -1));
+    body->last = body->program.instruction_count - 1;
+    return true;
+}
+
 static bool initialize_body(const USILProgram *interface, bool raw, Body *body) {
     *body = (Body){0};
     /* Borrow the parsed interface, not its instructions or a native receipt. */
@@ -313,6 +345,7 @@ static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Bo
     CHECK(kind == CHROMA_MINIMUM          ? make_chroma(body)
           : kind == DIRECTIONAL_RESPONSE  ? make_response(body)
           : kind == PACKED_COLOR_RESPONSE ? make_packed_response(body)
+          : kind == VERTEX_MINIMUM        ? make_vertex_minimum(body)
                                           : make_mode(body, kind == MODE_FUSED_SUM));
     DXBCOperand output = destination(0, 240);
     output.type = OPERAND_TYPE_OUTPUT;
@@ -323,6 +356,7 @@ static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Bo
         tuple(kind == CHROMA_MINIMUM          ? 6
               : kind == DIRECTIONAL_RESPONSE  ? 7
               : kind == PACKED_COLOR_RESPONSE ? 1
+              : kind == VERTEX_MINIMUM        ? 10
                                               : 12,
             0xe4u),
         unused,
@@ -338,7 +372,8 @@ static bool matches(HLSLEmitterContext *ctx, OrderCase kind, int index) {
                ? hlsl_product_order_reverses_directional_response(ctx, index)
            : kind == PACKED_COLOR_RESPONSE
                ? hlsl_product_order_reverses_packed_color_response(ctx, index)
-               : hlsl_product_order_reverses_mode_blend(ctx, index);
+           : kind == VERTEX_MINIMUM ? hlsl_product_order_reverses_vertex_minimum(ctx, index)
+                                    : hlsl_product_order_reverses_mode_blend(ctx, index);
 }
 
 static bool check_case(unsigned model, OrderCase kind, bool raw) {
@@ -361,6 +396,9 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
           !matches(ctx, kind, body.program.instruction_count));
     if (kind == MODE_SUM) {
         CHECK(matches(ctx, kind, body.first));
+    }
+    if (kind == MODE_SUM || kind == MODE_FUSED_SUM) {
+        CHECK(matches(ctx, kind, body.target + 4));
     }
     for (int node = body.first; node <= body.last; ++node) {
         USILInstruction *instruction = body.instructions + node;
@@ -400,6 +438,7 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
 
     for (unsigned mutation = 0; mutation < 4; ++mutation) {
         const int offset = kind == CHROMA_MINIMUM          ? (int)mutation - 1
+                           : kind == VERTEX_MINIMUM        ? (int)mutation - 3
                            : kind == DIRECTIONAL_RESPONSE  ? (int)mutation - 2
                            : kind == PACKED_COLOR_RESPONSE ? (mutation < 3 ? (int)mutation : 1)
                                                            : (int)mutation + 2;
@@ -423,13 +462,18 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
     CHECK(hlsl_emit_with_options(&body.program, &repeated, NULL, NULL, NULL, &options));
     CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
-    static const char *expressions[2][5] = {
-        {"r2.xyz + r1.xyz", "r3.xyz * r4.xyz", "min(r6.w, r6.y)", "r4.x * r3.x", "r2.xyz * r1.xyw"},
+    static const char *expressions[2][6] = {{"r2.xyz + r1.xyz",
+                                                "r3.xyz * r4.xyz",
+                                                "min(r6.w, r6.y)",
+                                                "r4.x * r3.x",
+                                                "r2.xyz * r1.xyw",
+                                                "min(r10.xyw, r2.xyz)"},
         {"asfloat(r2.xyz) + asfloat(r1.xyz)",
             "asfloat(r3.xyz) * asfloat(r4.xyz)",
             "min(asfloat(r6.w), asfloat(r6.y))",
             "asfloat(r4.x) * asfloat(r3.x)",
-            "asfloat(r2.xyz) * asfloat(r1.xyw)"}};
+            "asfloat(r2.xyz) * asfloat(r1.xyw)",
+            "min(asfloat(r10.xyw), asfloat(r2.xyz))"}};
     CHECK(strstr(source.buf, expressions[raw][kind]));
     sb_free(&repeated);
     sb_free(&source);
@@ -437,7 +481,7 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     return true;
 }
 
-static bool make_branch_body(const USILProgram *interface, Body *body) {
+static bool make_branch_body(const USILProgram *interface, bool separated, Body *body) {
     CHECK(initialize_body(interface, true, body));
     const DXBCOperand unused = {0};
     const USILInstruction *sample = NULL;
@@ -510,7 +554,12 @@ static bool make_branch_body(const USILProgram *interface, Body *body) {
     CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused, -1));
     CHECK(append(body, USIL_OP_MOV, 2, destination(10, 112), tuple(2, 0xe4u), unused, unused, -1));
     CHECK(append(body, USIL_OP_MOV, 2, destination(9, 112), tuple(2, 0xe4u), unused, unused, -1));
+    body->last = body->program.instruction_count;
     CHECK(append(body, USIL_OP_MOV, 2, destination(8, 112), literal(0), unused, unused, -1));
+    if (separated) {
+        CHECK(append(
+            body, USIL_OP_MOV, 2, destination(11, 112), tuple(2, 0xe4u), unused, unused, -1));
+    }
     CHECK(append(body, USIL_OP_MOV, 2, destination(4, 16), literal(0), unused, unused, -1));
     CHECK(append(body,
         USIL_OP_MOV,
@@ -537,7 +586,7 @@ static bool make_branch_body(const USILProgram *interface, Body *body) {
     return true;
 }
 
-static bool check_branch_scale(unsigned model) {
+static bool check_branch_scale(unsigned model, bool separated) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -548,10 +597,10 @@ static bool check_branch_scale(unsigned model) {
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     for (unsigned mutation = 0; mutation < 7; ++mutation) {
         Body body;
-        CHECK(make_branch_body(&fixture.program, &body));
+        CHECK(make_branch_body(&fixture.program, separated, &body));
         if (mutation == 1 || mutation == 2 || mutation == 6) {
-            const int offset = mutation == 1 ? 1 : mutation == 2 ? 2 : 3;
-            body.instructions[body.target - offset].operands[1] = literal(1);
+            const int node = mutation == 6 ? body.last : body.target - (mutation == 1 ? 1 : 2);
+            body.instructions[node].operands[1] = literal(1);
         } else if (mutation == 3) {
             body.instructions[body.first + 5].operands[1] = scalar(2, 0);
         } else if (mutation == 4) {
@@ -609,6 +658,241 @@ static bool check_branch_scale(unsigned model) {
             CHECK(first && second && third && first < second && second < third);
         }
         sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+static bool make_threshold_body(const USILProgram *interface, Body *body) {
+    CHECK(initialize_body(interface, true, body));
+    const DXBCOperand unused = {0};
+    body->first = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_LT, 3, destination(4, 16), buffer(1, 2), scalar(1, 0), unused, -1));
+    CHECK(append(body,
+        USIL_OP_AND,
+        3,
+        destination(4, 16),
+        scalar(4, 0),
+        literal(UINT32_C(0x3f800000)),
+        unused,
+        -1));
+    CHECK(append(body, USIL_OP_MUL, 3, destination(5, 32), scalar(4, 0), scalar(6, 3), unused, -1));
+    CHECK(append(body, USIL_OP_ADD, 3, destination(1, 16), scalar(1, 0), buffer(1, 2), unused, 2));
+    const int division = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_DIV, 3, destination(1, 16), scalar(1, 0), buffer(1, 3), unused, -1));
+    body->instructions[division].saturate = true;
+    DXBCOperand *absolute = body->instructions[division].operands + 1;
+    absolute->has_abs = true;
+    absolute->immediate_words[0] = UINT32_C(0x81);
+    absolute->extended_tokens = absolute->immediate_words;
+    absolute->extended_token_count = 1;
+    CHECK(append(body,
+        USIL_OP_ADD,
+        3,
+        destination(5, 16),
+        scalar(1, 0),
+        literal(UINT32_C(0x3f800000)),
+        unused,
+        1));
+    body->target = body->program.instruction_count;
+    CHECK(append(body,
+        USIL_OP_MOVC,
+        4,
+        destination(6, 192),
+        scalar(3, 1),
+        tuple(5, 0x10u),
+        tuple(6, 0xb0u),
+        -1));
+    DXBCOperand output = destination(0, 240);
+    output.type = OPERAND_TYPE_OUTPUT;
+    CHECK(append(body, USIL_OP_MOV, 2, output, tuple(6, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_RET, 0, unused, unused, unused, unused, -1));
+    return true;
+}
+
+static bool check_threshold_pair(unsigned model) {
+    char path[1024];
+    snprintf(path,
+        sizeof(path),
+        "%s/compiler_color_power_sm%u.dxbc.b64",
+        DXBC_BLEND_ORDER_FIXTURE_DIRECTORY,
+        model);
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    for (unsigned mutation = 0; mutation < 8; ++mutation) {
+        Body body;
+        CHECK(make_threshold_body(&fixture.program, &body));
+        if (mutation == 1) {
+            body.instructions[body.first + 3].operands[2] = buffer(0, 2);
+            DXBCOperand *negative = body.instructions[body.first + 3].operands + 2;
+            negative->has_neg = true;
+            negative->immediate_words[0] = UINT32_C(0x41);
+            negative->extended_tokens = negative->immediate_words;
+            negative->extended_token_count = 1;
+        } else if (mutation == 2) {
+            body.instructions[body.first + 1].operands[2] = literal(0);
+        } else if (mutation == 3) {
+            body.instructions[body.target].operands[3] = tuple(6, 0xe4u);
+        } else if (mutation == 4) {
+            body.instructions[body.first + 4].saturate = false;
+        } else if (mutation == 5) {
+            body.instructions[body.first + 2].operands[2] = scalar(2, 2);
+        } else if (mutation == 6) {
+            body.instructions[body.target].precise_mask = 1;
+        }
+        HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body.program);
+        CHECK(ctx);
+        ctx->use_uint_temps = true;
+        HLSLTempLaneFlags flags[16] = {{false}};
+        ctx->has_int_temp = flags;
+        ctx->has_ftoi_temp = flags;
+        ctx->has_deferred_float = flags;
+        ctx->has_write_redirect = flags;
+        if (mutation == 7) {
+            flags[6][2] = true;
+        }
+        CHECK(!hlsl_product_order_reverses_threshold_pair(NULL, body.target));
+        CHECK(!hlsl_product_order_reverses_threshold_pair(ctx, -1));
+        CHECK(hlsl_product_order_reverses_threshold_pair(ctx, body.target) == (mutation == 0));
+        if (!mutation) {
+            for (int node = body.first; node <= body.target; ++node) {
+                ctx->skip_instruction[node] = true;
+                CHECK(!hlsl_product_order_reverses_threshold_pair(ctx, body.target));
+                ctx->skip_instruction[node] = false;
+                const int block = ctx->cfg.instruction_block[node];
+                ctx->cfg.instruction_block[node] = -1;
+                CHECK(!hlsl_product_order_reverses_threshold_pair(ctx, body.target));
+                ctx->cfg.instruction_block[node] = block;
+            }
+        }
+        test_hlsl_analysis_destroy(ctx);
+        if (!mutation) {
+            HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+            StringBuilder source;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
+            CHECK(strstr(source.buf, "(r6.zw).yx ="));
+            sb_free(&source);
+        }
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
+static bool make_fallback_body(const USILProgram *interface, unsigned kind, Body *body) {
+    CHECK(initialize_body(interface, true, body));
+    const DXBCOperand unused = {0};
+    CHECK(append(body, USIL_OP_IF, 1, buffer(0, 0), unused, unused, unused, -1));
+    body->instructions[body->program.instruction_count - 1].condition_test =
+        DXBC_INSTRUCTION_TEST_NONZERO;
+    CHECK(append(body, USIL_OP_MOV, 2, destination(4, 112), tuple(1, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(5, 32), scalar(2, 0), unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(6, 112), tuple(3, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(7, 64), scalar(1, 0), unused, unused, -1));
+    CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused, -1));
+    body->first = body->program.instruction_count;
+    if (kind < 2) {
+        CHECK(append(body, USIL_OP_MOV, 2, destination(4, 112), buffer(1, -1), unused, unused, -1));
+        CHECK(append(body, USIL_OP_MOV, 2, destination(5, 32), buffer(1, 3), unused, unused, -1));
+        if (kind == 1) {
+            CHECK(append(
+                body, USIL_OP_MOV, 2, destination(6, 112), tuple(3, 0xe4u), unused, unused, -1));
+        }
+        CHECK(append(body, USIL_OP_MOV, 2, destination(7, 64), literal(0), unused, unused, -1));
+        body->target = body->first;
+    } else {
+        CHECK(append(body, USIL_OP_MOV, 2, destination(5, 32), buffer(1, 2), unused, unused, -1));
+        DXBCOperand unit = literal(0);
+        unit.swizzle_mode = 1;
+        unit.imm_value_count = unit.immediate_word_count = 4;
+        for (int lane = 0; lane < 4; ++lane) {
+            unit.swizzle[lane] = (uint8_t)lane;
+            unit.imm_values[lane] = unit.immediate_words[lane] =
+                lane < 3 ? UINT32_C(0x3f800000) : 0;
+        }
+        CHECK(append(body, USIL_OP_MOV, 2, destination(6, 112), unit, unused, unused, -1));
+        body->target = body->first + 1;
+    }
+    body->last = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_ENDIF, 0, unused, unused, unused, unused, -1));
+    CHECK(append(
+        body, USIL_OP_MUL, 3, destination(8, 112), tuple(4, 0xe4u), scalar(5, 1), unused, -1));
+    CHECK(append(
+        body, USIL_OP_ADD, 3, destination(8, 112), tuple(8, 0xe4u), tuple(6, 0xe4u), unused, -1));
+    DXBCOperand output = destination(0, 240);
+    output.type = OPERAND_TYPE_OUTPUT;
+    CHECK(append(body, USIL_OP_MOV, 2, output, tuple(8, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_RET, 0, unused, unused, unused, unused, -1));
+    return true;
+}
+
+static bool check_fallback_fields(unsigned model, unsigned kind) {
+    char path[1024];
+    snprintf(path,
+        sizeof(path),
+        "%s/compiler_color_power_sm%u.dxbc.b64",
+        DXBC_BLEND_ORDER_FIXTURE_DIRECTORY,
+        model);
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    fixture.program.cbuffers[0].size = 4;
+    for (unsigned mutation = 0; mutation < 6; ++mutation) {
+        Body body;
+        CHECK(make_fallback_body(&fixture.program, kind, &body));
+        const int selected = body.first;
+        if (mutation == 1) {
+            body.instructions[body.target].precise_mask = 1;
+        } else if (mutation == 2) {
+            body.instructions[body.target].operands[0] = destination(5, 112);
+        } else if (mutation == 3) {
+            body.instructions[body.first + (kind < 2 ? 1 : 0)].operands[1].index_has_immediate[1] =
+                false;
+        } else if (mutation == 4) {
+            body.instructions[body.last - 1].operands[1] = literal(1);
+        }
+        HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body.program);
+        CHECK(ctx);
+        ctx->use_uint_temps = true;
+        HLSLTempLaneFlags flags[16] = {{false}};
+        ctx->has_int_temp = flags;
+        ctx->has_ftoi_temp = flags;
+        ctx->has_deferred_float = flags;
+        ctx->has_write_redirect = flags;
+        if (mutation == 5) {
+            flags[body.instructions[selected].operands[0].register_index][kind < 2 ? 0 : 1] = true;
+        }
+        DXBCOperand value = {.register_index = 73, .destination_mask = 48};
+        CHECK(!hlsl_product_order_fallback_field(NULL, body.target, &value));
+        CHECK(!hlsl_product_order_fallback_field(ctx, -1, &value));
+        CHECK(!hlsl_product_order_fallback_field(ctx, body.target, NULL));
+        const bool found = hlsl_product_order_fallback_field(ctx, body.target, &value);
+        if (found != (mutation == 0)) {
+            fprintf(stderr,
+                "fallback model=%u kind=%u mutation=%u found=%d\n",
+                model,
+                kind,
+                mutation,
+                found);
+        }
+        CHECK(found == (mutation == 0));
+        CHECK(mutation == 0 ? value.register_index == (kind < 2 ? 4 : 5)
+                            : value.register_index == 73 && value.destination_mask == 48);
+        if (!mutation && kind < 2) {
+            CHECK(hlsl_product_order_fallback_field(ctx, body.first + 1, &value));
+            CHECK(value.register_index == 5 && value.destination_mask == 32);
+        }
+        test_hlsl_analysis_destroy(ctx);
+        if (!mutation) {
+            HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+            StringBuilder source;
+            sb_init(&source);
+            CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
+            CHECK(strstr(source.buf, "r5.y & ~r5.y"));
+            if (kind < 2) {
+                CHECK(strstr(source.buf, "r4.x & ~r4.x"));
+            }
+            sb_free(&source);
+        }
     }
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
@@ -820,7 +1104,38 @@ static bool make_elliptic_body(const USILProgram *interface, bool paired, Ellipt
     return true;
 }
 
-static bool check_elliptic(unsigned model, bool paired) {
+static bool scatter_elliptic_coefficients(EllipticBody *test) {
+    Body *body = &test->body;
+    static const int registers[3] = {7, 8, 1};
+    static const unsigned components[3] = {3, 3, 0};
+    for (int node = test->coefficients; node < body->program.instruction_count; ++node) {
+        USILInstruction *instruction = body->instructions + node;
+        for (int operand = 0; operand < instruction->operand_count; ++operand) {
+            DXBCOperand *value = instruction->operands + operand;
+            if (value->type != OPERAND_TYPE_TEMP || value->register_index != 7) {
+                continue;
+            }
+            if (!operand) {
+                const unsigned lane = value->destination_mask == 16   ? 0
+                                      : value->destination_mask == 32 ? 1
+                                                                      : 2;
+                CHECK(value->destination_mask == (16u << lane));
+                *value = destination(registers[lane], 16 << components[lane]);
+            } else {
+                CHECK(value->swizzle_mode == 2 && value->swizzle[0] < 3);
+                const unsigned lane = value->swizzle[0];
+                *value = scalar(registers[lane], components[lane]);
+            }
+        }
+    }
+    USILInstruction *product = body->instructions + test->products;
+    const DXBCOperand first = product->operands[1];
+    product->operands[1] = product->operands[2];
+    product->operands[2] = first;
+    return true;
+}
+
+static bool check_elliptic(unsigned model, bool paired, bool scattered) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -833,9 +1148,12 @@ static bool check_elliptic(unsigned model, bool paired) {
     /* This controlled body uses three synthetic rows, independently of the
      * borrowed fixture's compiled instruction and cbuffer inventory. */
     fixture.program.cbuffers[0].size = 4;
-    for (unsigned mutation = 0; mutation < (paired ? 7u : 10u); ++mutation) {
+    for (unsigned mutation = 0; mutation < (scattered ? 12u : paired ? 7u : 10u); ++mutation) {
         EllipticBody test;
         CHECK(make_elliptic_body(&fixture.program, paired, &test));
+        if (scattered) {
+            CHECK(!paired && scatter_elliptic_coefficients(&test));
+        }
         Body *body = &test.body;
         if (mutation == 1) {
             body->instructions[test.coefficients + 1].operands[2] = buffer(1, 1);
@@ -859,6 +1177,13 @@ static bool check_elliptic(unsigned model, bool paired) {
             direction->immediate_words[0] = UINT32_C(0x41);
             direction->extended_tokens = direction->immediate_words;
             direction->extended_token_count = 1;
+        } else if (mutation == 10) {
+            body->instructions[test.coefficients].operands[0] = destination(1, 16);
+        } else if (mutation == 11) {
+            const DXBCOperand left = body->instructions[test.products].operands[1];
+            body->instructions[test.products].operands[1] =
+                body->instructions[test.products].operands[2];
+            body->instructions[test.products].operands[2] = left;
         }
         HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body->program);
         CHECK(ctx);
@@ -869,7 +1194,7 @@ static bool check_elliptic(unsigned model, bool paired) {
         ctx->has_deferred_float = flags;
         ctx->has_write_redirect = flags;
         DXBCOperand coefficient = {.register_index = 73, .destination_mask = 48};
-        const bool packet = mutation == 0 || mutation >= 6;
+        const bool packet = mutation == 0 || (mutation >= 6 && mutation < 10);
         CHECK(!hlsl_product_order_elliptic_coefficient(NULL, test.coefficients + 1, &coefficient));
         CHECK(!hlsl_product_order_elliptic_coefficient(ctx, -1, &coefficient));
         CHECK(!hlsl_product_order_elliptic_coefficient(ctx, test.coefficients + 1, NULL));
@@ -880,8 +1205,9 @@ static bool check_elliptic(unsigned model, bool paired) {
         CHECK(packet && paired
                   ? coefficient.register_index == 7 && coefficient.destination_mask == 16
                   : coefficient.register_index == 73 && coefficient.destination_mask == 48);
-        CHECK(hlsl_product_order_reverses_elliptic(ctx, test.axis) == (mutation == 0));
-        CHECK(hlsl_product_order_reverses_elliptic(ctx, test.products) == packet);
+        CHECK(
+            hlsl_product_order_reverses_elliptic(ctx, test.axis) == (mutation == 0 && !scattered));
+        CHECK(hlsl_product_order_reverses_elliptic(ctx, test.products) == (packet && !scattered));
         CHECK(hlsl_product_order_reverses_elliptic(ctx, test.products + 1) == packet);
         test_hlsl_analysis_destroy(ctx);
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
@@ -890,7 +1216,8 @@ static bool check_elliptic(unsigned model, bool paired) {
         CHECK(hlsl_emit_with_options(&body->program, &source, NULL, NULL, NULL, &options));
         CHECK((strstr(source.buf, "r7.x & ~r7.x") != NULL) == (packet && paired));
         if (packet) {
-            CHECK(strstr(source.buf, "asfloat(r7.z) * asfloat(r2.x)"));
+            CHECK(strstr(source.buf,
+                scattered ? "asfloat(r1.x) * asfloat(r2.x)" : "asfloat(r7.z) * asfloat(r2.x)"));
         }
         sb_free(&source);
     }
@@ -900,16 +1227,25 @@ static bool check_elliptic(unsigned model, bool paired) {
 
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
-        if (!check_branch_scale(model)) {
+        if (!check_threshold_pair(model)) {
+            return 1;
+        }
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            if (!check_fallback_fields(model, kind)) {
+                return 1;
+            }
+        }
+        if (!check_branch_scale(model, false) || !check_branch_scale(model, true)) {
             return 1;
         }
         if (!check_relative_normal(model, false) || !check_relative_normal(model, true)) {
             return 1;
         }
-        if (!check_elliptic(model, true) || !check_elliptic(model, false)) {
+        if (!check_elliptic(model, true, false) || !check_elliptic(model, false, false) ||
+            !check_elliptic(model, false, true)) {
             return 1;
         }
-        for (OrderCase kind = MODE_SUM; kind <= PACKED_COLOR_RESPONSE; ++kind) {
+        for (OrderCase kind = MODE_SUM; kind <= VERTEX_MINIMUM; ++kind) {
             for (unsigned raw = 0; raw < 2; ++raw) {
                 if (!check_case(model, kind, raw != 0)) {
                     return 1;

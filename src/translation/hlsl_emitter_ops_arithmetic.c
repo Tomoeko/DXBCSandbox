@@ -4,6 +4,7 @@
 #include "hlsl_lut_scale.h"
 #include "hlsl_normal_scale.h"
 #include "hlsl_product_order.h"
+#include "hlsl_color_packet.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -280,6 +281,32 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         hlsl_format_checked(ctx, rhs_expr, rhs_len, "%s - %s", src0, src1);
         break;
       case USIL_OP_MUL: {
+          if (hlsl_color_packet_orders_product(ctx, i)) {
+              char sources[2][512];
+              for (int operand = 1; operand <= 2; ++operand) {
+                  DXBCOperand ordered = inst->operands[operand];
+                  ordered.swizzle_mode = 1;
+                  for (int lane = 0; lane < 4; ++lane) {
+                      ordered.swizzle[lane] = (uint8_t)lane;
+                  }
+                  format_operand_hlsl(ctx,
+                      &ordered,
+                      false,
+                      false,
+                      240,
+                      false,
+                      sources[operand - 1],
+                      sizeof(sources[operand - 1]));
+              }
+              *is_custom = true;
+              sb_appendf(sb, "(%s).xzwy = asuint(%s * %s);\n", dest, sources[0], sources[1]);
+              hlsl_source_quality_emission(ctx,
+                  HLSL_SOURCE_ARTIFACT_LANE_TRANSPORT | HLSL_SOURCE_ARTIFACT_STORAGE_BITCAST |
+                      HLSL_SOURCE_ARTIFACT_INSTRUCTION_ASSIGNMENT,
+                  false,
+                  i);
+              break;
+          }
         if (ctx->saved_mul_is_definition[i]) {
           const char *saved_src0 =
               ctx->saved_mul_reverse_definition[i] ? src1 : src0;
@@ -394,14 +421,24 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         hlsl_format_checked(ctx, line_buf, line_buf_sz, "%s = %s;", dest, src0);
         break;
       case USIL_OP_MOVC: {
-        const char *select_order = hlsl_product_order_reverses_unit_pair(ctx, i) ? "yx"
-            : hlsl_product_order_rotates_buffer_select(ctx, i) ? "yzx" : NULL;
-        if (select_order) {
-          *is_custom = true;
-          sb_appendf(ctx->sb, "(%s).%s = asuint(%s) ? (%s).%s : (%s).%s;\n",
-                     dest, select_order, src0, src1, select_order, src2, select_order);
-          break;
-        }
+          const char *select_order = (hlsl_product_order_reverses_unit_pair(ctx, i) ||
+                                         hlsl_product_order_reverses_threshold_pair(ctx, i))
+                                         ? "yx"
+                                     : hlsl_product_order_rotates_buffer_select(ctx, i) ? "yzx"
+                                                                                        : NULL;
+          if (select_order) {
+              *is_custom = true;
+              sb_appendf(ctx->sb,
+                  "(%s).%s = asuint(%s) ? (%s).%s : (%s).%s;\n",
+                  dest,
+                  select_order,
+                  src0,
+                  src1,
+                  select_order,
+                  src2,
+                  select_order);
+              break;
+          }
         char truthiness_alias[64];
         if (semantic_truthiness_condition_alias(
                 ctx, ctx->current_instruction_index, 1, comp,
@@ -436,8 +473,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
         if (hlsl_product_order_reverses_clamp(ctx, i) ||
             hlsl_product_order_reverses_merged_minimum(ctx, i) ||
+            hlsl_product_order_reverses_vertex_minimum(ctx, i) ||
             hlsl_product_order_reverses_chroma_minimum(ctx, i)) {
-          swap = true;
+            swap = true;
         }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
@@ -449,8 +487,9 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         if (hlsl_product_order_reverses_half_clamp(ctx, i) ||
             hlsl_product_order_reverses_dot_clamp(ctx, i) ||
             hlsl_product_order_reverses_response_clamp(ctx, i) ||
-            hlsl_product_order_reverses_curve_clamp(ctx, i)) {
-          swap = true;
+            hlsl_product_order_reverses_curve_clamp(ctx, i) ||
+            hlsl_product_order_reverses_mode_blend(ctx, i)) {
+            swap = true;
         }
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;

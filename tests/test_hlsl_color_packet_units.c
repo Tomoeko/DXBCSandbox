@@ -143,7 +143,9 @@ typedef enum {
     CASE_ONE_PAIR,
     CASE_DUPLICATE,
     CASE_CONDITIONAL,
-    CASE_OTHER_OUTPUT
+    CASE_OTHER_OUTPUT,
+    CASE_ORDERED_PRODUCT,
+    CASE_THREE_EXPORTS
 } PacketCase;
 
 typedef struct {
@@ -204,6 +206,15 @@ static bool make_body(const USILProgram *interface, PacketCase kind, Body *body)
         buffer(1, -1),
         tuple(kind == CASE_INPLACE ? 0 : 1, 0xe4u),
         unused));
+    if (kind == CASE_ORDERED_PRODUCT) {
+        body->instructions[body->first].operands[1] = tuple(1, 0x9cu);
+        DXBCOperand color = buffer(1, -1);
+        color.swizzle[0] = 0;
+        color.swizzle[1] = 3;
+        color.swizzle[2] = 1;
+        color.swizzle[3] = 2;
+        body->instructions[body->first].operands[2] = color;
+    }
     if (kind == CASE_DUPLICATE) {
         CHECK(append(
             body, USIL_OP_MUL, 3, destination(0, 240), buffer(1, -1), tuple(1, 0xe4u), unused));
@@ -262,20 +273,32 @@ static bool make_body(const USILProgram *interface, PacketCase kind, Body *body)
         USIL_OP_MOVC,
         4,
         destination(14, 112),
-        buffer(0, 0),
+        buffer(0, kind == CASE_THREE_EXPORTS ? 3 : 0),
         tuple(13, 0xe4u),
         tuple(2, 0xe4u)));
+    if (kind == CASE_THREE_EXPORTS) {
+        CHECK(append(body,
+            USIL_OP_MOVC,
+            4,
+            destination(15, 112),
+            buffer(1, 0),
+            tuple(13, 0xe4u),
+            tuple(2, 0xe4u)));
+    }
     CHECK(append(body,
         USIL_OP_MOVC,
         4,
         destination(13, 112),
-        buffer(0, 1),
+        buffer(kind == CASE_THREE_EXPORTS ? 1 : 0, 1),
         tuple(13, 0xe4u),
         tuple(2, 0xe4u)));
     CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused));
     body->copies = body->program.instruction_count;
     CHECK(append(body, USIL_OP_MOV, 2, destination(14, 112), tuple(2, 0xe4u), unused, unused));
     CHECK(append(body, USIL_OP_MOV, 2, destination(13, 112), tuple(2, 0xe4u), unused, unused));
+    if (kind == CASE_THREE_EXPORTS) {
+        CHECK(append(body, USIL_OP_MOV, 2, destination(15, 112), tuple(2, 0xe4u), unused, unused));
+    }
     CHECK(append(body,
         USIL_OP_MOV,
         2,
@@ -311,6 +334,7 @@ static bool make_body(const USILProgram *interface, PacketCase kind, Body *body)
 }
 
 static bool check_case(unsigned model, PacketCase kind) {
+    const bool packet = kind == CASE_PACKET || kind == CASE_THREE_EXPORTS;
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -335,16 +359,39 @@ static bool check_case(unsigned model, PacketCase kind) {
         ctx->compiler_model.claim_owner[index] = -1;
     }
     CHECK(hlsl_cross_product_prepare(ctx));
+    CHECK(hlsl_color_packet_orders_product(ctx, body.first) == (kind == CASE_ORDERED_PRODUCT));
+    CHECK(!hlsl_color_packet_orders_product(NULL, body.first));
+    CHECK(!hlsl_color_packet_orders_product(ctx, -1));
+    if (kind == CASE_ORDERED_PRODUCT) {
+        body.instructions[body.first].operands[0].register_index = 16;
+        CHECK(!hlsl_color_packet_orders_product(ctx, body.first));
+        body.instructions[body.first].operands[0].register_index = 0;
+        body.instructions[body.first].operands[1].register_index = 16;
+        CHECK(!hlsl_color_packet_orders_product(ctx, body.first));
+        body.instructions[body.first].operands[1].register_index = 1;
+        for (int operand = 1; operand <= 2; ++operand) {
+            for (int lane = 0; lane < 4; ++lane) {
+                uint8_t *component = body.instructions[body.first].operands[operand].swizzle + lane;
+                const uint8_t saved = *component;
+                *component = (saved + 1u) % 4u;
+                CHECK(!hlsl_color_packet_orders_product(ctx, body.first));
+                *component = saved;
+            }
+        }
+        body.instructions[body.first].precise_mask = 1;
+        CHECK(!hlsl_color_packet_orders_product(ctx, body.first));
+        body.instructions[body.first].precise_mask = 0;
+    }
     CHECK(hlsl_color_packet_prepare(ctx));
-    CHECK((ctx->color_packet_plan != NULL) == (kind == CASE_PACKET));
+    CHECK((ctx->color_packet_plan != NULL) == packet);
     DXBCOperand input = tuple(0, 0xe4u);
     DXBCOperand mapped;
     int mask = 240;
     ctx->current_instruction_index = body.first;
     CHECK(hlsl_color_packet_operand(ctx, &input, &mask, &mapped) == 0);
     hlsl_color_packet_begin(ctx);
-    CHECK(hlsl_color_packet_operand(ctx, &input, &mask, &mapped) == (kind == CASE_PACKET ? 1 : 0));
-    if (kind == CASE_PACKET) {
+    CHECK(hlsl_color_packet_operand(ctx, &input, &mask, &mapped) == (packet ? 1 : 0));
+    if (packet) {
         CHECK(mapped.swizzle[0] == 3 && mapped.swizzle[1] == 0 && !hlsl_color_packet_prepare(ctx));
         ctx->current_instruction_index = body.first - 1;
         CHECK(hlsl_color_packet_operand(ctx, &input, &mask, &mapped) == 0);
@@ -366,14 +413,15 @@ static bool check_case(unsigned model, PacketCase kind) {
     StringBuilder source;
     sb_init(&source);
     CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
-    CHECK((strstr(source.buf, "r0.wxyz =") != NULL) == (kind == CASE_PACKET));
+    CHECK((strstr(source.buf, "r0.wxyz =") != NULL) == packet);
+    CHECK((strstr(source.buf, "(r0).xzwy =") != NULL) == (kind == CASE_ORDERED_PRODUCT));
     CHECK(quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
     sb_free(&source);
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
 }
 
-static bool check_declarations(unsigned model, unsigned mutation) {
+static bool check_declarations(unsigned model, unsigned mutation, bool three_exports) {
     char path[1024];
     snprintf(path,
         sizeof(path),
@@ -383,7 +431,7 @@ static bool check_declarations(unsigned model, unsigned mutation) {
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
     Body body;
-    CHECK(make_body(&fixture.program, CASE_PACKET, &body));
+    CHECK(make_body(&fixture.program, three_exports ? CASE_THREE_EXPORTS : CASE_PACKET, &body));
     if (mutation == 1) {
         body.instructions[body.exports + 1].operands[1] = buffer(0, 0);
     } else if (mutation == 2) {
@@ -451,13 +499,14 @@ int main(void) {
         return 1;
     }
     for (unsigned model = 4; model <= 5; ++model) {
-        for (PacketCase kind = CASE_PACKET; kind <= CASE_OTHER_OUTPUT; ++kind) {
+        for (PacketCase kind = CASE_PACKET; kind <= CASE_THREE_EXPORTS; ++kind) {
             if (!check_case(model, kind)) {
                 return 1;
             }
         }
         for (unsigned mutation = 0; mutation <= 4; ++mutation) {
-            if (!check_declarations(model, mutation)) {
+            if (!check_declarations(model, mutation, false) ||
+                !check_declarations(model, mutation, true)) {
                 return 1;
             }
         }
