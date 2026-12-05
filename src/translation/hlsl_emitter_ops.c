@@ -258,8 +258,13 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     bool is_signed_comparison = is_signed_int_op(inst->opcode);
     bool is_unsigned_comparison = is_unsigned_int_op(inst->opcode);
 
+    /* Conditional flow tests raw bits. A float roundtrip lets FXC fold
+     * small integer masks as subnormal floating-point predicates. */
+    const bool raw_predicate =
+        inst->opcode == USIL_OP_IF || inst->opcode == USIL_OP_BREAKC ||
+        inst->opcode == USIL_OP_CONTINUEC || inst->opcode == USIL_OP_DISCARD;
     bool isInt =
-        (inst->opcode == USIL_OP_AND) || (inst->opcode == USIL_OP_OR) ||
+        raw_predicate || (inst->opcode == USIL_OP_AND) || (inst->opcode == USIL_OP_OR) ||
         (inst->opcode == USIL_OP_XOR) || (inst->opcode == USIL_OP_NOT) ||
         (inst->opcode == USIL_OP_ISHL) || (inst->opcode == USIL_OP_ISHR) ||
         (inst->opcode == USIL_OP_USHR) || (inst->opcode == USIL_OP_UBFE) ||
@@ -278,7 +283,7 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         is_signed_comparison || is_unsigned_comparison;
 
     bool isUint =
-        (inst->opcode == USIL_OP_AND) || (inst->opcode == USIL_OP_OR) ||
+        raw_predicate || (inst->opcode == USIL_OP_AND) || (inst->opcode == USIL_OP_OR) ||
         (inst->opcode == USIL_OP_XOR) || (inst->opcode == USIL_OP_NOT) ||
         (inst->opcode == USIL_OP_USHR) || (inst->opcode == USIL_OP_UBFE) ||
         (inst->opcode == USIL_OP_BFI) ||
