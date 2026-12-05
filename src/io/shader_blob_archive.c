@@ -42,6 +42,7 @@ typedef struct {
     uint32_t stage_count;
     uint64_t total_decompressed_bytes;
     bool has_packed_blob;
+    bool has_stage_count;
 } ShaderBlobArchiveLayout;
 
 typedef struct {
@@ -80,104 +81,119 @@ static bool shader_blob_segment_info(
     return true;
 }
 
-static bool shader_blob_archive_layout_init(
-    const TypeTreeValue* shader_value, int platform,
-    ShaderBlobArchiveLayout* layout) {
-    if (!shader_value || !layout) return false;
+static bool shader_blob_stage_count(const TypeTreeValue *shader_value,
+    int platform_count,
+    int platform_index,
+    ShaderBlobArchiveProfile profile,
+    uint32_t *stage_count,
+    bool *has_stage_count) {
+    const TypeTreeValue *field = typetree_find_child(shader_value, "stageCounts");
+    if (profile == SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1) {
+        if (field) {
+            return false;
+        }
+        *stage_count = 0U;
+        *has_stage_count = false;
+        return true;
+    }
+    if (profile != SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2021_3) {
+        return false;
+    }
+    const TypeTreeValue *array = typetree_get_array(field);
+    uint64_t count = 0U;
+    if (!value_array_is_values(array) || array->array_val.count != platform_count ||
+        !typetree_array_get_uint(array, platform_index, &count) || count > UINT32_MAX) {
+        return false;
+    }
+    *stage_count = (uint32_t)count;
+    *has_stage_count = true;
+    return true;
+}
+
+static bool shader_blob_archive_layout_init(const TypeTreeValue *shader_value,
+    int platform,
+    ShaderBlobArchiveProfile profile,
+    ShaderBlobArchiveLayout *layout) {
+    if (!shader_value || !layout) {
+        return false;
+    }
     memset(layout, 0, sizeof(*layout));
 
-    /* Unity 2021.3 Shader::Transfer owns these archive planes at the Shader
+    /* Supported Shader::Transfer layouts own these archive planes at the Shader
      * root.  m_ParsedForm is a different SerializedShader authority and must
      * never be searched as a fallback or mixed with root fields. */
-    const TypeTreeValue* platforms =
-        typetree_find_child(shader_value, "platforms");
-    const TypeTreeValue* offsets =
-        typetree_find_child(shader_value, "offsets");
-    const TypeTreeValue* compressed_lengths =
+    const TypeTreeValue *platforms = typetree_find_child(shader_value, "platforms");
+    const TypeTreeValue *offsets = typetree_find_child(shader_value, "offsets");
+    const TypeTreeValue *compressed_lengths =
         typetree_find_child(shader_value, "compressedLengths");
-    const TypeTreeValue* decompressed_lengths =
+    const TypeTreeValue *decompressed_lengths =
         typetree_find_child(shader_value, "decompressedLengths");
-    const TypeTreeValue* compressed_blob =
-        typetree_find_child(shader_value, "compressedBlob");
-    const TypeTreeValue* stage_counts =
-        typetree_find_child(shader_value, "stageCounts");
+    const TypeTreeValue *compressed_blob = typetree_find_child(shader_value, "compressedBlob");
     int platform_index = find_platform_index(platforms, platform);
-    if (platform_index < 0 || !offsets || !compressed_lengths ||
-        !decompressed_lengths || !compressed_blob || !stage_counts) {
+    if (platform_index < 0 || !offsets || !compressed_lengths || !decompressed_lengths ||
+        !compressed_blob) {
         return false;
     }
 
-    const TypeTreeValue* offsets_outer = typetree_get_array(offsets);
-    const TypeTreeValue* compressed_outer =
-        typetree_get_array(compressed_lengths);
-    const TypeTreeValue* decompressed_outer =
-        typetree_get_array(decompressed_lengths);
-    const TypeTreeValue* blob_array = typetree_get_array(compressed_blob);
-    const TypeTreeValue* platforms_array = typetree_get_array(platforms);
-    const TypeTreeValue* stage_counts_array =
-        typetree_get_array(stage_counts);
-    if (!value_array_is_values(platforms_array) ||
-        !value_array_is_values(offsets_outer) ||
-        !value_array_is_values(compressed_outer) ||
-        !value_array_is_values(decompressed_outer) ||
-        !value_array_is_values(stage_counts_array) || !blob_array ||
-        offsets_outer->array_val.count != platforms_array->array_val.count ||
-        compressed_outer->array_val.count !=
-            platforms_array->array_val.count ||
-        decompressed_outer->array_val.count !=
-            platforms_array->array_val.count ||
-        stage_counts_array->array_val.count !=
-            platforms_array->array_val.count ||
+    const TypeTreeValue *offsets_outer = typetree_get_array(offsets);
+    const TypeTreeValue *compressed_outer = typetree_get_array(compressed_lengths);
+    const TypeTreeValue *decompressed_outer = typetree_get_array(decompressed_lengths);
+    const TypeTreeValue *blob_array = typetree_get_array(compressed_blob);
+    const TypeTreeValue *platforms_array = typetree_get_array(platforms);
+    if (!value_array_is_values(platforms_array) || !value_array_is_values(offsets_outer) ||
+        !value_array_is_values(compressed_outer) || !value_array_is_values(decompressed_outer) ||
+        !blob_array || offsets_outer->array_val.count != platforms_array->array_val.count ||
+        compressed_outer->array_val.count != platforms_array->array_val.count ||
+        decompressed_outer->array_val.count != platforms_array->array_val.count ||
         platform_index >= offsets_outer->array_val.count ||
         platform_index >= compressed_outer->array_val.count ||
-        platform_index >= decompressed_outer->array_val.count ||
-        platform_index >= stage_counts_array->array_val.count) {
+        platform_index >= decompressed_outer->array_val.count) {
         return false;
     }
 
-    uint64_t stage_count = 0U;
-    if (!typetree_array_get_uint(stage_counts_array, platform_index,
-                                 &stage_count) ||
-        stage_count > UINT32_MAX) {
+    if (!shader_blob_stage_count(shader_value,
+            platforms_array->array_val.count,
+            platform_index,
+            profile,
+            &layout->stage_count,
+            &layout->has_stage_count)) {
         return false;
     }
 
-    layout->platform_offsets = typetree_get_array(
-        &offsets_outer->array_val.elements[platform_index]);
-    layout->platform_compressed = typetree_get_array(
-        &compressed_outer->array_val.elements[platform_index]);
-    layout->platform_decompressed = typetree_get_array(
-        &decompressed_outer->array_val.elements[platform_index]);
+    layout->platform_offsets =
+        typetree_get_array(&offsets_outer->array_val.elements[platform_index]);
+    layout->platform_compressed =
+        typetree_get_array(&compressed_outer->array_val.elements[platform_index]);
+    layout->platform_decompressed =
+        typetree_get_array(&decompressed_outer->array_val.elements[platform_index]);
     if (!value_array_is_values(layout->platform_offsets) ||
         !value_array_is_values(layout->platform_compressed) ||
         !value_array_is_values(layout->platform_decompressed) ||
-        layout->platform_offsets->array_val.count !=
-            layout->platform_compressed->array_val.count ||
+        layout->platform_offsets->array_val.count != layout->platform_compressed->array_val.count ||
         layout->platform_offsets->array_val.count !=
             layout->platform_decompressed->array_val.count ||
         layout->platform_offsets->array_val.count <= 0) {
         return false;
     }
 
-    if (blob_array->array_val.count < 0) return false;
+    if (blob_array->array_val.count < 0) {
+        return false;
+    }
     layout->blob_array = blob_array;
     layout->blob_length = (size_t)blob_array->array_val.count;
     size_t packed_blob_length = 0U;
-    layout->has_packed_blob = typetree_get_byte_span(
-        blob_array, &layout->packed_blob, &packed_blob_length);
-    if (layout->has_packed_blob &&
-        packed_blob_length != layout->blob_length) {
+    layout->has_packed_blob =
+        typetree_get_byte_span(blob_array, &layout->packed_blob, &packed_blob_length);
+    if (layout->has_packed_blob && packed_blob_length != layout->blob_length) {
         return false;
     }
     layout->segment_count = layout->platform_offsets->array_val.count;
-    layout->stage_count = (uint32_t)stage_count;
 
     uint64_t total_decompressed_bytes = 0U;
     for (int i = 0; i < layout->segment_count; ++i) {
         ShaderBlobSegmentInfo segment;
         if (!shader_blob_segment_info(layout, i, &segment) ||
-            UINT64_MAX - total_decompressed_bytes <
-                segment.decompressed_length) {
+            UINT64_MAX - total_decompressed_bytes < segment.decompressed_length) {
             return false;
         }
         total_decompressed_bytes += segment.decompressed_length;
@@ -273,34 +289,44 @@ static bool shader_blob_validate_entries(
     return true;
 }
 
-bool shader_blob_archive_inspect(const TypeTreeValue* shader_value,
-                                 int platform,
-                                 ShaderBlobArchiveInfo* info) {
-    if (!shader_value || !info) return false;
+bool shader_blob_archive_inspect_with_profile(const TypeTreeValue *shader_value,
+    int platform,
+    ShaderBlobArchiveProfile profile,
+    ShaderBlobArchiveInfo *info) {
+    if (!shader_value || !info) {
+        return false;
+    }
     ShaderBlobArchiveLayout layout;
-    if (!shader_blob_archive_layout_init(shader_value, platform, &layout)) {
+    if (!shader_blob_archive_layout_init(shader_value, platform, profile, &layout)) {
         return false;
     }
 
     int entry_count = 0;
     for (int i = 0; i < layout.segment_count; ++i) {
         ShaderBlobSegmentInfo segment;
-        if (!shader_blob_segment_info(&layout, i, &segment)) return false;
-        uint8_t* decompressed = mem_alloc(segment.decompressed_length);
-        if (!decompressed) return false;
-        bool valid = shader_blob_decompress_segment(
-            &layout, &segment, decompressed);
+        if (!shader_blob_segment_info(&layout, i, &segment)) {
+            return false;
+        }
+        uint8_t *decompressed = mem_alloc(segment.decompressed_length);
+        if (!decompressed) {
+            return false;
+        }
+        bool valid = shader_blob_decompress_segment(&layout, &segment, decompressed);
         if (valid && i == 0) {
             size_t table_end = 0U;
             valid = shader_blob_entry_table_header(
-                        decompressed, segment.decompressed_length,
-                        &entry_count, &table_end) &&
-                    shader_blob_validate_entries(
-                        &layout, decompressed, segment.decompressed_length,
-                        entry_count, table_end, NULL);
+                        decompressed, segment.decompressed_length, &entry_count, &table_end) &&
+                    shader_blob_validate_entries(&layout,
+                        decompressed,
+                        segment.decompressed_length,
+                        entry_count,
+                        table_end,
+                        NULL);
         }
         mem_free(decompressed, segment.decompressed_length);
-        if (!valid) return false;
+        if (!valid) {
+            return false;
+        }
     }
 
     ShaderBlobArchiveInfo candidate;
@@ -308,6 +334,7 @@ bool shader_blob_archive_inspect(const TypeTreeValue* shader_value,
     candidate.segment_count = (size_t)layout.segment_count;
     candidate.stage_count = layout.stage_count;
     candidate.total_decompressed_bytes = layout.total_decompressed_bytes;
+    candidate.has_stage_count = layout.has_stage_count;
     *info = candidate;
     return true;
 }
@@ -334,35 +361,37 @@ void shader_blob_archive_close(ShaderBlobArchive* archive) {
     memset(archive, 0, sizeof(*archive));
 }
 
-bool shader_blob_archive_open(const TypeTreeValue* shader_value,
-                              int platform,
-                              ShaderBlobArchive* archive) {
-    if (!shader_value || !archive) return false;
+bool shader_blob_archive_open_with_profile(const TypeTreeValue *shader_value,
+    int platform,
+    ShaderBlobArchiveProfile profile,
+    ShaderBlobArchive *archive) {
+    if (!archive) {
+        return false;
+    }
     memset(archive, 0, sizeof(*archive));
+    if (!shader_value) {
+        return false;
+    }
 
     ShaderBlobArchiveLayout layout;
-    if (!shader_blob_archive_layout_init(shader_value, platform, &layout) ||
+    if (!shader_blob_archive_layout_init(shader_value, platform, profile, &layout) ||
+        dxbc_size_multiply_overflows((size_t)layout.segment_count, sizeof(*archive->segments)) ||
         dxbc_size_multiply_overflows(
-            (size_t)layout.segment_count, sizeof(*archive->segments)) ||
-        dxbc_size_multiply_overflows(
-            (size_t)layout.segment_count,
-            sizeof(*archive->segment_lengths))) {
+            (size_t)layout.segment_count, sizeof(*archive->segment_lengths))) {
         return false;
     }
 
     archive->segment_count = layout.segment_count;
-    archive->segments = mem_alloc(
-        (size_t)archive->segment_count * sizeof(*archive->segments));
+    archive->segments = mem_alloc((size_t)archive->segment_count * sizeof(*archive->segments));
     if (archive->segments) {
-        memset(archive->segments, 0,
-               (size_t)archive->segment_count * sizeof(*archive->segments));
+        memset(archive->segments, 0, (size_t)archive->segment_count * sizeof(*archive->segments));
     }
-    archive->segment_lengths = mem_alloc(
-        (size_t)archive->segment_count * sizeof(*archive->segment_lengths));
+    archive->segment_lengths =
+        mem_alloc((size_t)archive->segment_count * sizeof(*archive->segment_lengths));
     if (archive->segment_lengths) {
-        memset(archive->segment_lengths, 0,
-               (size_t)archive->segment_count *
-                   sizeof(*archive->segment_lengths));
+        memset(archive->segment_lengths,
+            0,
+            (size_t)archive->segment_count * sizeof(*archive->segment_lengths));
     }
     if (!archive->segments || !archive->segment_lengths) {
         shader_blob_archive_close(archive);
@@ -381,42 +410,55 @@ bool shader_blob_archive_open(const TypeTreeValue* shader_value,
             shader_blob_archive_close(archive);
             return false;
         }
-        if (!shader_blob_decompress_segment(
-                &layout, &segment, archive->segments[i])) {
+        if (!shader_blob_decompress_segment(&layout, &segment, archive->segments[i])) {
             shader_blob_archive_close(archive);
             return false;
         }
     }
 
     size_t table_end = 0U;
-    if (!shader_blob_entry_table_header(
-            archive->segments[0], (size_t)archive->segment_lengths[0],
-            &archive->entry_count, &table_end)) {
+    if (!shader_blob_entry_table_header(archive->segments[0],
+            (size_t)archive->segment_lengths[0],
+            &archive->entry_count,
+            &table_end)) {
         shader_blob_archive_close(archive);
         return false;
     }
     if (archive->entry_count > 0) {
-        if (dxbc_size_multiply_overflows(
-                (size_t)archive->entry_count, sizeof(*archive->entries))) {
+        if (dxbc_size_multiply_overflows((size_t)archive->entry_count, sizeof(*archive->entries))) {
             shader_blob_archive_close(archive);
             return false;
         }
-        archive->entries = mem_alloc(
-            (size_t)archive->entry_count * sizeof(*archive->entries));
+        archive->entries = mem_alloc((size_t)archive->entry_count * sizeof(*archive->entries));
         if (!archive->entries) {
             shader_blob_archive_close(archive);
             return false;
         }
     }
-    if (!shader_blob_validate_entries(
-            &layout, archive->segments[0],
-            (size_t)archive->segment_lengths[0], archive->entry_count,
-            table_end, archive->entries)) {
+    if (!shader_blob_validate_entries(&layout,
+            archive->segments[0],
+            (size_t)archive->segment_lengths[0],
+            archive->entry_count,
+            table_end,
+            archive->entries)) {
         shader_blob_archive_close(archive);
         return false;
     }
     archive->stage_count = layout.stage_count;
+    archive->has_stage_count = layout.has_stage_count;
     return true;
+}
+
+bool shader_blob_archive_inspect(
+    const TypeTreeValue *shader_value, int platform, ShaderBlobArchiveInfo *info) {
+    return shader_blob_archive_inspect_with_profile(
+        shader_value, platform, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2021_3, info);
+}
+
+bool shader_blob_archive_open(
+    const TypeTreeValue *shader_value, int platform, ShaderBlobArchive *archive) {
+    return shader_blob_archive_open_with_profile(
+        shader_value, platform, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2021_3, archive);
 }
 
 bool shader_blob_archive_get(const ShaderBlobArchive* archive,

@@ -154,6 +154,7 @@ static int test_shader_blob_archive(void) {
     CHECK(packed_archive.segment_count == 1);
     CHECK(packed_archive.entry_count == 1);
     CHECK(packed_archive.stage_count == 6);
+    CHECK(packed_archive.has_stage_count);
     const uint8_t* archive_payload = NULL;
     size_t archive_payload_size = 0;
     CHECK(shader_blob_archive_get(&packed_archive, 0, &archive_payload,
@@ -164,11 +165,12 @@ static int test_shader_blob_archive(void) {
     CHECK(g_allocated_bytes == baseline_bytes);
     CHECK(g_allocations_count == baseline_allocations);
 
-    ShaderBlobArchiveInfo archive_info = {99U, 98U, 97U, 96U};
+    ShaderBlobArchiveInfo archive_info = {99U, 98U, 97U, 96U, false};
     CHECK(shader_blob_archive_inspect(&shader_root, 4, &archive_info));
     CHECK(archive_info.entry_count == 1U);
     CHECK(archive_info.segment_count == 1U);
     CHECK(archive_info.stage_count == 6U);
+    CHECK(archive_info.has_stage_count);
     CHECK(archive_info.total_decompressed_bytes ==
           sizeof(decompressed_segment));
     CHECK(g_allocated_bytes == baseline_bytes);
@@ -182,7 +184,66 @@ static int test_shader_blob_archive(void) {
     shader_fields[5].name = "";
     CHECK(!shader_blob_archive_open(&shader_root, 4,
                                     &conflicting_authority));
+    /* Legacy admission is explicit and preserves absence rather than claiming
+     * that the source stored a zero. A nested count remains irrelevant. */
+    CHECK(shader_blob_archive_open_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &conflicting_authority));
+    CHECK(!conflicting_authority.has_stage_count);
+    CHECK(conflicting_authority.stage_count == 0U);
+    CHECK(shader_blob_archive_get(
+        &conflicting_authority, 0, &archive_payload, &archive_payload_size));
+    CHECK(archive_payload_size == 4U);
+    CHECK(memcmp(archive_payload, "DXBC", 4U) == 0);
+    shader_blob_archive_close(&conflicting_authority);
+    CHECK(shader_blob_archive_inspect_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &archive_info));
+    CHECK(!archive_info.has_stage_count);
+    CHECK(archive_info.stage_count == 0U);
+    CHECK(archive_info.entry_count == 1U);
+    CHECK(archive_info.segment_count == 1U);
+    CHECK(archive_info.total_decompressed_bytes == sizeof(decompressed_segment));
+
+    ShaderBlobArchiveInfo legacy_unchanged = {31U, 32U, 33U, 34U, true};
+    CHECK(!shader_blob_archive_inspect(&shader_root, 4, &legacy_unchanged));
+    CHECK(legacy_unchanged.entry_count == 31U);
+    CHECK(legacy_unchanged.segment_count == 32U);
+    CHECK(legacy_unchanged.stage_count == 33U);
+    CHECK(legacy_unchanged.total_decompressed_bytes == 34U);
+    CHECK(legacy_unchanged.has_stage_count);
+    CHECK(!shader_blob_archive_open_with_profile(
+        &shader_root, 4, (ShaderBlobArchiveProfile)0, &conflicting_authority));
+    CHECK(!shader_blob_archive_inspect_with_profile(
+        &shader_root, 4, (ShaderBlobArchiveProfile)99, &legacy_unchanged));
+    CHECK(legacy_unchanged.stage_count == 33U);
+    CHECK(legacy_unchanged.has_stage_count);
+
+    /* The selected profile still validates the shared compressed stream and
+     * twelve-byte entry ranges. It never falls back to eight-byte entries. */
+    compressed_segment[6] = 12U;
+    CHECK(!shader_blob_archive_open_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &conflicting_authority));
+    CHECK(!shader_blob_archive_inspect_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &legacy_unchanged));
+    CHECK(legacy_unchanged.stage_count == 33U);
+    CHECK(legacy_unchanged.has_stage_count);
+    compressed_segment[6] = 16U;
+    decompressed_length_values[0].int_val++;
+    CHECK(!shader_blob_archive_open_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &conflicting_authority));
+    decompressed_length_values[0].int_val--;
+
     shader_fields[5].name = "stageCounts";
+    CHECK(!shader_blob_archive_open_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &conflicting_authority));
+    CHECK(!shader_blob_archive_inspect_with_profile(
+        &shader_root, 4, SHADER_BLOB_ARCHIVE_PROFILE_UNITY_2019_4_31F1, &legacy_unchanged));
+    CHECK(legacy_unchanged.stage_count == 33U);
+    CHECK(legacy_unchanged.has_stage_count);
+    stage_count_values[0].int_val = 0;
+    CHECK(shader_blob_archive_inspect(&shader_root, 4, &archive_info));
+    CHECK(archive_info.has_stage_count);
+    CHECK(archive_info.stage_count == 0U);
+    stage_count_values[0].int_val = 6;
     CHECK(g_allocated_bytes == baseline_bytes);
     CHECK(g_allocations_count == baseline_allocations);
 
@@ -196,8 +257,7 @@ static int test_shader_blob_archive(void) {
 
     shader_fields[5].array_val.count = 0;
     ShaderBlobArchive mismatched_stage_counts;
-    CHECK(!shader_blob_archive_open(&shader_root, 4,
-                                    &mismatched_stage_counts));
+    CHECK(!shader_blob_archive_open(&shader_root, 4, &mismatched_stage_counts));
     CHECK(g_allocated_bytes == baseline_bytes);
     CHECK(g_allocations_count == baseline_allocations);
     shader_fields[5].array_val.count = 1;
@@ -252,12 +312,13 @@ static int test_shader_blob_archive(void) {
     shader_fields[4].array_val.count = (int)sizeof(two_segment_blob);
     shader_fields[4].array_val.packed_bytes = two_segment_blob;
 
-    ShaderBlobArchiveInfo unchanged_info = {41U, 42U, 43U, 44U};
+    ShaderBlobArchiveInfo unchanged_info = {41U, 42U, 43U, 44U, true};
     CHECK(!shader_blob_archive_inspect(&shader_root, 4, &unchanged_info));
     CHECK(unchanged_info.entry_count == 41U);
     CHECK(unchanged_info.segment_count == 42U);
     CHECK(unchanged_info.stage_count == 43U);
     CHECK(unchanged_info.total_decompressed_bytes == 44U);
+    CHECK(unchanged_info.has_stage_count);
     ShaderBlobArchive malformed_later_archive;
     CHECK(!shader_blob_archive_open(
         &shader_root, 4, &malformed_later_archive));
@@ -291,6 +352,7 @@ static int test_shader_blob_archive(void) {
     CHECK(archive_info.entry_count == 1U);
     CHECK(archive_info.segment_count == 1U);
     CHECK(archive_info.stage_count == 6U);
+    CHECK(archive_info.has_stage_count);
     CHECK(archive_info.total_decompressed_bytes ==
           sizeof(decompressed_segment));
     CHECK(g_allocated_bytes == baseline_bytes);
