@@ -1622,6 +1622,169 @@ static int literal_fog_final_blend_graph(USILInstruction code[32]) {
     return count;
 }
 
+static int masked_derivative_graph(USILInstruction code[32]) {
+    initialize_register(code, 0);
+    initialize_register(code + 1, 2);
+    initialize_register(code + 2, 3);
+    initialize_register(code + 3, 4);
+    code[4] = operation(USIL_OP_AND,
+        3,
+        temporary(0, 48, "xyzw"),
+        temporary(0, 0, "xyxx"),
+        temporary(2, 0, "zzzz"),
+        (DXBCOperand){0});
+    code[5] = operation(USIL_OP_ADD,
+        3,
+        temporary(0, 128, "xyzw"),
+        temporary(0, 0, "yyyy"),
+        literal(0xbe800000, 0, 0, 0, true),
+        (DXBCOperand){0});
+    code[6] = operation(USIL_OP_DERIV_RTX_COARSE,
+        2,
+        temporary(1, 16, "xyzw"),
+        temporary(0, 0, "yyyy"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[7] = operation(USIL_OP_DERIV_RTY_COARSE,
+        2,
+        temporary(0, 32, "xyzw"),
+        temporary(0, 0, "yyyy"),
+        (DXBCOperand){0},
+        (DXBCOperand){0});
+    code[8] = operation(USIL_OP_ADD,
+        3,
+        temporary(0, 32, "xyzw"),
+        absolute(temporary(1, 0, "xxxx")),
+        absolute(temporary(0, 0, "yyyy")),
+        (DXBCOperand){0});
+    code[9] = operation(USIL_OP_MUL,
+        3,
+        temporary(3, 112, "xyzw"),
+        temporary(3, 0, "xyzx"),
+        temporary(0, 0, "yyyy"),
+        (DXBCOperand){0});
+    code[10] = operation(USIL_OP_MAD,
+        4,
+        temporary(3, 112, "xyzw"),
+        temporary(4, 0, "xyzx"),
+        temporary(4, 0, "xyzx"),
+        temporary(3, 0, "xyzx"));
+    code[11] = operation(USIL_OP_MUL,
+        3,
+        temporary(0, 112, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        temporary(3, 0, "xyzx"),
+        (DXBCOperand){0});
+    code[12].opcode = USIL_OP_RET;
+    return 13;
+}
+
+static bool masked_derivative_rejected(USILProgram *graph) {
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(graph);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    DXBCOperand value = {.register_index = 123};
+    DXBCOperand mask = {.register_index = 124};
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask) && value.register_index == 123 &&
+          mask.register_index == 124);
+    test_hlsl_analysis_destroy(ctx);
+    return true;
+}
+
+static bool check_masked_derivative(const USILProgram *parsed) {
+    USILInstruction code[32] = {0};
+    USILProgram graph = *parsed;
+    graph.instructions = code;
+    graph.instruction_count = masked_derivative_graph(code);
+    graph.instruction_alloc = 32;
+    graph.temp_count = 8;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&graph);
+    CHECK(ctx);
+    ctx->use_uint_temps = true;
+    DXBCOperand value = {.register_index = 123};
+    DXBCOperand mask = {.register_index = 124};
+    CHECK(!hlsl_scalar_lifetime_mask(NULL, 10, &value, &mask));
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, -1, &value, &mask));
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, graph.instruction_count, &value, &mask));
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, NULL, &mask));
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, NULL));
+    CHECK(value.register_index == 123 && mask.register_index == 124);
+    CHECK(hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+    CHECK(value.register_index == 0 && value.destination_mask == 16 && mask.register_index == 2 &&
+          mask.destination_mask == 64);
+    ctx->use_uint_temps = false;
+    CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+    ctx->use_uint_temps = true;
+    for (int node = 4; node <= 11; ++node) {
+        ctx->skip_instruction[node] = true;
+        CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+        ctx->skip_instruction[node] = false;
+        code[node].precise_mask = 1;
+        CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+        code[node].precise_mask = 0;
+        const int block = ctx->cfg.instruction_block[node];
+        ctx->cfg.instruction_block[node] = -1;
+        CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+        ctx->cfg.instruction_block[node] = block;
+    }
+    const int checked[] = {4, 5, 6, 7, 10, 11};
+    for (unsigned entry = 0; entry < sizeof(checked) / sizeof(*checked); ++entry) {
+        USILInstruction *node = code + checked[entry];
+        node->saturate = true;
+        CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+        node->saturate = false;
+        for (int operand = 0; operand < node->operand_count; ++operand) {
+            node->operands[operand].min_precision = 1;
+            CHECK(!hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+            node->operands[operand].min_precision = 0;
+        }
+    }
+    CHECK(hlsl_scalar_lifetime_mask(ctx, 10, &value, &mask));
+    test_hlsl_analysis_destroy(ctx);
+
+    /* Rebuild SSA for each changed identity or intervening write. */
+    const int changed_nodes[] = {4, 5, 6, 7, 9, 10, 11, 11};
+    const int changed_operands[] = {2, 1, 1, 1, 0, 0, 1, 2};
+    const DXBCOperand replacements[] = {temporary(2, 0, "xyzw"),
+        temporary(0, 0, "xxxx"),
+        temporary(0, 0, "xxxx"),
+        temporary(0, 0, "xxxx"),
+        temporary(2, 112, "xyzw"),
+        temporary(2, 112, "xyzw"),
+        temporary(0, 0, "yyyy"),
+        temporary(4, 0, "xyzx")};
+    for (unsigned entry = 0; entry < sizeof(changed_nodes) / sizeof(*changed_nodes); ++entry) {
+        DXBCOperand *operand = &code[changed_nodes[entry]].operands[changed_operands[entry]];
+        const DXBCOperand saved = *operand;
+        *operand = replacements[entry];
+        CHECK(masked_derivative_rejected(&graph));
+        *operand = saved;
+    }
+    const USILInstruction initialized = code[1];
+    code[1].operands[0] = temporary(6, 240, "xyzw");
+    CHECK(masked_derivative_rejected(&graph));
+    code[1] = initialized;
+    for (unsigned readable = 0; readable < 2; ++readable) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        options.mode = readable ? HLSL_EMIT_MODE_READABLE : HLSL_EMIT_MODE_RECOMPILE;
+        HLSLSourceQualityResult quality;
+        options.source_quality = &quality;
+        StringBuilder source;
+        StringBuilder repeated;
+        sb_init(&source);
+        sb_init(&repeated);
+        CHECK(hlsl_emit_with_options(&graph, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "r0.x = r0.x | (r0.x & r2.z);"));
+        CHECK(
+            quality.classification != HLSL_SOURCE_QUALITY_CLEAN && quality.counts.incomplete_units);
+        CHECK(hlsl_emit_with_options(&graph, &repeated, NULL, NULL, NULL, &options));
+        CHECK(source.len == repeated.len && !strcmp(source.buf, repeated.buf));
+        sb_free(&repeated);
+        sb_free(&source);
+    }
+    return true;
+}
+
 static bool check_graphs(unsigned model) {
     char path[1024];
     const int length = snprintf(path,
@@ -1632,6 +1795,7 @@ static bool check_graphs(unsigned model) {
     CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(check_masked_derivative(&fixture.program));
     /* These hand-authored IR graphs exercise recognizers with a parsed stage
      * contract. They are not counted as native compiler roundtrip evidence. */
     const GraphCase cases[] = {{hlsl_product_order_reverses_response_clamp, response_graph, 13, 12},

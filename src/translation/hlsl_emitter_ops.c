@@ -1150,6 +1150,23 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
     }
 
     DXBCOperand preserved;
+    DXBCOperand retained_mask;
+    if (hlsl_scalar_lifetime_mask(ctx, i, &preserved, &retained_mask) &&
+        hlsl_operand_backing_storage(ctx, &preserved, preserved.destination_mask, true) ==
+            HLSL_BACKING_STORAGE_UINT &&
+        hlsl_operand_backing_storage(ctx, &retained_mask, retained_mask.destination_mask, true) ==
+            HLSL_BACKING_STORAGE_UINT) {
+      char value[128];
+      char mask[128];
+      format_native_dest_operand_hlsl(ctx, &preserved, preserved.destination_mask, false,
+                                      value, sizeof(value));
+      format_native_dest_operand_hlsl(ctx, &retained_mask, retained_mask.destination_mask, false,
+                                      mask, sizeof(mask));
+      /* Unsigned absorption is an identity for every bit pattern. The retained
+       * mask preserves FXC's allocation across the derivative interval. */
+      sb_append_spaces(sb, ctx->indent);
+      sb_appendf(sb, "%s = %s | (%s & %s);\n", value, value, value, mask);
+    }
     if ((hlsl_scalar_lifetime_fence(ctx, i, &preserved) ||
          hlsl_product_order_normal_weight(ctx, i, &preserved) ||
          hlsl_product_order_light_intensity(ctx, i, &preserved) ||

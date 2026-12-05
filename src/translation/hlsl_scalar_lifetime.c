@@ -318,3 +318,107 @@ bool hlsl_scalar_lifetime_fence(HLSLEmitterContext *ctx, int index, DXBCOperand 
     }
     return false;
 }
+
+bool hlsl_scalar_lifetime_mask(
+    HLSLEmitterContext *ctx, int index, DXBCOperand *preserved, DXBCOperand *mask) {
+    if (!preserved || !mask || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps ||
+        index < 0 || index >= ctx->program->instruction_count - 1 ||
+        !instruction(ctx, index, USIL_OP_MAD, 4, 3, -1) ||
+        !instruction(ctx, index + 1, USIL_OP_MUL, 3, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *color = ctx->program->instructions + index;
+    const USILInstruction *product = color + 1;
+    if (color->operands[0].destination_mask != 112 ||
+        product->operands[0].destination_mask != 112) {
+        return false;
+    }
+    HLSLScalarValue retained;
+    if (!hlsl_scalar_value(ctx, index + 1, 1, 0, &retained) || retained.variable < 0) {
+        return false;
+    }
+    const int masked = ctx->ssa.ssa_var_defs[retained.variable];
+    if (masked < 0 || masked > index - 4 || index - masked > 32 ||
+        !instruction(ctx, masked, USIL_OP_AND, 3, 2, -1) ||
+        !instruction(ctx, masked + 1, USIL_OP_ADD, 3, 1, -1) ||
+        !instruction(ctx, masked + 2, USIL_OP_DERIV_RTX_COARSE, 2, 1, -1) ||
+        !instruction(ctx, masked + 3, USIL_OP_DERIV_RTY_COARSE, 2, 1, -1)) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        HLSLScalarValue input;
+        if (!source_equals(ctx, index + 1, 1, lane, &retained) ||
+            !hlsl_scalar_value(ctx, index + 1, 2, lane, &input) || input.variable < 0 ||
+            ctx->ssa.ssa_var_defs[input.variable] != index || input.component != lane ||
+            input.operand.register_index != color->operands[0].register_index) {
+            return false;
+        }
+    }
+    const USILInstruction *selection = ctx->program->instructions + masked;
+    HLSLScalarValue shared;
+    if (!hlsl_scalar_value(ctx, masked, 2, retained.component, &shared) || shared.variable < 0 ||
+        ctx->ssa.ssa_var_defs[shared.variable] < 0) {
+        return false;
+    }
+    int derivative_lane = -1;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(selection->operands[0].destination_mask & (16 << lane))) {
+            continue;
+        }
+        HLSLScalarValue input;
+        if (!source_equals(ctx, masked, 2, lane, &shared) ||
+            !hlsl_scalar_value(ctx, masked, 1, lane, &input) || input.variable < 0 ||
+            ctx->ssa.ssa_var_defs[input.variable] == HLSL_DEFINITION_UNKNOWN) {
+            return false;
+        }
+        if (lane != retained.component) {
+            derivative_lane = lane;
+        }
+    }
+    HLSLScalarValue gradient = {.operand = selection->operands[0],
+        .component = derivative_lane,
+        .variable =
+            derivative_lane < 0 ? -1 : hlsl_scalar_variable(ctx, masked, 0, derivative_lane)};
+    for (int step = 1; step <= 3; ++step) {
+        HLSLScalarValue destination;
+        if (derivative_lane < 0 || !output(ctx, masked + step, &destination) ||
+            !source_equals(ctx, masked + step, 1, destination.component, &gradient)) {
+            return false;
+        }
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    for (int node = masked; node <= index + 1; ++node) {
+        const USILInstruction *code = ctx->program->instructions + node;
+        if (block < 0 || ctx->cfg.instruction_block[node] != block || ctx->skip_instruction[node] ||
+            code->precise_mask) {
+            return false;
+        }
+        for (int operand = 0; operand < code->operand_count; ++operand) {
+            USILOperandUseInfo use;
+            if (!usil_instruction_operand_use(ctx->program, code, operand, &use)) {
+                return false;
+            }
+            const DXBCOperand *written = code->operands + operand;
+            if (node <= index && use.use == USIL_OPERAND_USE_DESTINATION &&
+                written->type == OPERAND_TYPE_TEMP &&
+                written->register_index == shared.operand.register_index &&
+                (usil_operand_destination_lane_mask(written) & (1u << shared.component))) {
+                return false;
+            }
+        }
+    }
+    const HLSLScalarValue values[] = {retained, shared};
+    for (unsigned value = 0; value < 2; ++value) {
+        const int reg = values[value].operand.register_index;
+        const int lane = values[value].component;
+        if ((ctx->has_deferred_float && ctx->has_deferred_float[reg][lane]) ||
+            (ctx->has_write_redirect && ctx->has_write_redirect[reg][lane])) {
+            return false;
+        }
+    }
+    *preserved = retained.operand;
+    preserved->destination_mask = 16 << retained.component;
+    *mask = shared.operand;
+    mask->destination_mask = 16 << shared.component;
+    return true;
+}

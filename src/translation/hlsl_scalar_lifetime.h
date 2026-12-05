@@ -11,4 +11,10 @@
  * moved, claimed, or certified. */
 bool hlsl_scalar_lifetime_fence(HLSLEmitterContext *ctx, int instruction, DXBCOperand *preserved);
 
+/* Retain a shared bit mask across a derivative interval until its independent
+ * masked factor reaches a color product. Success returns scalar destinations;
+ * failure leaves both outputs unchanged. Requires current CFG/SSA/use-def. */
+bool hlsl_scalar_lifetime_mask(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *preserved, DXBCOperand *mask);
+
 #endif
