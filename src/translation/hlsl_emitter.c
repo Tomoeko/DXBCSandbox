@@ -14,6 +14,7 @@
 #include "hlsl_color_power.h"
 #include "hlsl_color_packet.h"
 #include "hlsl_declaration_order.h"
+#include "hlsl_uv_frame.h"
 #include "hlsl_loop_counter.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
@@ -2071,6 +2072,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_color_power_dispose(ctx);
   hlsl_color_packet_dispose(ctx);
   hlsl_declaration_order_dispose(ctx);
+  hlsl_uv_frame_dispose(ctx);
   hlsl_loop_counter_dispose(ctx);
   hlsl_cross_product_dispose(ctx);
   hlsl_texture_blend_dispose(ctx);
@@ -2568,7 +2570,7 @@ static bool hlsl_emit_with_options_impl(
       !hlsl_texture_blend_prepare(&ctx) || !hlsl_tent_filter_prepare(&ctx) ||
       !hlsl_dot_pair_prepare(&ctx) || !hlsl_uv_rotation_prepare(&ctx) ||
       !hlsl_loop_counter_prepare(&ctx) || !hlsl_color_packet_prepare(&ctx) ||
-      !hlsl_declaration_order_prepare(&ctx)) {
+      !hlsl_declaration_order_prepare(&ctx) || !hlsl_uv_frame_prepare(&ctx)) {
     hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
                    HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
                    HLSL_EMIT_REASON_ALLOCATION_FAILED);
@@ -2746,6 +2748,7 @@ static bool hlsl_emit_with_options_impl(
   }
 
   // 5. Entry point and local variables declaration
+  hlsl_uv_frame_entry(&ctx);
   emit_entry_point_declarations(&ctx, entry_point, input_struct, output_struct,
                                 inputs_used, outputs_used);
   if (!sb_ok(sb)) {
@@ -2757,6 +2760,7 @@ static bool hlsl_emit_with_options_impl(
 
   // 7. Emit instructions
   emit_instructions(&ctx);
+  hlsl_uv_frame_finish(&ctx);
   if (!sb_ok(sb)) {
     hlsl_emit_set_failure(diagnostic, HLSL_EMIT_STATUS_UNSUPPORTED,
                           HLSL_EMIT_PHASE_INSTRUCTION_EMISSION,
@@ -2778,6 +2782,11 @@ static bool hlsl_emit_with_options_impl(
     hlsl_emit_set_failure(diagnostic, HLSL_EMIT_STATUS_UNSUPPORTED,
                           HLSL_EMIT_PHASE_RETURN_EMISSION,
                           HLSL_EMIT_REASON_LOWERING_FAILED);
+  }
+
+  if (sb_ok(sb) && !hlsl_uv_frame_rewrite(&ctx)) {
+    hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_INTERNAL_INVARIANT,
+                   HLSL_EMIT_PHASE_OUTPUT, HLSL_EMIT_REASON_LOWERING_FAILED);
   }
 
 cleanup:

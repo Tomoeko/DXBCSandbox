@@ -181,7 +181,7 @@ static bool coordinate_matches(HLSLEmitterContext *ctx, int index, CoordinateEnt
                 3 - buffer_operand,
                 lane,
                 0,
-                lane < 2 ? zero + lane : product + lane - 2)) {
+                lane < 2 ? zero + lane : product + (lane - 2))) {
             return false;
         }
     }

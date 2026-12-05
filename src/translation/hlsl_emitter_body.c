@@ -9,6 +9,7 @@
 #include "hlsl_polar.h"
 #include "hlsl_dot_pair.h"
 #include "hlsl_uv_rotation.h"
+#include "hlsl_uv_frame.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_color_power.h"
 #include "hlsl_color_packet.h"
@@ -2306,6 +2307,7 @@ void emit_instructions(HLSLEmitterContext* ctx) {
   hlsl_color_packet_begin(ctx);
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
+    hlsl_uv_frame_instruction(ctx, i);
     const int loop_counter = hlsl_loop_counter_instruction(ctx, i);
     if (loop_counter < 0) {
       hlsl_emit_fail_instruction(ctx, HLSL_EMIT_STATUS_UNSUPPORTED,

@@ -253,6 +253,7 @@ typedef int HLSLRegisterPermutation[4];
 
 struct HLSLNaturalStructuredBodyInventory;
 struct HLSLPackedOutputGuard;
+struct HLSLUVFramePlan;
 
 /* At most two pure two-MUL signatures: the product precedes or follows the
  * scale in the outer operation. A group is emitted only for repeated uses. */
@@ -411,6 +412,7 @@ typedef struct HLSLEmitterContext {
     HLSLTempLaneStorage* write_redirect_storage;
     HLSLTempLaneNames* deferred_floats;
     HLSLTempLaneFlags* has_deferred_float;
+    struct HLSLUVFramePlan *uv_frame;
 
     // ScreenPos Pattern Tracking
     int readable_screen_pos_mul_y_idx;

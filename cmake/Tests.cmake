@@ -388,6 +388,12 @@ if(BUILD_TESTING)
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_uv_rotation_units PRIVATE
         DXBC_ROTATION_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_uv_frame_units
+        tests/test_hlsl_uv_frame_units.c hlsl_uv_frame_units)
+    target_sources(test_hlsl_uv_frame_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_uv_frame_units PRIVATE
+        DXBC_UV_FRAME_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_lut_scale_units
         tests/test_hlsl_lut_scale_units.c hlsl_lut_scale_units)
     target_sources(test_hlsl_lut_scale_units PRIVATE
