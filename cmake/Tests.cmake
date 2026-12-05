@@ -60,6 +60,12 @@ if(BUILD_TESTING)
 
     dxbc_add_core_test(test_shader_common_units
         tests/test_shader_common_units.c shader_common_units)
+    dxbc_add_core_test(test_shader_2022_profile_units
+        tests/test_shader_2022_profile_units.c shader_2022_profile_units)
+    target_sources(test_shader_2022_profile_units PRIVATE tests/test_fixture.c)
+    target_compile_definitions(test_shader_2022_profile_units PRIVATE
+        DXBC_STAGE_PROFILE_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/unity2022_stage_profile/controlled.schema.b64"
+        DXBC_STAGE_PROFILE_OBJECT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/unity2022_stage_profile/controlled.object.b64")
     dxbc_add_core_test(test_shader_runtime_capture_units
         tests/test_shader_runtime_capture_units.c shader_runtime_capture_units)
     target_link_libraries(test_shader_runtime_capture_units PRIVATE UnityCommon::test_support)

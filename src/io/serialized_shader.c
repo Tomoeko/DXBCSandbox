@@ -29,7 +29,8 @@ typedef enum {
 static bool profile_is_supported(SerializedShaderSchemaProfile profile) {
     return profile == SERIALIZED_SHADER_PROFILE_UNITY_2021_3_35F1 ||
            profile == SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES ||
-           profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+           profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 ||
+           profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1;
 }
 
 bool serialized_shader_profile_from_unity_version(
@@ -46,6 +47,10 @@ bool serialized_shader_profile_from_unity_version(
     }
     if (strcmp(unity_version, "2022.3.6f1") == 0) {
         *out_profile = SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+        return true;
+    }
+    if (strcmp(unity_version, "2022.3.22f1") == 0) {
+        *out_profile = SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1;
         return true;
     }
     return false;
@@ -1621,7 +1626,8 @@ static bool serialized_shader_parse_with_profile_impl(
                         return false;
                     }
                     pass->has_stage_keyword_state_masks =
-                        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+                        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 ||
+                        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1;
                     if (!pass->has_stage_keyword_state_masks &&
                         !copy_u16_array(
                             typetree_find_child(pass_val, "m_SerializedKeywordStateMask"),

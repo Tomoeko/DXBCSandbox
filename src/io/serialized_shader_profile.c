@@ -469,7 +469,8 @@ static bool validate_program(const TypeTreeValue *value, SerializedShaderSchemaP
         FIELD("m_CommonParameters", VAL_TYPE_STRUCT, "SerializedProgramParameters"),
         FIELD("m_SerializedKeywordStateMask", VAL_TYPE_ARRAY, "vector"),
     };
-    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 ||
+        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1;
     if (!validate_exact_struct(value,
             "SerializedProgram",
             fields,
@@ -522,7 +523,8 @@ static bool validate_pass(const TypeTreeValue *value, SerializedShaderSchemaProf
         FIELD("m_Tags", VAL_TYPE_STRUCT, "SerializedTagMap"),
         FIELD("m_SerializedKeywordStateMask", VAL_TYPE_ARRAY, "vector"),
     };
-    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1;
+    const bool stage_mask = profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 ||
+        profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1;
     if (!validate_exact_struct(value,
             "SerializedPass",
             fields,
@@ -715,7 +717,8 @@ bool serialized_shader_profile_validate_value(
     };
     if ((profile != SERIALIZED_SHADER_PROFILE_UNITY_2021_3_35F1 &&
             profile != SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES &&
-            profile != SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1) ||
+            profile != SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1 &&
+            profile != SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1) ||
         !value || !value->name || strcmp(value->name, "Base") != 0 ||
         !validate_exact_struct(value, "Shader", fields, ARRAY_COUNT(fields)) ||
         !validate_parsed_form(struct_member(value, 1U), profile)) {

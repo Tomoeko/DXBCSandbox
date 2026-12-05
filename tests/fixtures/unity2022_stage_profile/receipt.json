@@ -1,0 +1,27 @@
+{
+  "schema": "dxbc.controlled-shader-schema-fixture",
+  "version": 1,
+  "editor_version": "2022.3.22f1",
+  "build_target": "StandaloneWindows64",
+  "graphics_api": "Direct3D11",
+  "generation_method": "BuildControlledFixture.Build with -vrcaFixtureOutput",
+  "shader": "Controlled/StageMaskSchema",
+  "released_program_rows": 4,
+  "files": {
+    "controlled.schema.b64": {
+      "decoded_bytes": 76883,
+      "decoded_sha256": "f45d6807b341b033c6a8e90ccd2e8d15649f44bba6ffdc90047e06b46a0d9176"
+    },
+    "controlled.object.b64": {
+      "decoded_bytes": 3608,
+      "decoded_sha256": "f9ed25718908a95ec193e1228781bfc7411470660422727ade201cec09b585c8"
+    },
+    "Controlled.shader": {
+      "sha256": "4f5578b814d4c8d5f987b276761e7df4d83a2a3fb2f3023fd4f559c43d71b5a0"
+    },
+    "BuildControlledFixture.cs": {
+      "sha256": "9238ef07a1d00845a126d63971726102d04475aa787aaa8430675ffa731738de"
+    }
+  },
+  "scope": "Native TypeTree and ordered shader projection fixture. Projection admission is independent of shader recompilation byte equality."
+}

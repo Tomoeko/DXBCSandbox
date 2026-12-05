@@ -203,6 +203,11 @@ static bool verify_schema_profiles(void) {
           SERIALIZED_SHADER_PROFILE_UNITY_2021_3_29F1_PLAYER_RESOURCES);
     CHECK(!serialized_shader_profile_from_unity_version(
         "2021.3.29f2", &shader_profile));
+    CHECK(serialized_shader_profile_from_unity_version("2022.3.22f1", &shader_profile));
+    CHECK(shader_profile == SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1);
+    CHECK(!serialized_shader_profile_from_unity_version("2022.3.22f2", &shader_profile));
+    CHECK(!serialized_shader_profile_from_unity_version("2022.3.22f1-DWR", &shader_profile));
+    CHECK(!serialized_shader_profile_from_unity_version("2022.3.22f1-DWRL", &shader_profile));
     typetree_schema_registry_dispose(&registry);
     return true;
 }
@@ -275,7 +280,7 @@ static TypeTreeValue *mutable_child(TypeTreeValue *value, const char *name) {
 /* Change only the two schema ownership points: the 2021 pass owns one mask,
  * while each 2022 program owns its own mask. All borrowed values are restored
  * before the original tree is disposed. This also checks failure transactionality. */
-static bool verify_stage_mask_profile(TypeTreeValue *root) {
+static bool verify_stage_mask_profile(TypeTreeValue *root, SerializedShaderSchemaProfile profile) {
     TypeTreeValue *subshaders = mutable_child(mutable_child(root, "m_ParsedForm"), "m_SubShaders");
     CHECK(subshaders && subshaders->type == VAL_TYPE_ARRAY);
     size_t pass_count = 0;
@@ -315,7 +320,7 @@ static bool verify_stage_mask_profile(TypeTreeValue *root) {
     SerializedShader shader;
     serialized_shader_init(&shader);
     CHECK(serialized_shader_parse_with_profile(
-        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+        &shader, root, profile));
     CHECK(shader.subshader_count > 0 && shader.subshaders[0].pass_count > 0);
     CHECK(shader.subshaders[0].passes[0].has_stage_keyword_state_masks);
     CHECK(shader.subshaders[0].passes[0].serialized_keyword_state_mask_count == 0);
@@ -325,12 +330,12 @@ static bool verify_stage_mask_profile(TypeTreeValue *root) {
     TypeTreeValue *program = &pass->struct_val.members[6];
     program->struct_val.count = 4;
     CHECK(!serialized_shader_parse_with_profile(
-        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+        &shader, root, profile));
     CHECK(shader.name == retained_name);
     program->struct_val.count = 5;
     pass->struct_val.count = 19;
     CHECK(!serialized_shader_parse_with_profile(
-        &shader, root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+        &shader, root, profile));
     CHECK(shader.name == retained_name);
     pass->struct_val.count = 18;
     serialized_shader_free(&shader);
@@ -447,7 +452,8 @@ static bool mutate_shader_value(TypeTreeValue* root,
         }
     }
     if (!coverage->stage_masks && coverage->pass) {
-        CHECK(verify_stage_mask_profile(root));
+        CHECK(verify_stage_mask_profile(root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_6F1));
+        CHECK(verify_stage_mask_profile(root, SERIALIZED_SHADER_PROFILE_UNITY_2022_3_22F1));
         coverage->stage_masks = true;
     }
     serialized_shader_free(&shader);
