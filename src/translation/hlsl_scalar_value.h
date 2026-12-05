@@ -23,6 +23,15 @@ int hlsl_scalar_variable(const HLSLEmitterContext *ctx, int instruction, int ope
 /* Parsed PS4/PS5, bounded current analysis and ordinary candidate emission.
  * Excludes callbacks and evidence modes whose inventories cannot own a lift. */
 bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx);
+/* Resolve the other physical definition of a two-predecessor TEMP phi when
+ * one incoming definition is known. Both edges and destinations are checked.
+ * Requires current analysis; failure leaves other_definition unchanged. */
+bool hlsl_scalar_join_definition(HLSLEmitterContext *ctx,
+    int block,
+    int reg,
+    int lane,
+    int known_definition,
+    int *other_definition);
 
 /* Modifier bits: 1 negates, 2 takes absolute value. Rejects unrelated metadata. */
 bool hlsl_scalar_modifier(const DXBCOperand *operand, unsigned expected);

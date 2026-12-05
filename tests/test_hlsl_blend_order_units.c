@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "test_hlsl_analysis_fixture.h"
+#include "translation/hlsl_cross_product.h"
 #include "translation/hlsl_product_order.h"
+#include "translation/hlsl_scalar_value.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -18,9 +20,11 @@ typedef enum {
     PACKED_COLOR_RESPONSE
 } OrderCase;
 
+enum { BODY_LIMIT = 64 };
+
 typedef struct {
     USILProgram program;
-    USILInstruction instructions[32];
+    USILInstruction instructions[BODY_LIMIT];
     int first;
     int target;
     int last;
@@ -79,7 +83,7 @@ static bool append(Body *body,
     DXBCOperand second,
     DXBCOperand third,
     int negative) {
-    CHECK(body->program.instruction_count < 32);
+    CHECK(body->program.instruction_count < BODY_LIMIT);
     const int index = body->program.instruction_count++;
     USILInstruction *instruction = body->instructions + index;
     *instruction = (USILInstruction){
@@ -276,13 +280,13 @@ static bool make_packed_response(Body *body) {
     return true;
 }
 
-static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Body *body) {
+static bool initialize_body(const USILProgram *interface, bool raw, Body *body) {
     *body = (Body){0};
     /* Borrow the parsed interface, not its instructions or a native receipt. */
     body->program = *interface;
     body->program.instructions = body->instructions;
     body->program.instruction_count = 0;
-    body->program.instruction_alloc = 32;
+    body->program.instruction_alloc = BODY_LIMIT;
     body->program.temp_count = 16;
     const DXBCOperand unused = {0};
     for (int reg = 1; reg <= 12; ++reg) {
@@ -299,6 +303,12 @@ static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Bo
         CHECK(
             append(body, USIL_OP_AND, 3, destination(0, 16), scalar(1, 0), literal(7), unused, -1));
     }
+    return true;
+}
+
+static bool make_body(const USILProgram *interface, OrderCase kind, bool raw, Body *body) {
+    CHECK(initialize_body(interface, raw, body));
+    const DXBCOperand unused = {0};
     CHECK(kind == CHROMA_MINIMUM          ? make_chroma(body)
           : kind == DIRECTIONAL_RESPONSE  ? make_response(body)
           : kind == PACKED_COLOR_RESPONSE ? make_packed_response(body)
@@ -426,8 +436,163 @@ static bool check_case(unsigned model, OrderCase kind, bool raw) {
     return true;
 }
 
+static bool make_branch_body(const USILProgram *interface, Body *body) {
+    CHECK(initialize_body(interface, true, body));
+    const DXBCOperand unused = {0};
+    const USILInstruction *sample = NULL;
+    for (int node = 0; node < interface->instruction_count; ++node) {
+        if (interface->instructions[node].opcode == USIL_OP_SAMPLE) {
+            sample = interface->instructions + node;
+            break;
+        }
+    }
+    CHECK(sample && sample->operand_count == 4);
+    body->first = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_IF, 1, scalar(1, 0), unused, unused, unused, -1));
+    body->instructions[body->first].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+    CHECK(
+        append(body, USIL_OP_MUL, 3, destination(7, 112), tuple(3, 9u), tuple(2, 18u), unused, -1));
+    CHECK(append(body,
+        USIL_OP_MAD,
+        4,
+        destination(8, 112),
+        tuple(2, 9u),
+        tuple(3, 18u),
+        tuple(7, 0xe4u),
+        3));
+    CHECK(append(body,
+        USIL_OP_SAMPLE,
+        4,
+        destination(9, 240),
+        sample->operands[1],
+        sample->operands[2],
+        sample->operands[3],
+        -1));
+    CHECK(append(body, USIL_OP_MUL, 3, destination(4, 16), scalar(9, 0), buffer(1, 2), unused, -1));
+    const int remap = body->program.instruction_count;
+    CHECK(append(body,
+        USIL_OP_ADD,
+        3,
+        destination(5, 16),
+        scalar(4, 0),
+        literal(UINT32_C(0x3fa00000)),
+        unused,
+        1));
+    body->instructions[remap].saturate = true;
+    body->instructions[remap].operands[1].has_abs = true;
+    body->instructions[remap].operands[1].immediate_words[0] = UINT32_C(0xc1);
+    CHECK(append(body,
+        USIL_OP_MOVC,
+        4,
+        destination(6, 16),
+        buffer(0, 1),
+        scalar(5, 0),
+        literal(UINT32_C(0x3f800000)),
+        -1));
+    CHECK(append(body, USIL_OP_ELSE, 0, unused, unused, unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(8, 112), literal(0), unused, unused, -1));
+    CHECK(append(body, USIL_OP_MOV, 2, destination(4, 16), literal(0), unused, unused, -1));
+    CHECK(append(body,
+        USIL_OP_MOV,
+        2,
+        destination(6, 16),
+        literal(UINT32_C(0x3f800000)),
+        unused,
+        unused,
+        -1));
+    body->target = body->program.instruction_count;
+    CHECK(append(body, USIL_OP_ENDIF, 0, unused, unused, unused, unused, -1));
+    CHECK(append(body,
+        USIL_OP_MAD,
+        4,
+        destination(12, 112),
+        tuple(8, 0xe4u),
+        scalar(6, 0),
+        scalar(4, 0),
+        -1));
+    DXBCOperand output = destination(0, 240);
+    output.type = OPERAND_TYPE_OUTPUT;
+    CHECK(append(body, USIL_OP_MOV, 2, output, tuple(12, 0xe4u), unused, unused, -1));
+    CHECK(append(body, USIL_OP_RET, 0, unused, unused, unused, unused, -1));
+    return true;
+}
+
+static bool check_branch_scale(unsigned model) {
+    char path[1024];
+    snprintf(path,
+        sizeof(path),
+        "%s/compiler_color_power_sm%u.dxbc.b64",
+        DXBC_BLEND_ORDER_FIXTURE_DIRECTORY,
+        model);
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    for (unsigned mutation = 0; mutation < 7; ++mutation) {
+        Body body;
+        CHECK(make_branch_body(&fixture.program, &body));
+        if (mutation == 1 || mutation == 2 || mutation == 6) {
+            const int offset = mutation == 1 ? 1 : mutation == 2 ? 2 : 3;
+            body.instructions[body.target - offset].operands[1] = literal(1);
+        } else if (mutation == 3) {
+            body.instructions[body.first + 5].operands[1] = scalar(2, 0);
+        } else if (mutation == 4) {
+            body.instructions[body.first + 4].operands[1] = scalar(3, 0);
+        } else if (mutation == 5) {
+            body.instructions[body.first + 6].operands[1].index_has_immediate[1] = false;
+        }
+        HLSLEmitterContext *ctx = test_hlsl_analysis_create(&body.program);
+        CHECK(ctx);
+        HLSLTempLaneFlags flags[16] = {{false}};
+        ctx->has_int_temp = flags;
+        ctx->has_ftoi_temp = flags;
+        ctx->has_deferred_float = flags;
+        ctx->has_write_redirect = flags;
+        ctx->use_uint_temps = true;
+        int claims[BODY_LIMIT];
+        for (int node = 0; node < BODY_LIMIT; ++node) {
+            claims[node] = -1;
+        }
+        ctx->compiler_model.claim_owner = claims;
+        CHECK(hlsl_cross_product_prepare(ctx) && ctx->cross_product_plan);
+        DXBCOperand value = {.register_index = 73, .destination_mask = 48};
+        CHECK(!hlsl_product_order_branch_scale(NULL, body.target, &value));
+        CHECK(!hlsl_product_order_branch_scale(ctx, -1, &value));
+        CHECK(!hlsl_product_order_branch_scale(ctx, body.target, NULL));
+        CHECK(hlsl_product_order_branch_scale(ctx, body.target, &value) == (mutation == 0));
+        CHECK(mutation == 0 ? value.register_index == 4 && value.destination_mask == 16
+                            : value.register_index == 73 && value.destination_mask == 48);
+        if (!mutation) {
+            int other = 73;
+            const int block = ctx->cfg.instruction_block[body.target + 1];
+            CHECK(!hlsl_scalar_join_definition(NULL, block, 4, 0, body.target - 2, &other));
+            CHECK(!hlsl_scalar_join_definition(ctx, -1, 4, 0, body.target - 2, &other));
+            CHECK(!hlsl_scalar_join_definition(ctx, block, 4, 4, body.target - 2, &other));
+            CHECK(other == 73);
+            CHECK(hlsl_scalar_join_definition(ctx, block, 4, 0, body.target - 2, &other));
+            CHECK(other == body.first + 4);
+        }
+        hlsl_cross_product_dispose(ctx);
+        test_hlsl_analysis_destroy(ctx);
+        /* The deliberately malformed cbuffer reference is a matcher guard,
+         * not a program submitted to the full emitter. */
+        if (mutation == 5) {
+            continue;
+        }
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&body.program, &source, NULL, NULL, NULL, &options));
+        CHECK((strstr(source.buf, "r4.x & ~r4.x") != NULL) == (mutation == 0));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return true;
+}
+
 int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
+        if (!check_branch_scale(model)) {
+            return 1;
+        }
         for (OrderCase kind = MODE_SUM; kind <= PACKED_COLOR_RESPONSE; ++kind) {
             for (unsigned raw = 0; raw < 2; ++raw) {
                 if (!check_case(model, kind, raw != 0)) {

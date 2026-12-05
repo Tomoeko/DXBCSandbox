@@ -51,6 +51,10 @@ bool hlsl_product_order_reverses_mode_blend(HLSLEmitterContext *ctx, int instruc
 bool hlsl_product_order_reverses_chroma_minimum(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_directional_response(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_packed_color_response(HLSLEmitterContext *ctx, int instruction);
+/* A retained sampled scale and clamped absolute remainder accompany a
+ * cross/zero branch merge. Copies the independent scalar only on success. */
+bool hlsl_product_order_branch_scale(
+    HLSLEmitterContext *ctx, int instruction, DXBCOperand *value);
 bool hlsl_product_order_fences_retained_scale(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_reverses_buffer_blend_product(HLSLEmitterContext *ctx, int instruction);
 bool hlsl_product_order_fences_half_blend(HLSLEmitterContext *ctx, int instruction);

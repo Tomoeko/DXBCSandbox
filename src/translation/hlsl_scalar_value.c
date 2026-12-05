@@ -118,3 +118,54 @@ bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx) {
            !ctx->expression_source_map && !ctx->matrix_use_capture && !ctx->stage_coverage &&
            !ctx->source_quality_forward_observer;
 }
+
+bool hlsl_scalar_join_definition(HLSLEmitterContext *ctx,
+    int block,
+    int reg,
+    int lane,
+    int known_definition,
+    int *other_definition) {
+    if (!other_definition || !hlsl_scalar_graph_supported(ctx) || !ctx->ssa.block_phis ||
+        block < 0 || block >= ctx->cfg.block_count || reg < 0 || reg >= ctx->temp_state_count ||
+        lane < 0 || lane > 3 || known_definition < 0 ||
+        known_definition >= ctx->program->instruction_count ||
+        ctx->cfg.blocks[block].predecessor_count != 2) {
+        return false;
+    }
+    const HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
+    if (phis->phi_count < 0 || phis->phi_count > 256) {
+        return false;
+    }
+    for (int index = 0; index < phis->phi_count; ++index) {
+        const HLSLPhiNode *phi = phis->phis + index;
+        if (phi->register_index != reg || phi->component != lane) {
+            continue;
+        }
+        if (!phi->incoming_vars || !phi->incoming_blocks || phi->ssa_var < 0 ||
+            phi->ssa_var >= ctx->ssa.ssa_var_count ||
+            ctx->ssa.ssa_var_defs[phi->ssa_var] != HLSL_DEFINITION_AMBIGUOUS) {
+            return false;
+        }
+        int definitions[2];
+        for (int edge = 0; edge < 2; ++edge) {
+            const int variable = phi->incoming_vars[edge];
+            if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
+                phi->incoming_blocks[edge] != ctx->cfg.blocks[block].predecessors[edge]) {
+                return false;
+            }
+            definitions[edge] = ctx->ssa.ssa_var_defs[variable];
+            if (definitions[edge] < 0 || definitions[edge] >= ctx->program->instruction_count ||
+                !definition_matches(ctx, definitions[edge], 0, reg, lane, variable)) {
+                return false;
+            }
+        }
+        const bool first_known = definitions[0] == known_definition;
+        const bool second_known = definitions[1] == known_definition;
+        if (first_known == second_known) {
+            return false;
+        }
+        *other_definition = definitions[first_known ? 1 : 0];
+        return true;
+    }
+    return false;
+}

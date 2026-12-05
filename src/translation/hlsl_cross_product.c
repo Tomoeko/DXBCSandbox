@@ -234,38 +234,9 @@ static bool zero_move(HLSLEmitterContext *ctx, int index) {
 
 static bool cross_join_lane(
     HLSLEmitterContext *ctx, int block, int reg, int lane, int cross, int zero) {
-    const HLSLBlockPhis *phis = ctx->ssa.block_phis + block;
-    if (phis->phi_count < 0 || phis->phi_count > 256 ||
-        ctx->cfg.blocks[block].predecessor_count != 2) {
-        return false;
-    }
-    for (int index = 0; index < phis->phi_count; ++index) {
-        const HLSLPhiNode *phi = phis->phis + index;
-        if (phi->register_index != reg || phi->component != lane) {
-            continue;
-        }
-        if (!phi->incoming_vars || !phi->incoming_blocks || phi->ssa_var < 0 ||
-            phi->ssa_var >= ctx->ssa.ssa_var_count ||
-            ctx->ssa.ssa_var_defs[phi->ssa_var] != HLSL_DEFINITION_AMBIGUOUS) {
-            return false;
-        }
-        unsigned definitions = 0;
-        for (int edge = 0; edge < 2; ++edge) {
-            const int variable = phi->incoming_vars[edge];
-            if (variable < 0 || variable >= ctx->ssa.ssa_var_count ||
-                phi->incoming_blocks[edge] != ctx->cfg.blocks[block].predecessors[edge]) {
-                return false;
-            }
-            const int definition = ctx->ssa.ssa_var_defs[variable];
-            if ((definition != cross && definition != zero) ||
-                hlsl_scalar_variable(ctx, definition, 0, lane) != variable) {
-                return false;
-            }
-            definitions |= definition == cross ? 1u : 2u;
-        }
-        return definitions == 3u;
-    }
-    return false;
+    int definition = -1;
+    return hlsl_scalar_join_definition(ctx, block, reg, lane, zero, &definition) &&
+           definition == cross;
 }
 
 static bool independent_zero_tail(HLSLEmitterContext *ctx, int zero, int end) {

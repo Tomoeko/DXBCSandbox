@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "hlsl_product_order.h"
+#include "hlsl_cross_product.h"
 #include "hlsl_scalar_value.h"
 #include "translation/usil_validation.h"
 
@@ -3255,4 +3256,122 @@ bool hlsl_product_order_reverses_packed_color_response(HLSLEmitterContext *ctx, 
     return source_is(ctx, index + 1, 1, product, 3) && values(ctx, index + 1, 2, color) &&
            source_is(ctx, index + 1, 3, product, 3) &&
            source_is(ctx, index + 2, 2, difference, 3) && source_is(ctx, index + 2, 3, product, 3);
+}
+
+static bool absolute_scale_remainder(
+    HLSLEmitterContext *ctx, int index, const HLSLScalarValue *scale) {
+    const USILInstruction *instruction = ctx->program->instructions + index;
+    const DXBCOperand *constant = instruction->operands + 2;
+    const int lane = instruction->operands[0].destination_mask;
+    if (instruction->opcode != USIL_OP_ADD || instruction->operand_count != 3 ||
+        !instruction->saturate || instruction->precise_mask ||
+        instruction->condition_test != DXBC_INSTRUCTION_TEST_NONE || ctx->skip_instruction[index] ||
+        instruction->operands[0].type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, instruction->operands) || (lane & ~240) ||
+        get_mask_component_count(lane) != 1 || !hlsl_scalar_modifier(instruction->operands, 0) ||
+        !hlsl_scalar_modifier(instruction->operands + 1, 3) || !hlsl_scalar_modifier(constant, 0) ||
+        constant->type != OPERAND_TYPE_IMMEDIATE32 || constant->imm_value_count != 1 ||
+        constant->immediate_word_count != 1 ||
+        constant->imm_values[0] != constant->immediate_words[0] ||
+        constant->imm_values[0] >= UINT32_C(0x7f800000)) {
+        return false;
+    }
+    return source_is(ctx, index, 1, scale, 1);
+}
+
+static bool raw_join_scalar(HLSLEmitterContext *ctx, int index, const DXBCOperand *value) {
+    if (!ctx->has_int_temp || !ctx->has_ftoi_temp || !ctx->has_deferred_float ||
+        !ctx->has_write_redirect || !hlsl_scalar_register(ctx, value) ||
+        value->type != OPERAND_TYPE_TEMP ||
+        hlsl_operand_backing_storage(ctx, value, value->destination_mask, true) !=
+            HLSL_BACKING_STORAGE_UINT ||
+        (ctx->inst_reg_is_scrambled &&
+            (hlsl_register_is_scrambled(ctx, index, value->register_index) ||
+                hlsl_register_is_scrambled(ctx, index + 1, value->register_index)))) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if ((value->destination_mask & (16 << lane)) &&
+            ctx->has_write_redirect[value->register_index][lane]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int single_lane(int mask) {
+    for (int lane = 0; lane < 4; ++lane) {
+        if (mask == (16 << lane)) {
+            return lane;
+        }
+    }
+    return -1;
+}
+
+bool hlsl_product_order_branch_scale(HLSLEmitterContext *ctx, int index, DXBCOperand *value) {
+    DXBCOperand cross;
+    if (!value || !hlsl_scalar_graph_supported(ctx) || !ctx->use_uint_temps || index < 3 ||
+        index >= ctx->program->instruction_count - 1 ||
+        !hlsl_cross_product_join(ctx, index, &cross) ||
+        !shape(ctx, index - 3, USIL_OP_MOV, 2, 3, -1) ||
+        !shape(ctx, index - 2, USIL_OP_MOV, 2, 1, -1) ||
+        !shape(ctx, index - 1, USIL_OP_MOV, 2, 1, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *zero = code[-2].operands;
+    const DXBCOperand *unit = code[-1].operands;
+    if (code[-3].operands[0].register_index != cross.register_index ||
+        code[-3].operands[0].destination_mask != cross.destination_mask ||
+        !literal_bits(code[-3].operands + 1, 0) || !literal_bits(code[-2].operands + 1, 0) ||
+        !literal_bits(code[-1].operands + 1, UINT32_C(0x3f800000)) ||
+        zero->register_index == cross.register_index ||
+        unit->register_index == cross.register_index ||
+        zero->register_index == unit->register_index || !raw_join_scalar(ctx, index, zero) ||
+        !raw_join_scalar(ctx, index, unit)) {
+        return false;
+    }
+    const int block = ctx->cfg.instruction_block[index + 1];
+    int product = -1;
+    int selection = -1;
+    const int zero_lane = single_lane(zero->destination_mask);
+    const int unit_lane = single_lane(unit->destination_mask);
+    if (!hlsl_scalar_join_definition(
+            ctx, block, zero->register_index, zero_lane, index - 2, &product) ||
+        !hlsl_scalar_join_definition(
+            ctx, block, unit->register_index, unit_lane, index - 1, &selection) ||
+        product < 1 || product >= selection || selection >= index - 3 ||
+        selection - product > PRODUCT_SEARCH_LIMIT ||
+        !shape(ctx, product - 1, USIL_OP_SAMPLE, 4, 4, -1) ||
+        !shape(ctx, product, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, selection, USIL_OP_MOVC, 4, 1, -1)) {
+        return false;
+    }
+    const int branch = ctx->cfg.instruction_flow[index].jump_scope;
+    if (ctx->cfg.instruction_flow[product].parent != branch ||
+        ctx->cfg.instruction_flow[selection].parent != branch ||
+        ctx->cfg.instruction_block[product - 1] != ctx->cfg.instruction_block[product] ||
+        ctx->cfg.instruction_block[selection] != ctx->cfg.instruction_block[product] ||
+        !buffer_scalar(ctx, ctx->program->instructions[product].operands + 2) ||
+        !buffer_scalar(ctx, ctx->program->instructions[selection].operands + 1) ||
+        !literal_bits(ctx->program->instructions[selection].operands + 3, UINT32_C(0x3f800000))) {
+        return false;
+    }
+    HLSLScalarValue sample[PRODUCT_COMPONENTS];
+    HLSLScalarValue scale;
+    HLSLScalarValue remainder[PRODUCT_COMPONENTS];
+    if (!values(ctx, product, 1, sample) || sample[0].variable < 0 ||
+        ctx->ssa.ssa_var_defs[sample[0].variable] != product - 1 ||
+        !lane_destination(ctx, product, zero_lane, &scale) ||
+        !values(ctx, selection, 2, remainder) || remainder[0].variable < 0) {
+        return false;
+    }
+    const int clamped = ctx->ssa.ssa_var_defs[remainder[0].variable];
+    if (clamped <= product || clamped >= selection ||
+        ctx->cfg.instruction_block[clamped] != ctx->cfg.instruction_block[product] ||
+        !absolute_scale_remainder(ctx, clamped, &scale)) {
+        return false;
+    }
+    *value = *zero;
+    return true;
 }
