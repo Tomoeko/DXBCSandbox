@@ -111,6 +111,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_cross_product.c
     src/translation/hlsl_cubic_color.c
     src/translation/hlsl_color_power.c
+    src/translation/hlsl_color_packet.c
     src/translation/hlsl_loop_counter.c
     src/translation/hlsl_polar.c
     src/translation/hlsl_bitfield_sum.c

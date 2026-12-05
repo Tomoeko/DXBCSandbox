@@ -11,6 +11,7 @@
 #include "hlsl_uv_rotation.h"
 #include "hlsl_cubic_color.h"
 #include "hlsl_color_power.h"
+#include "hlsl_color_packet.h"
 #include "hlsl_loop_counter.h"
 #include "hlsl_cross_product.h"
 #include "hlsl_texture_blend.h"
@@ -2302,6 +2303,7 @@ void emit_instructions(HLSLEmitterContext* ctx) {
           HLSL_EMIT_REASON_ALLOCATION_FAILED);
       return;
   }
+  hlsl_color_packet_begin(ctx);
   for (int i = 0; i < program->instruction_count; i++) {
     ctx->current_instruction_index = i;
     const int loop_counter = hlsl_loop_counter_instruction(ctx, i);
@@ -2526,6 +2528,7 @@ void emit_instructions(HLSLEmitterContext* ctx) {
       }
     }
   }
+  hlsl_color_packet_end(ctx);
 }
 
 void emit_copy_back_outputs(HLSLEmitterContext* ctx, bool first_line_already_indented) {

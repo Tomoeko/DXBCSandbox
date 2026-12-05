@@ -349,6 +349,12 @@ if(BUILD_TESTING)
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_loop_counter_units PRIVATE
         DXBC_LOOP_COUNTER_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_color_packet_units
+        tests/test_hlsl_color_packet_units.c hlsl_color_packet_units)
+    target_sources(test_hlsl_color_packet_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_color_packet_units PRIVATE
+        DXBC_COLOR_PACKET_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_cubic_color_units
         tests/test_hlsl_cubic_color_units.c hlsl_cubic_color_units)
     target_sources(test_hlsl_cubic_color_units PRIVATE tests/test_fixture.c)

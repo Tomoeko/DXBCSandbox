@@ -3,6 +3,7 @@
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/usil_validation.h"
 #include "hlsl_geometry_affine.h"
+#include "hlsl_color_packet.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -1143,6 +1144,14 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
     DXBCOperand local_op;
     ResolveScrambledOperand(ctx, op, dst_reg, dst_scrambled, &write_mask, &preserve_vector, &local_op);
     op = &local_op;
+    DXBCOperand color_packet_op;
+    const int color_packet = hlsl_color_packet_operand(ctx, op, &write_mask, &color_packet_op);
+    if (color_packet < 0) {
+        return hlsl_builder_failed(ctx, output);
+    }
+    if (color_packet > 0) {
+        op = &color_packet_op;
+    }
 
     if (ctx->is_geometry && !ctx->high_level_interface && op->type == OPERAND_TYPE_INPUT &&
         op->register_index_dim == 2 && (op->index_has_immediate[0] || op->rel_op0) &&
