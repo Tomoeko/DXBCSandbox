@@ -2979,18 +2979,30 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
     }
 }
 
+static int dot_sum_scalar_destination_lane(const DXBCOperand *operand) {
+    for (int lane = 0; lane < 4; ++lane) {
+        if (operand->destination_mask == (16 << lane)) {
+            return lane;
+        }
+    }
+    return -1;
+}
+
 /* Three scalar sums share one four-lane input. The final DOT can overwrite
  * input.x after all three reads or use an independent W scratch. Its scalar
  * result is consumed before the next instruction. The first sum can use a
  * separate W scratch or be accumulated directly in result.x, with result.w
- * holding the second DOT.
+ * holding the second DOT. Vertex programs additionally admit two distinct
+ * lanes of one independent scratch register, both dead after the group.
  * Reconstruct the logical float3 directly, preserving each DOT/ADD operand
  * order and every value that remains live afterward. */
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start) {
     static const int identity[4] = {0, 1, 2, 3};
     static const int dot_indices[3] = {0, 2, 3};
     static const int add_indices[3] = {1, 5, 4};
-    if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
+    if (!program || !program->instructions ||
+        (program->program_type != DXBC_PROGRAM_TYPE_PIXEL &&
+            program->program_type != DXBC_PROGRAM_TYPE_VERTEX) ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
         program->shader_model_minor != 0 || start < 0 || program->instruction_count < 6 ||
         program->instruction_count > program->instruction_alloc ||
@@ -3010,6 +3022,10 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     const int third_scratch = instructions[3].operands[0].register_index;
     const bool third_in_input = third_scratch == input;
     const bool first_in_result = scratch == result;
+    const bool shared_vertex_scratch = program->program_type == DXBC_PROGRAM_TYPE_VERTEX &&
+                                       third_scratch == scratch && scratch != result;
+    const int first_lane = dot_sum_scalar_destination_lane(&instructions[0].operands[0]);
+    const int third_lane = dot_sum_scalar_destination_lane(&instructions[3].operands[0]);
     const DXBCOperand *first_dot = &instructions[0].operands[1];
     const DXBCOperand *first_add = &instructions[1].operands[2];
     const int buffer = first_dot->register_index;
@@ -3018,13 +3034,28 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     if (scratch < 0 || input < 0 || result < 0 || scratch >= program->temp_count ||
         input >= program->temp_count || result >= program->temp_count || scratch == input ||
         input == result || third_scratch < 0 || third_scratch >= program->temp_count ||
-        (!third_in_input && (third_scratch == scratch || third_scratch == result)) || buffer < 0 ||
-        dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 || add_row > INT_MAX - 2) {
+        (!shared_vertex_scratch && !third_in_input &&
+            (third_scratch == scratch || third_scratch == result)) ||
+        (program->program_type == DXBC_PROGRAM_TYPE_VERTEX && !shared_vertex_scratch) ||
+        (shared_vertex_scratch && (first_lane < 0 || third_lane < 0 || first_lane == third_lane)) ||
+        buffer < 0 || dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 ||
+        add_row > INT_MAX - 2) {
         return false;
     }
     for (int item = 0; item < 6; ++item) {
+        if (shared_vertex_scratch &&
+            (instructions[item].condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+                instructions[item].has_texel_offset || instructions[item].resource_stride ||
+                instructions[item].resource_dimension[0] || instructions[item].geometry_effect ||
+                instructions[item].geometry_stream_id ||
+                instructions[item].geometry_stream_explicit || instructions[item].sync_flags)) {
+            return false;
+        }
         for (int operand = 0; operand < 3; ++operand) {
             const DXBCOperand *value = &instructions[item].operands[operand];
+            if (shared_vertex_scratch && (value->extended_token_count || value->extended_tokens)) {
+                return false;
+            }
             if (value->type == OPERAND_TYPE_TEMP &&
                 (value->register_index_dim != 1 || !value->index_has_immediate[0] ||
                     value->index_value_exceeds_int[0] || value->index_representations[0] != 0 ||
@@ -3040,7 +3071,10 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         const DXBCOperand *row = &dot->operands[1];
         const DXBCOperand *offset = &add->operands[2];
         const int temporary = item == 2 ? third_scratch : scratch;
-        const int lane = (item == 2 && third_in_input) || (item == 0 && first_in_result) ? 0 : 3;
+        int lane = (item == 2 && third_in_input) || (item == 0 && first_in_result) ? 0 : 3;
+        if (shared_vertex_scratch) {
+            lane = item == 2 ? third_lane : first_lane;
+        }
         if (!compiler_destination(&dot->operands[0], OPERAND_TYPE_TEMP, temporary, 16 << lane) ||
             !compiler_static_cbuffer_row4(row, buffer, dot_row + item, identity) ||
             row->index_representations[0] != 0 || row->index_representations[1] != 0 ||
@@ -3054,6 +3088,10 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
             offset->rel_offset0 != add_row + item || offset->swizzle[0] != 3) {
             return false;
         }
+    }
+    if (shared_vertex_scratch) {
+        return compiler_temp_value_is_dead_in_linear_tail(
+            program, start + 6, scratch, (1u << first_lane) | (1u << third_lane));
     }
     return compiler_temp_value_is_dead_in_linear_tail(program, start + 6, scratch, 0x08u) &&
            compiler_temp_value_is_dead_in_linear_tail(
