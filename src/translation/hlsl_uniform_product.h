@@ -5,8 +5,9 @@
 #include "translation/hlsl_emitter_internal.h"
 
 /* Optional VS4/VS5 source inverse. Preserve the scalar physical write and all
- * uses; a static uniform product prevents the selected compiler from folding
- * its literal into a later varying multiply. No certificate is granted.
+ * uses; a named uniform product prevents the selected compiler from folding
+ * its literal into a later varying multiply. SM4 precision preserves scheduling;
+ * SM5 retains static const without changing released precision flags. No certificate is granted.
  * prepare owns its bounded plan; dispose accepts NULL and repeated calls. */
 bool hlsl_uniform_product_prepare(HLSLEmitterContext *ctx);
 void hlsl_uniform_product_dispose(HLSLEmitterContext *ctx);

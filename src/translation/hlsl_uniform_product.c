@@ -219,7 +219,10 @@ int hlsl_uniform_product_instruction(HLSLEmitterContext *ctx, int instruction) {
                            : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
                                                                   : "";
         sb_append_spaces(ctx->sb, ctx->indent);
-        sb_appendf(ctx->sb, "static const float %s = %s * %s;\n", entry->name, uniform, literal);
+        /* SM4 precise locals preserve the varying/uniform schedule. In SM5
+         * the qualifier also changes released instruction precision flags. */
+        const char *qualifier = ctx->program->shader_model_major == 4 ? "precise" : "static const";
+        sb_appendf(ctx->sb, "%s float %s = %s * %s;\n", qualifier, entry->name, uniform, literal);
         sb_append_spaces(ctx->sb, ctx->indent);
         sb_appendf(ctx->sb, "%s = %s%s%s;\n", destination, cast, entry->name, cast[0] ? ")" : "");
         return sb_ok(ctx->sb) ? 1 : -1;

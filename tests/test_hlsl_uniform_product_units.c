@@ -61,7 +61,9 @@ static bool check_emission(unsigned model) {
             StringBuilder source;
             sb_init(&source);
             CHECK(hlsl_emit_with_options(&fixture.program, &source, stage, shared, NULL, &options));
-            CHECK(strstr(source.buf, "static const float dxbc_uniform_product_0 = coefficient * "));
+            CHECK(strstr(source.buf,
+                model == 4 ? "precise float dxbc_uniform_product_0 = coefficient * "
+                           : "static const float dxbc_uniform_product_0 = coefficient * "));
             CHECK(strstr(source.buf, "r0.x = dxbc_uniform_product_0;"));
             CHECK(!strstr(source.buf, "packoffset"));
             CHECK(strstr(source.buf, "float2 cb2_pad_56;") && strstr(source.buf, "float4 cb2_5;"));
@@ -79,12 +81,14 @@ static bool check_emission(unsigned model) {
             options.reserved_preprocessor_identifier_count = 1;
             sb_init(&source);
             CHECK(hlsl_emit_with_options(&fixture.program, &source, stage, shared, NULL, &options));
-            CHECK(strstr(source.buf, "static const float dxbc_uniform_product_0_1 = "));
+            CHECK(strstr(source.buf,
+                model == 4 ? "precise float dxbc_uniform_product_0_1 = "
+                           : "static const float dxbc_uniform_product_0_1 = "));
             sb_free(&source);
             reserved = "cb2_pad_56";
             sb_init(&source);
             CHECK(hlsl_emit_with_options(&fixture.program, &source, stage, shared, NULL, &options));
-            CHECK(!strstr(source.buf, "static const float dxbc_uniform_product_"));
+            CHECK(!strstr(source.buf, "float dxbc_uniform_product_"));
             CHECK(strstr(source.buf, "coefficient : packoffset(c3)"));
             sb_free(&source);
         }
@@ -135,7 +139,7 @@ static bool check_emission(unsigned model) {
         HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
         const bool emitted = hlsl_emit_with_options(
             &fixture.program, &source, &metadata.parameters, NULL, NULL, &options);
-        CHECK(!emitted || !strstr(source.buf, "static const float dxbc_uniform_product_"));
+        CHECK(!emitted || !strstr(source.buf, "float dxbc_uniform_product_"));
         sb_free(&source);
         fixture.program.instructions[0] = original;
         fixture.program.has_parsed_signature_authority = true;
@@ -146,7 +150,7 @@ static bool check_emission(unsigned model) {
     sb_init(&source);
     HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
     CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
-    CHECK(!strstr(source.buf, "static const float dxbc_uniform_product_"));
+    CHECK(!strstr(source.buf, "float dxbc_uniform_product_"));
     sb_free(&source);
     test_hlsl_analysis_fixture_dispose(&fixture);
     return true;
@@ -198,7 +202,7 @@ static bool check_storage_and_lanes(void) {
             sb_init(&source);
             CHECK(hlsl_emit_with_options(
                 program, &source, &metadata.parameters, NULL, NULL, &options));
-            CHECK(strstr(source.buf, "static const float dxbc_uniform_product_0 = "));
+            CHECK(strstr(source.buf, "precise float dxbc_uniform_product_0 = "));
             char expected[128];
             const int count = snprintf(expected,
                 sizeof(expected),
