@@ -1965,11 +1965,35 @@ static bool compiler_screen_matrix_row(const DXBCOperand *operand) {
 
 static bool compiler_static_register_operand(
     const USILProgram *program, const DXBCOperand *operand);
+static bool compiler_named_temp_storage_ready(const HLSLEmitterContext *ctx);
 
-static bool compiler_screen_position_matches(
-    const USILProgram *program, int clip_instruction,
-    int *out_screen_instruction, int *out_screen_instruction_count,
-    unsigned char *out_pattern) {
+/* The preserved write is a complete physical vector. Split aliases retain the
+ * ordinary emitter until their per-lane assignment contract is represented. */
+static HLSLBackingStorage compiler_screen_clip_storage(
+    const HLSLEmitterContext *ctx, const DXBCOperand *destination) {
+    if (!compiler_named_temp_storage_ready(ctx) || destination->type != OPERAND_TYPE_TEMP ||
+        destination->register_index < 0 || destination->register_index >= ctx->temp_state_count) {
+        return HLSL_BACKING_STORAGE_INVALID;
+    }
+    const int reg = destination->register_index;
+    if (ctx->has_decomposition && ctx->has_decomposition[reg]) {
+        return HLSL_BACKING_STORAGE_INVALID;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+            ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane]) {
+            return HLSL_BACKING_STORAGE_INVALID;
+        }
+    }
+    return hlsl_operand_backing_storage(ctx, destination, HLSL_XYZW_MASK, true);
+}
+
+static bool compiler_screen_position_matches(const USILProgram *program,
+    int clip_instruction,
+    int *out_screen_instruction,
+    int *out_screen_instruction_count,
+    unsigned char *out_pattern,
+    bool *out_preserve_clip_storage) {
     static const int identity[3] = {0, 1, 2};
     if (!program || !out_screen_instruction ||
         !out_screen_instruction_count || clip_instruction < 0 ||
@@ -2061,6 +2085,7 @@ static bool compiler_screen_position_matches(
         match_pattern = candidate_pattern;
     }
     if (match < 0) return false;
+    bool preserve_clip_storage = false;
     unsigned int original_lanes = 0x0fu;
     unsigned int screen_required_lanes =
         compiler_screen_pattern_is_inplace(match_pattern) ? 0x0bu : 0x0fu;
@@ -2075,7 +2100,21 @@ static bool compiler_screen_position_matches(
         if (compiler_clip_output_copy_matches(instruction, clip_reg)) {
             if ((reads & ~original_lanes) != 0u) return false;
         } else if ((reads & original_lanes) != 0u) {
-            return false;
+            USILEffectFlags effects;
+            if (!clip_add || writes || compiler_opcode_is_control_flow(instruction->opcode) ||
+                !usil_instruction_shape_valid(program, instruction) ||
+                !usil_instruction_effects(program, instruction, &effects) ||
+                effects != USIL_EFFECT_NONE) {
+                return false;
+            }
+            for (int operand = 0; operand < instruction->operand_count; ++operand) {
+                const DXBCOperand *value = &instruction->operands[operand];
+                if ((value->type == OPERAND_TYPE_TEMP || value->type == OPERAND_TYPE_OUTPUT) &&
+                    !compiler_static_register_operand(program, value)) {
+                    return false;
+                }
+            }
+            preserve_clip_storage = true;
         }
         original_lanes &= ~writes;
     }
@@ -2091,6 +2130,9 @@ static bool compiler_screen_position_matches(
     *out_screen_instruction = match;
     *out_screen_instruction_count = match_count;
     *out_pattern = match_pattern;
+    if (out_preserve_clip_storage) {
+        *out_preserve_clip_storage = preserve_clip_storage;
+    }
     return true;
 }
 
@@ -2101,8 +2143,7 @@ bool hlsl_compiler_screen_position_matches(const USILProgram *program,
     int screen_instruction_count = 0;
     unsigned char pattern = HLSL_COMPILER_SCREEN_COMBINED;
     bool matches = compiler_screen_position_matches(
-        program, clip_instruction, &screen_instruction,
-        &screen_instruction_count, &pattern);
+        program, clip_instruction, &screen_instruction, &screen_instruction_count, &pattern, NULL);
     if (matches && out_screen_instruction)
         *out_screen_instruction = screen_instruction;
     return matches;
@@ -2955,9 +2996,17 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
         int screen = -1;
         int screen_count = 0;
         unsigned char pattern = HLSL_COMPILER_SCREEN_COMBINED;
-        if (!compiler_screen_position_matches(ctx->program, clip, &screen,
-                                              &screen_count, &pattern))
+        bool preserve_clip_storage = false;
+        if (!compiler_screen_position_matches(
+                ctx->program, clip, &screen, &screen_count, &pattern, &preserve_clip_storage))
             continue;
+        if (preserve_clip_storage) {
+            const DXBCOperand *destination = &ctx->program->instructions[clip].operands[0];
+            const HLSLBackingStorage storage = compiler_screen_clip_storage(ctx, destination);
+            if (storage != HLSL_BACKING_STORAGE_FLOAT && storage != HLSL_BACKING_STORAGE_UINT) {
+                continue;
+            }
+        }
         int clip_claimed[2] = {clip, clip + 1};
         if (!replacement_instructions_available(ctx, clip_claimed, 2))
             continue;
@@ -2984,12 +3033,13 @@ static void register_screen_position_replacements(HLSLEmitterContext *ctx) {
             !claim_replacement(ctx, screen, screen_claimed, screen_count,
                                true))
             continue;
-        ctx->compiler_model.screen_positions[clip] =
-            (HLSLCompilerScreenPosition){
-                .valid = true, .phase = 0, .pattern = pattern,
-                .clip_instruction = clip,
-                .screen_instruction = screen,
-                .screen_instruction_count = screen_count};
+        ctx->compiler_model.screen_positions[clip] = (HLSLCompilerScreenPosition){.valid = true,
+            .preserve_clip_storage = preserve_clip_storage,
+            .phase = 0,
+            .pattern = pattern,
+            .clip_instruction = clip,
+            .screen_instruction = screen,
+            .screen_instruction_count = screen_count};
         ctx->compiler_model.screen_positions[screen] =
             (HLSLCompilerScreenPosition){
                 .valid = true, .phase = 1, .pattern = pattern,
@@ -6196,6 +6246,28 @@ bool emit_compiler_screen_position_lowering(HLSLEmitterContext *ctx,
                 matrix_row,
                 homogeneous_weight,
                 accumulator);
+        }
+        if (position->preserve_clip_storage) {
+            const HLSLBackingStorage storage =
+                compiler_screen_clip_storage(ctx, &clip->operands[0]);
+            if (storage != HLSL_BACKING_STORAGE_FLOAT && storage != HLSL_BACKING_STORAGE_UINT) {
+                ctx->sb->failed = true;
+                return true;
+            }
+            char physical[256];
+            format_native_dest_operand_hlsl(
+                ctx, &clip->operands[0], full_mask, false, physical, sizeof(physical));
+            if (ctx->sb->failed) {
+                return true;
+            }
+            const char *cast = storage == HLSL_BACKING_STORAGE_UINT ? "asuint(" : "";
+            sb_append_spaces(ctx->sb, ctx->indent);
+            sb_appendf(ctx->sb,
+                "%s = %sdxbc_compiler_clip_%d%s;\n",
+                physical,
+                cast,
+                position->clip_instruction,
+                cast[0] ? ")" : "");
         }
         sb_append_spaces(ctx->sb, ctx->indent);
         sb_appendf(ctx->sb, "%s = dxbc_compiler_clip_%d;\n", output,

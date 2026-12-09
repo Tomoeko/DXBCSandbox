@@ -19,6 +19,7 @@ typedef struct HLSLCompilerScreenPosition {
     bool valid;
     unsigned char phase;
     unsigned char pattern;
+    bool preserve_clip_storage;
     int clip_instruction;
     int screen_instruction;
     int screen_instruction_count;

@@ -549,6 +549,89 @@ static int verify_add_screen_position_inverse(void) {
     return 0;
 }
 
+static int verify_screen_position_depth_consumer(void) {
+    for (int pattern = SCREEN_COMBINED; pattern <= SCREEN_INPLACE_SCRATCH; ++pattern) {
+        for (unsigned mutation = 0; mutation < 8; ++mutation) {
+            USILInstruction instructions[10];
+            USILProgram program;
+            const int expected = init_screen_program(
+                &program, instructions, (ScreenPattern)pattern, true, mutation == 5);
+            const DXBCOperand uniform = instructions[0].operands[1];
+            instructions[0].opcode = USIL_OP_ADD;
+            instructions[0].operand_count = 3;
+            instructions[0].operands[1] = instructions[0].operands[3];
+            instructions[0].operands[2] = uniform;
+            init_instruction(&instructions[2], USIL_OP_DIV, 3);
+            init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 5);
+            instructions[2].operands[0].destination_mask = MASK_X;
+            init_register_operand(&instructions[2].operands[1], OPERAND_TYPE_TEMP, 0);
+            set_replicate(&instructions[2].operands[1], 2);
+            init_cbuffer_operand(&instructions[2].operands[2], 4, 0);
+            set_replicate(&instructions[2].operands[2], 1);
+            if (mutation == 1) {
+                instructions[0].opcode = USIL_OP_MAD;
+                instructions[0].operand_count = 4;
+                instructions[0].operands[3] = instructions[0].operands[1];
+                instructions[0].operands[1] = uniform;
+                init_register_operand(&instructions[0].operands[2], OPERAND_TYPE_TEMP, 1);
+                set_replicate(&instructions[0].operands[2], 3);
+            }
+            if (mutation == 2) {
+                init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 0);
+            }
+            if (mutation == 3) {
+                instructions[2].opcode = USIL_OP_IF;
+            }
+            if (mutation == 4) {
+                instructions[2].opcode = USIL_OP_STORE_RAW;
+            }
+            if (mutation == 6) {
+                init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_TEMP, 9);
+            }
+            const bool accepted = mutation == 0 || mutation == 7;
+            int screen = -31;
+            CHECK(hlsl_compiler_screen_position_matches(&program, 0, &screen) == accepted);
+            CHECK(screen == (accepted ? expected : -31));
+            if (accepted) {
+                for (unsigned raw = 0; raw < 4; ++raw) {
+                    HLSLEmitterContext *ctx = calloc(1, sizeof(*ctx));
+                    CHECK(ctx);
+                    bool skipped[10] = {0};
+                    ctx->program = &program;
+                    ctx->skip_instruction = skipped;
+                    ctx->temp_state_count = mutation == 7 ? 0 : program.temp_count;
+                    HLSLTempLaneFlags flags[4][6] = {0};
+                    HLSLTempLaneNames names[6] = {0};
+                    ctx->has_int_temp = flags[0];
+                    ctx->has_ftoi_temp = flags[1];
+                    ctx->has_deferred_float = flags[2];
+                    ctx->has_write_redirect = flags[3];
+                    ctx->int_temps = names;
+                    if (raw >= 2) {
+                        for (int lane = 0; lane < (raw == 2 ? 1 : 4); ++lane) {
+                            flags[0][0][lane] = true;
+                            snprintf(
+                                names[0][lane], sizeof(names[0][lane]), "controlled_lane_%d", lane);
+                        }
+                    }
+                    ctx->use_uint_temps = raw == 1;
+                    CHECK(analyze_d3dcompiler_model(ctx));
+                    CHECK(ctx->compiler_model.screen_positions[0].valid ==
+                          (mutation == 0 && raw < 2));
+                    if (mutation == 0 && raw < 2) {
+                        CHECK(ctx->compiler_model.screen_positions[0].preserve_clip_storage);
+                        CHECK(ctx->compiler_model.claim_owner[0] >= 0 && skipped[1]);
+                        CHECK(ctx->compiler_model.claim_owner[2] == -1 && !skipped[2]);
+                    }
+                    free_d3dcompiler_model(ctx);
+                    free(ctx);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int verify_dynamic_screen_position_inverse(void) {
     for (int mutation = 0; mutation < 8; ++mutation) {
         USILProgram program;
@@ -6329,6 +6412,7 @@ int main(void) {
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
     CHECK(verify_add_screen_position_inverse() == 0);
+    CHECK(verify_screen_position_depth_consumer() == 0);
     CHECK(verify_dynamic_screen_position_inverse() == 0);
     CHECK(verify_stereo_screen_position_inverse() == 0);
     CHECK(verify_scratch_stereo_screen_inverse() == 0);
