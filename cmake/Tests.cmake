@@ -448,6 +448,12 @@ if(BUILD_TESTING)
     target_sources(test_hlsl_bitfield_sum_units PRIVATE tests/test_fixture.c)
     target_compile_definitions(test_hlsl_bitfield_sum_units PRIVATE
         DXBC_BITFIELD_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    dxbc_add_core_test(test_hlsl_uniform_product_units
+        tests/test_hlsl_uniform_product_units.c hlsl_uniform_product_units)
+    target_sources(test_hlsl_uniform_product_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_uniform_product_units PRIVATE
+        DXBC_UNIFORM_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_normal_scale_units
         tests/test_hlsl_normal_scale_units.c hlsl_normal_scale_units)
     target_sources(test_hlsl_normal_scale_units PRIVATE

@@ -454,6 +454,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLGeometryAffinePlan *geometry_affine_plan;
     struct HLSLThresholdMaskPlan *threshold_mask_plan;
     struct HLSLNormalScalePlan *normal_scale_plan;
+    struct HLSLUniformProductPlan *uniform_product_plan;
     struct HLSLBitfieldSumPlan *bitfield_sum_plan;
     struct HLSLPolarPlan *polar_plan;
     struct HLSLCubicColorPlan *cubic_color_plan;
@@ -764,6 +765,12 @@ bool build_cbuffer_emission_layouts(HLSLEmitterContext* ctx);
 void free_cbuffer_emission_layouts(HLSLEmitterContext* ctx);
 const HLSLCBufferLayout* get_cbuffer_emission_layout(
     const HLSLEmitterContext* ctx, int reg);
+/* Borrowed field lookup rejects overlapping declarations. Natural packing
+ * validates all fields, generated padding names, tail size and comparison order. */
+const TempVariable *hlsl_cbuffer_field_at_byte(
+    const HLSLCBufferLayout *layout, uint32_t byte_offset);
+bool hlsl_cbuffer_natural_packing_supported(
+    HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout, bool require_cbuffer_first);
 void emit_resources(HLSLEmitterContext* ctx);
 bool hlsl_texture_declaration_supported(const USILTexture* texture);
 bool hlsl_uav_declaration_supported(const USILUav* uav);

@@ -6,6 +6,7 @@
 #include "translation/hlsl_global_declarations.h"
 #include "hlsl_geometry_affine.h"
 #include "hlsl_threshold_mask.h"
+#include "hlsl_uniform_product.h"
 #include "hlsl_source_identifier.h"
 #include <limits.h>
 #include <stdio.h>
@@ -507,20 +508,20 @@ static bool adopt_unity_include_cbuffer_layout(HLSLCBufferLayout *layout) {
   return true;
 }
 
-static const TempVariable *find_variable_at_byte(
+const TempVariable *hlsl_cbuffer_field_at_byte(
     const HLSLCBufferLayout *layout, uint32_t byte_offset) {
-  const TempVariable *result = NULL;
-  for (int index = 0; index < layout->variable_count; ++index) {
-    const TempVariable *variable = &layout->variables[index];
-    uint64_t end = (uint64_t)variable->byte_offset + variable->byte_size;
-    if ((uint64_t)byte_offset < variable->byte_offset ||
-        (uint64_t)byte_offset >= end) {
-      continue;
+    const TempVariable *result = NULL;
+    for (int index = 0; index < layout->variable_count; ++index) {
+        const TempVariable *variable = &layout->variables[index];
+        uint64_t end = (uint64_t)variable->byte_offset + variable->byte_size;
+        if ((uint64_t)byte_offset < variable->byte_offset || (uint64_t)byte_offset >= end) {
+            continue;
+        }
+        if (result)
+            return NULL;
+        result = variable;
     }
-    if (result) return NULL;
-    result = variable;
-  }
-  return result;
+    return result;
 }
 
 static bool validate_dynamic_cbuffer_operand(const DXBCOperand *operand,
@@ -532,8 +533,7 @@ static bool validate_dynamic_cbuffer_operand(const DXBCOperand *operand,
       operand->register_index == layout->reg && operand->rel_op1) {
     uint64_t byte_offset = (uint64_t)(uint32_t)operand->rel_offset0 * 16u;
     if (byte_offset > UINT32_MAX) return false;
-    const TempVariable *variable =
-        find_variable_at_byte(layout, (uint32_t)byte_offset);
+    const TempVariable *variable = hlsl_cbuffer_field_at_byte(layout, (uint32_t)byte_offset);
     if (!variable || variable->matrix_array_size == 0 ||
         (!variable->is_matrix &&
          variable->byte_offset != (uint32_t)byte_offset)) {
@@ -1740,17 +1740,12 @@ static bool sampled_pixel_cbuffer_packing(const USILProgram *program) {
     return false;
 }
 
-/* Explicit packoffset changes the selected compiler's comparison
- * ordering. Sampled pixel programs and prepared geometry, threshold, or rotation
- * plans may use natural packing only when named scalar/vector fields preserve
- * the complete physical layout.
- * Gaps and the reflection tail remain fields, never omitted bytes. */
-static bool compiler_cbuffer_natural_packing(
-    HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
-    if ((!ctx->geometry_affine_plan && !ctx->uv_rotation_plan &&
-            !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg) &&
-            !sampled_pixel_cbuffer_packing(ctx->program)) ||
-        !layout->has_serialized_authority || !layout->has_reflection_size_authority ||
+/* Natural scalar/vector packing is representable only with complete physical
+ * authority. A literal-first integer comparison conflicts with this compiler
+ * source form even when the byte layout itself can be reproduced. */
+bool hlsl_cbuffer_natural_packing_supported(
+    HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout, bool require_cbuffer_first) {
+    if (!layout->has_serialized_authority || !layout->has_reflection_size_authority ||
         layout->raw_storage || layout->row_struct_storage || layout->compact_global_layout ||
         layout->is_globals || layout->is_unity_builtin || layout->variable_count <= 0 ||
         (layout->reflection_size_bytes & 15u)) {
@@ -1771,7 +1766,7 @@ static bool compiler_cbuffer_natural_packing(
         }
         end = field->byte_offset + field->byte_size;
     }
-    bool cbuffer_first = hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg);
+    bool cbuffer_first = !require_cbuffer_first;
     for (int index = 0; index < ctx->program->instruction_count; ++index) {
         const USILInstruction *instruction = &ctx->program->instructions[index];
         if (instruction->opcode != USIL_OP_IEQ || instruction->operand_count != 3 ||
@@ -1804,7 +1799,7 @@ static bool compiler_cbuffer_natural_packing(
                 }
                 const uint32_t offset =
                     (uint32_t)operand->index_values[1] * 16u + (uint32_t)lane * 4u;
-                const TempVariable *field = find_variable_at_byte(layout, offset);
+                const TempVariable *field = hlsl_cbuffer_field_at_byte(layout, offset);
                 if (!field || field->type != 1 || field->dim != 1 || field->byte_offset != offset) {
                     continue;
                 }
@@ -1827,6 +1822,18 @@ static bool compiler_cbuffer_natural_packing(
         cursor = field->byte_offset + field->byte_size;
     }
     return emit_cbuffer_padding(ctx, layout->reg, &cursor, layout->reflection_size_bytes, false);
+}
+
+static bool compiler_cbuffer_natural_packing(
+    HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
+    const bool uniform_product = hlsl_uniform_product_owns_cbuffer(ctx, layout->reg);
+    if (!ctx->geometry_affine_plan && !ctx->uv_rotation_plan &&
+        !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg) &&
+        !sampled_pixel_cbuffer_packing(ctx->program) && !uniform_product) {
+        return false;
+    }
+    return hlsl_cbuffer_natural_packing_supported(
+        ctx, layout, !uniform_product && !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg));
 }
 
 void emit_cbuffers(HLSLEmitterContext* ctx) {

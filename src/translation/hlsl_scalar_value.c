@@ -92,19 +92,24 @@ bool hlsl_scalar_equal(const HLSLScalarValue *left, const HLSLScalarValue *right
            left->component == right->component && left->variable == right->variable;
 }
 
-bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx) {
+bool hlsl_scalar_stage_graph_supported(HLSLEmitterContext *ctx, DXBCProgramType stage) {
     if (!ctx || !ctx->program) {
         return false;
     }
     const USILProgram *program = ctx->program;
+    const bool vertex = stage == DXBC_PROGRAM_TYPE_VERTEX;
+    if (!vertex && stage != DXBC_PROGRAM_TYPE_PIXEL) {
+        return false;
+    }
+    const char *model4 = vertex ? "vs_4_0" : "ps_4_0";
+    const char *model5 = vertex ? "vs_5_0" : "ps_5_0";
     return program->instructions && program->instruction_count > 0 &&
            program->instruction_count <= 4096 &&
            program->instruction_alloc >= program->instruction_count &&
-           program->program_type == DXBC_PROGRAM_TYPE_PIXEL && program->has_stage_contract &&
+           program->program_type == stage && program->has_stage_contract &&
            program->has_parsed_signature_authority && !program->shader_model_minor &&
-           ((program->shader_model_major == 4 && !strcmp(program->shader_type_model, "ps_4_0")) ||
-               (program->shader_model_major == 5 &&
-                   !strcmp(program->shader_type_model, "ps_5_0"))) &&
+           ((program->shader_model_major == 4 && !strcmp(program->shader_type_model, model4)) ||
+               (program->shader_model_major == 5 && !strcmp(program->shader_type_model, model5))) &&
            (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE ||
                (ctx->emit_mode == HLSL_EMIT_MODE_READABLE && ctx->has_decomposition &&
                    ctx->decompositions)) &&
@@ -117,6 +122,10 @@ bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx) {
            ctx->ssa.operand_ssa_vars && ctx->ssa.ssa_var_defs && ctx->skip_instruction &&
            !ctx->expression_source_map && !ctx->matrix_use_capture && !ctx->stage_coverage &&
            !ctx->source_quality_forward_observer;
+}
+
+bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx) {
+    return hlsl_scalar_stage_graph_supported(ctx, DXBC_PROGRAM_TYPE_PIXEL);
 }
 
 bool hlsl_scalar_join_definition(HLSLEmitterContext *ctx,

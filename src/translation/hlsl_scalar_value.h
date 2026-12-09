@@ -23,6 +23,8 @@ int hlsl_scalar_variable(const HLSLEmitterContext *ctx, int instruction, int ope
 /* Parsed PS4/PS5, bounded current analysis and ordinary candidate emission.
  * Excludes callbacks and evidence modes whose inventories cannot own a lift. */
 bool hlsl_scalar_graph_supported(HLSLEmitterContext *ctx);
+/* Same bounded analysis contract, with an explicit PS or VS stage. */
+bool hlsl_scalar_stage_graph_supported(HLSLEmitterContext *ctx, DXBCProgramType stage);
 /* Resolve the other physical definition of a two-predecessor TEMP phi when
  * one incoming definition is known. Both edges and destinations are checked.
  * Requires current analysis; failure leaves other_definition unchanged. */

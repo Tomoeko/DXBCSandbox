@@ -117,6 +117,7 @@ set(DXBC_SOURCES
     src/translation/hlsl_loop_counter.c
     src/translation/hlsl_polar.c
     src/translation/hlsl_bitfield_sum.c
+    src/translation/hlsl_uniform_product.c
     src/translation/hlsl_normal_scale.c
     src/translation/hlsl_threshold_mask.c
     src/translation/hlsl_threshold_mask_emit.c

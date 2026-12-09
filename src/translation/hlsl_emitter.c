@@ -8,6 +8,7 @@
 #include "hlsl_geometry_affine.h"
 #include "hlsl_threshold_mask.h"
 #include "hlsl_normal_scale.h"
+#include "hlsl_uniform_product.h"
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_cubic_color.h"
@@ -1661,12 +1662,14 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 }
 
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
-  if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan ||
-      ctx->bitfield_sum_plan || ctx->polar_plan || ctx->cubic_color_plan || ctx->cross_product_plan ||
-      ctx->texture_blend_plan || ctx->tent_filter_plan || ctx->dot_pair_plan ||
-      ctx->uv_rotation_plan) return false;
-  return hlsl_source_quality_body_inventory_supported(ctx) &&
-      hlsl_source_quality_cbuffer_inventory_supported(ctx);
+    if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan ||
+        ctx->uniform_product_plan || ctx->bitfield_sum_plan || ctx->polar_plan ||
+        ctx->cubic_color_plan || ctx->cross_product_plan || ctx->texture_blend_plan ||
+        ctx->tent_filter_plan || ctx->dot_pair_plan || ctx->uv_rotation_plan) {
+        return false;
+    }
+    return hlsl_source_quality_body_inventory_supported(ctx) &&
+           hlsl_source_quality_cbuffer_inventory_supported(ctx);
 }
 
 bool hlsl_source_quality_begin_entry(HLSLEmitterContext *ctx, bool complete) {
@@ -2066,6 +2069,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_geometry_affine_dispose(ctx);
   hlsl_threshold_mask_dispose(ctx);
   hlsl_normal_scale_dispose(ctx);
+  hlsl_uniform_product_dispose(ctx);
   hlsl_bitfield_sum_dispose(ctx);
   hlsl_polar_dispose(ctx);
   hlsl_cubic_color_dispose(ctx);
@@ -2566,17 +2570,18 @@ static bool hlsl_emit_with_options_impl(
   if (!hlsl_threshold_mask_prepare(&ctx) || !hlsl_normal_scale_prepare(&ctx) ||
       !hlsl_bitfield_sum_prepare(&ctx) || !hlsl_polar_prepare(&ctx) ||
       !hlsl_cubic_color_prepare(&ctx) || !hlsl_color_power_prepare(&ctx) ||
-      !hlsl_cross_product_prepare(&ctx) ||
-      !hlsl_texture_blend_prepare(&ctx) || !hlsl_tent_filter_prepare(&ctx) ||
-      !hlsl_dot_pair_prepare(&ctx) || !hlsl_uv_rotation_prepare(&ctx) ||
-      !hlsl_loop_counter_prepare(&ctx) || !hlsl_color_packet_prepare(&ctx) ||
-      !hlsl_declaration_order_prepare(&ctx) || !hlsl_uv_frame_prepare(&ctx)) {
-    hlsl_emit_fail(&ctx, HLSL_EMIT_STATUS_ALLOCATION_FAILED,
-                   HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
-                   HLSL_EMIT_REASON_ALLOCATION_FAILED);
-    free_emitter_context(&ctx);
-    free(ctx_ptr);
-    return false;
+      !hlsl_cross_product_prepare(&ctx) || !hlsl_texture_blend_prepare(&ctx) ||
+      !hlsl_tent_filter_prepare(&ctx) || !hlsl_dot_pair_prepare(&ctx) ||
+      !hlsl_uv_rotation_prepare(&ctx) || !hlsl_loop_counter_prepare(&ctx) ||
+      !hlsl_color_packet_prepare(&ctx) || !hlsl_declaration_order_prepare(&ctx) ||
+      !hlsl_uv_frame_prepare(&ctx) || !hlsl_uniform_product_prepare(&ctx)) {
+      hlsl_emit_fail(&ctx,
+          HLSL_EMIT_STATUS_ALLOCATION_FAILED,
+          HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,
+          HLSL_EMIT_REASON_ALLOCATION_FAILED);
+      free_emitter_context(&ctx);
+      free(ctx_ptr);
+      return false;
   }
   /* A complete natural-width IF plan supplies the natural struct route.
    * Keep its proof after CFG/SSA analysis and before naming or quality begins;
