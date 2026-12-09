@@ -458,6 +458,97 @@ static int verify_screen_position_inverses_are_mutation_safe(void) {
     return 0;
 }
 
+static int verify_add_screen_position_inverse(void) {
+    for (int pattern = SCREEN_COMBINED; pattern <= SCREEN_INPLACE_SCRATCH; ++pattern) {
+        for (unsigned mutation = 0; mutation < 22; ++mutation) {
+            USILInstruction instructions[10];
+            USILProgram program;
+            const int expected = init_screen_program(
+                &program, instructions, (ScreenPattern)pattern, true, mutation == 15);
+            USILInstruction *clip = &instructions[0];
+            const DXBCOperand uniform = clip->operands[1];
+            clip->opcode = USIL_OP_ADD;
+            clip->operand_count = 3;
+            clip->operands[1] = clip->operands[3];
+            clip->operands[2] = uniform;
+            switch (mutation) {
+                case 1:
+                    clip->saturate = true;
+                    break;
+                case 2:
+                    clip->precise_mask = 1;
+                    break;
+                case 3:
+                    clip->operands[1].has_neg = true;
+                    break;
+                case 4:
+                    clip->operands[2].has_abs = true;
+                    break;
+                case 5:
+                    clip->operands[2].min_precision = 1;
+                    break;
+                case 6:
+                    clip->operands[1].swizzle[2] = 0;
+                    break;
+                case 7:
+                    clip->operands[2].swizzle[3] = 1;
+                    break;
+                case 8:
+                    clip->operands[0].destination_mask = MASK_XY;
+                    break;
+                case 9:
+                    clip->operands[1].index_values[0] += 1;
+                    break;
+                case 10:
+                    clip->operands[2].index_values[0] += 1;
+                    break;
+                case 11:
+                    clip->operands[2].index_representations[1] = 2;
+                    break;
+                case 12:
+                    program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+                    break;
+                case 13:
+                    instructions[2].operands[0].type = OPERAND_TYPE_TEMP;
+                    break;
+                case 14:
+                    instructions[1].operands[1].swizzle[1] = 2;
+                    break;
+                case 16:
+                    clip->operands[0].index_values[0] += 1;
+                    break;
+                case 17:
+                    instructions[1].operands[0].index_values[0] += 1;
+                    break;
+                case 18:
+                    instructions[1].operands[1].index_representations[0] = 2;
+                    break;
+                case 19:
+                    clip->sync_flags = 1;
+                    break;
+                case 20:
+                    clip->has_resource_dimension = true;
+                    break;
+                case 21:
+                    clip->operands[2].extended_token_count = 1;
+                    break;
+            }
+            int screen = -71;
+            const bool matched = hlsl_compiler_screen_position_matches(&program, 0, &screen);
+            if (matched != (mutation == 0)) {
+                fprintf(stderr,
+                    "screen pattern %d mutation %u matched %d\n",
+                    pattern,
+                    mutation,
+                    matched);
+            }
+            CHECK(matched == (mutation == 0));
+            CHECK(screen == (matched ? expected : -71));
+        }
+    }
+    return 0;
+}
+
 static int verify_dynamic_screen_position_inverse(void) {
     for (int mutation = 0; mutation < 8; ++mutation) {
         USILProgram program;
@@ -6237,6 +6328,7 @@ int main(void) {
     CHECK(verify_vertex_float_truthiness_comparison() == 0);
     CHECK(verify_tangent_frame_inverse_is_mutation_safe() == 0);
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
+    CHECK(verify_add_screen_position_inverse() == 0);
     CHECK(verify_dynamic_screen_position_inverse() == 0);
     CHECK(verify_stereo_screen_position_inverse() == 0);
     CHECK(verify_scratch_stereo_screen_inverse() == 0);

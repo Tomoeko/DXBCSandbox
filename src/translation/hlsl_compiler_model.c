@@ -1963,6 +1963,9 @@ static bool compiler_screen_matrix_row(const DXBCOperand *operand) {
     return compiler_plain_operand(&row);
 }
 
+static bool compiler_static_register_operand(
+    const USILProgram *program, const DXBCOperand *operand);
+
 static bool compiler_screen_position_matches(
     const USILProgram *program, int clip_instruction,
     int *out_screen_instruction, int *out_screen_instruction_count,
@@ -1976,28 +1979,58 @@ static bool compiler_screen_position_matches(
     const USILInstruction *clip =
         &program->instructions[clip_instruction];
     const USILInstruction *copy = clip + 1;
-    if (!compiler_instruction_shape(clip, USIL_OP_MAD, 4) ||
+    const bool clip_add = compiler_instruction_shape(clip, USIL_OP_ADD, 3);
+    if (clip_add) {
+        USILEffectFlags effects;
+        if (program->program_type != DXBC_PROGRAM_TYPE_VERTEX ||
+            !usil_instruction_shape_valid(program, clip) ||
+            !usil_instruction_effects(program, clip, &effects) || effects != USIL_EFFECT_NONE ||
+            clip->condition_test != DXBC_INSTRUCTION_TEST_NONE || clip->sync_flags ||
+            clip->geometry_effect || clip->geometry_stream_id || clip->geometry_stream_explicit ||
+            clip->has_resource_dimension || clip->resource_stride || clip->has_texel_offset ||
+            clip->has_resource_return_types || clip->resource_info_return_type ||
+            clip->sample_info_return_type) {
+            return false;
+        }
+        for (int operand = 0; operand < clip->operand_count; ++operand) {
+            if (!hlsl_scalar_modifier(&clip->operands[operand], 0)) {
+                return false;
+            }
+        }
+        const DXBCOperand *uniform = &clip->operands[2];
+        if (uniform->register_index < 0 ||
+            uniform->index_values[0] != (unsigned)uniform->register_index ||
+            uniform->index_representations[0] || uniform->index_representations[1] ||
+            !compiler_static_register_operand(program, &clip->operands[0]) ||
+            !compiler_static_register_operand(program, &clip->operands[1]) ||
+            !compiler_static_register_operand(program, &copy->operands[0]) ||
+            !compiler_static_register_operand(program, &copy->operands[1])) {
+            return false;
+        }
+    }
+    if ((!clip_add && !compiler_instruction_shape(clip, USIL_OP_MAD, 4)) ||
         !compiler_instruction_shape(copy, USIL_OP_MOV, 2))
         return false;
+    const DXBCOperand *matrix_row = &clip->operands[clip_add ? 2 : 1];
+    const DXBCOperand *accumulator = &clip->operands[clip_add ? 1 : 3];
     const int clip_reg = clip->operands[0].register_index;
     const int position_output = copy->operands[0].register_index;
     if (clip_reg < 0 || position_output < 0 ||
         !compiler_destination(
             &clip->operands[0], OPERAND_TYPE_TEMP, clip_reg, 16 | 32 | 64 | 128) ||
-        !compiler_screen_matrix_row(&clip->operands[1]) ||
-        clip->operands[1].type != OPERAND_TYPE_CONSTANT_BUFFER ||
-        clip->operands[1].register_index_dim != 2 || !clip->operands[1].index_has_immediate[0] ||
-        !clip->operands[1].index_has_immediate[1] || clip->operands[1].index_value_exceeds_int[0] ||
-        clip->operands[1].index_value_exceeds_int[1] || clip->operands[1].swizzle_mode != 1 ||
-        clip->operands[1].swizzle[0] != 0 || clip->operands[1].swizzle[1] != 1 ||
-        clip->operands[1].swizzle[2] != 2 || clip->operands[1].swizzle[3] != 3 ||
-        !compiler_plain_operand(&clip->operands[2]) ||
-        clip->operands[2].type != OPERAND_TYPE_TEMP || !is_replicate_swizzle(&clip->operands[2]) ||
-        !compiler_plain_operand(&clip->operands[3]) ||
-        clip->operands[3].type != OPERAND_TYPE_TEMP || clip->operands[3].swizzle_mode != 1 ||
-        clip->operands[3].swizzle[0] != identity[0] ||
-        clip->operands[3].swizzle[1] != identity[1] ||
-        clip->operands[3].swizzle[2] != identity[2] || clip->operands[3].swizzle[3] != 3 ||
+        !compiler_screen_matrix_row(matrix_row) ||
+        matrix_row->type != OPERAND_TYPE_CONSTANT_BUFFER || matrix_row->register_index_dim != 2 ||
+        !matrix_row->index_has_immediate[0] || !matrix_row->index_has_immediate[1] ||
+        matrix_row->index_value_exceeds_int[0] || matrix_row->index_value_exceeds_int[1] ||
+        matrix_row->swizzle_mode != 1 || matrix_row->swizzle[0] != 0 ||
+        matrix_row->swizzle[1] != 1 || matrix_row->swizzle[2] != 2 || matrix_row->swizzle[3] != 3 ||
+        (!clip_add && (!compiler_plain_operand(&clip->operands[2]) ||
+                          clip->operands[2].type != OPERAND_TYPE_TEMP ||
+                          !is_replicate_swizzle(&clip->operands[2]))) ||
+        !compiler_plain_operand(accumulator) || accumulator->type != OPERAND_TYPE_TEMP ||
+        accumulator->swizzle_mode != 1 || accumulator->swizzle[0] != identity[0] ||
+        accumulator->swizzle[1] != identity[1] || accumulator->swizzle[2] != identity[2] ||
+        accumulator->swizzle[3] != 3 ||
         !compiler_destination(
             &copy->operands[0], OPERAND_TYPE_OUTPUT, position_output, 16 | 32 | 64 | 128) ||
         !compiler_plain_operand(&copy->operands[1]) ||
@@ -6113,29 +6146,57 @@ bool emit_compiler_screen_position_lowering(HLSLEmitterContext *ctx,
     const int full_mask = 16 | 32 | 64 | 128;
 
     if (position->phase == 0) {
+        const bool clip_add = clip->opcode == USIL_OP_ADD;
         char matrix_row[256];
         char homogeneous_weight[128];
         char accumulator[128];
         char output[128];
-        format_operand_hlsl(ctx, &clip->operands[1], false, false,
-                            full_mask, false, matrix_row,
-                            sizeof(matrix_row));
-        format_operand_hlsl(ctx, &clip->operands[2], false, false, 16,
-                            false, homogeneous_weight,
-                            sizeof(homogeneous_weight));
-        format_operand_hlsl(ctx, &clip->operands[3], false, false,
-                            full_mask, false, accumulator,
-                            sizeof(accumulator));
+        format_operand_hlsl(ctx,
+            &clip->operands[clip_add ? 2 : 1],
+            false,
+            false,
+            full_mask,
+            false,
+            matrix_row,
+            sizeof(matrix_row));
+        if (!clip_add) {
+            format_operand_hlsl(ctx,
+                &clip->operands[2],
+                false,
+                false,
+                16,
+                false,
+                homogeneous_weight,
+                sizeof(homogeneous_weight));
+        }
+        format_operand_hlsl(ctx,
+            &clip->operands[clip_add ? 1 : 3],
+            false,
+            false,
+            full_mask,
+            false,
+            accumulator,
+            sizeof(accumulator));
         format_dest_operand_hlsl(ctx, &copy->operands[0], false, false,
                                  full_mask, false, output,
                                  sizeof(output));
         if (ctx->sb->failed) return true;
 
         sb_append_spaces(ctx->sb, ctx->indent);
-        sb_appendf(ctx->sb,
-                   "float4 dxbc_compiler_clip_%d = %s * %s + %s;\n",
-                   position->clip_instruction, matrix_row,
-                   homogeneous_weight, accumulator);
+        if (clip_add) {
+            sb_appendf(ctx->sb,
+                "float4 dxbc_compiler_clip_%d = %s + %s;\n",
+                position->clip_instruction,
+                accumulator,
+                matrix_row);
+        } else {
+            sb_appendf(ctx->sb,
+                "float4 dxbc_compiler_clip_%d = %s * %s + %s;\n",
+                position->clip_instruction,
+                matrix_row,
+                homogeneous_weight,
+                accumulator);
+        }
         sb_append_spaces(ctx->sb, ctx->indent);
         sb_appendf(ctx->sb, "%s = dxbc_compiler_clip_%d;\n", output,
                    position->clip_instruction);
