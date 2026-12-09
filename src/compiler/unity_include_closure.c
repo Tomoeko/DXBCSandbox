@@ -225,11 +225,14 @@ static void dispose_closure(IncludeClosure *closure) {
     usc_cache_toolchain_lease_destroy(closure->lease);
 }
 
-bool usc_include_closure_create(const uint8_t *source, size_t source_size, const char *const *roots,
-                                size_t root_count,
-                                const uint8_t environment_digest[USC_CACHE_DIGEST_SIZE],
-                                uint8_t closure_environment_digest[USC_CACHE_DIGEST_SIZE],
-                                UscCacheToolchainLease **out_lease) {
+bool usc_include_closure_create(const uint8_t *source,
+    size_t source_size,
+    const char *const *roots,
+    size_t root_count,
+    UnityCompilerProtocol protocol,
+    const uint8_t environment_digest[USC_CACHE_DIGEST_SIZE],
+    uint8_t closure_environment_digest[USC_CACHE_DIGEST_SIZE],
+    UscCacheToolchainLease **out_lease) {
     uint8_t base[USC_CACHE_DIGEST_SIZE] = {0};
     if (environment_digest)
         memcpy(base, environment_digest, sizeof(base));
@@ -239,7 +242,8 @@ bool usc_include_closure_create(const uint8_t *source, size_t source_size, const
         *out_lease = NULL;
     if (!closure_environment_digest || !out_lease || !environment_digest ||
         (!source && source_size) || source_size > MAX_CLOSURE_BYTES || !roots || !root_count ||
-        root_count > 64U)
+        root_count > 64U ||
+        (protocol != UNITY_COMPILER_PROTOCOL_2021_3 && protocol != UNITY_COMPILER_PROTOCOL_2022_3))
         return false;
     for (size_t i = 0; i < root_count; ++i)
         if (!roots[i] || roots[i][0] != '/')
@@ -258,6 +262,8 @@ bool usc_include_closure_create(const uint8_t *source, size_t source_size, const
     bool ok =
         capture_include(&closure, "HLSLSupport.cginc") &&
         capture_include(&closure, "UnityShaderVariables.cginc") &&
+        (protocol != UNITY_COMPILER_PROTOCOL_2022_3 ||
+            capture_include(&closure, "UnityShaderUtilities.cginc")) &&
         usc_include_scan(source, source_size, capture_include, &closure) == USC_INCLUDE_SCAN_OK;
     for (size_t i = 0; ok && i < closure.file_count; ++i) {
         closure.lexical_parent = closure.files[i].lexical_parent;

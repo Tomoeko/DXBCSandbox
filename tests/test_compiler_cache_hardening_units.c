@@ -554,32 +554,62 @@ static bool verify_include_closure(const char* temporary_dir) {
     const char* roots[] = {source_root, cwd};
     uint8_t base[32] = {1}, first[32], second[32];
     UscCacheToolchainLease *original = NULL, *current = NULL;
-    CHECK(usc_include_closure_create((const uint8_t*)source, sizeof(source) - 1U,
-        roots, 2, base, first, &original));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        first,
+        &original));
     CHECK(usc_cache_toolchain_lease_contains_path(original, dependency, true));
     CHECK(usc_cache_toolchain_lease_contains_path(original, missing_header, false));
     CHECK(!usc_cache_toolchain_lease_contains_path(original, missing_header, true));
-    CHECK(usc_include_closure_create((const uint8_t*)source, sizeof(source) - 1U,
-        roots, 2, base, second, &current));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        second,
+        &current));
     CHECK(!memcmp(first, second, sizeof(first)));
     usc_cache_toolchain_lease_destroy(current);
     CHECK(write_file(dependency, "// changed\n", 11));
     CHECK(!usc_cache_toolchain_lease_validate(original));
     usc_cache_toolchain_lease_destroy(original);
-    CHECK(usc_include_closure_create((const uint8_t*)source, sizeof(source) - 1U,
-        roots, 2, base, second, &current));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        second,
+        &current));
     CHECK(memcmp(first, second, sizeof(first)) != 0);
     memcpy(first, second, sizeof(first));
     CHECK(write_file(missing_header, "// newly present\n", 17));
     CHECK(!usc_cache_toolchain_lease_validate(current));
     usc_cache_toolchain_lease_destroy(current);
-    CHECK(usc_include_closure_create((const uint8_t*)source, sizeof(source) - 1U,
-        roots, 2, base, second, &current));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        second,
+        &current));
     CHECK(memcmp(first, second, sizeof(first)) != 0);
     usc_cache_toolchain_lease_destroy(current);
     const char macro[] = "#include HEADER_MACRO\n";
-    CHECK(!usc_include_closure_create((const uint8_t*)macro, sizeof(macro) - 1U,
-        roots, 2, base, second, &current));
+    CHECK(!usc_include_closure_create((const uint8_t *)macro,
+        sizeof(macro) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        second,
+        &current));
     CHECK(current == NULL);
     uint8_t zero[32] = {0};
     CHECK(!memcmp(second, zero, sizeof(zero)));
@@ -593,14 +623,26 @@ static bool verify_include_closure(const char* temporary_dir) {
     CHECK(write_file(lexical_choice, "// lexical\n", 11));
     CHECK(write_file(physical_choice, "// physical\n", 12));
     const char ambiguous[] = "#include \"alias/../choice.inc\"\n";
-    CHECK(usc_include_closure_create((const uint8_t*)ambiguous, sizeof(ambiguous) - 1U,
-        roots, 2, base, first, &original));
+    CHECK(usc_include_closure_create((const uint8_t *)ambiguous,
+        sizeof(ambiguous) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        first,
+        &original));
     CHECK(usc_cache_toolchain_lease_contains_path(original, lexical_choice, true));
     CHECK(write_file(physical_choice, "// changed physical\n", 20));
     CHECK(!usc_cache_toolchain_lease_validate(original));
     usc_cache_toolchain_lease_destroy(original);
-    CHECK(usc_include_closure_create((const uint8_t*)ambiguous, sizeof(ambiguous) - 1U,
-        roots, 2, base, second, &current));
+    CHECK(usc_include_closure_create((const uint8_t *)ambiguous,
+        sizeof(ambiguous) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        second,
+        &current));
     CHECK(memcmp(first, second, sizeof(first)) != 0);
     CHECK(write_file(lexical_choice, "// changed lexical\n", 19));
     CHECK(!usc_cache_toolchain_lease_validate(current));
@@ -616,11 +658,127 @@ static bool verify_include_closure(const char* temporary_dir) {
     const char nested[] = "#include \"child.inc\"\n";
     CHECK(write_file(physical_choice, nested, sizeof(nested) - 1U));
     CHECK(link(physical_choice, moved_choice) == 0);
-    CHECK(usc_include_closure_create((const uint8_t*)ambiguous, sizeof(ambiguous) - 1U,
-        roots, 2, base, first, &original));
+    CHECK(usc_include_closure_create((const uint8_t *)ambiguous,
+        sizeof(ambiguous) - 1U,
+        roots,
+        2,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        first,
+        &original));
     CHECK(unlink(alias) == 0 && symlink(moved_deep, alias) == 0);
     CHECK(!usc_cache_toolchain_lease_validate(original));
     usc_cache_toolchain_lease_destroy(original);
+    return true;
+}
+
+static bool verify_implicit_include_profiles(const char *temporary_dir) {
+    char root[PATH_MAX];
+    char utilities[PATH_MAX];
+    char dependency[PATH_MAX];
+    CHECK(snprintf(root, sizeof(root), "%s/implicit-includes", temporary_dir) > 0);
+    CHECK(mkdir(root, 0700) == 0);
+    CHECK(snprintf(utilities, sizeof(utilities), "%s/UnityShaderUtilities.cginc", root) > 0);
+    CHECK(snprintf(dependency, sizeof(dependency), "%s/nested.inc", root) > 0);
+    const char *roots[] = {root};
+    const char source[] = "float4 Frag() : SV_Target { return 1; }\n";
+    const char contents[] = "#include \"nested.inc\"\n";
+    uint8_t base[32] = {1};
+    uint8_t legacy_digest[32];
+    uint8_t modern_digest[32];
+    uint8_t next_digest[32];
+    uint8_t zero[32] = {0};
+    UscCacheToolchainLease *legacy = NULL;
+    UscCacheToolchainLease *modern = NULL;
+    UscCacheToolchainLease *next = NULL;
+
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        legacy_digest,
+        &legacy));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2022_3,
+        base,
+        modern_digest,
+        &modern));
+    CHECK(memcmp(legacy_digest, modern_digest, sizeof(legacy_digest)) != 0);
+    CHECK(!usc_cache_toolchain_lease_contains_path(legacy, utilities, false));
+    CHECK(usc_cache_toolchain_lease_contains_path(modern, utilities, false));
+    CHECK(!usc_cache_toolchain_lease_contains_path(modern, utilities, true));
+
+    CHECK(write_file(utilities, contents, sizeof(contents) - 1U));
+    CHECK(usc_cache_toolchain_lease_validate(legacy));
+    CHECK(!usc_cache_toolchain_lease_validate(modern));
+    usc_cache_toolchain_lease_destroy(modern);
+    modern = NULL;
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2021_3,
+        base,
+        next_digest,
+        &next));
+    CHECK(memcmp(legacy_digest, next_digest, sizeof(legacy_digest)) == 0);
+    usc_cache_toolchain_lease_destroy(next);
+    next = NULL;
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2022_3,
+        base,
+        next_digest,
+        &modern));
+    CHECK(memcmp(modern_digest, next_digest, sizeof(modern_digest)) != 0);
+    CHECK(usc_cache_toolchain_lease_contains_path(modern, utilities, true));
+    CHECK(usc_cache_toolchain_lease_contains_path(modern, dependency, false));
+    memcpy(modern_digest, next_digest, sizeof(modern_digest));
+
+    CHECK(write_file(dependency, "// dependency\n", 14));
+    CHECK(!usc_cache_toolchain_lease_validate(modern));
+    CHECK(usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2022_3,
+        base,
+        next_digest,
+        &next));
+    CHECK(memcmp(modern_digest, next_digest, sizeof(modern_digest)) != 0);
+    CHECK(usc_cache_toolchain_lease_contains_path(next, dependency, true));
+    CHECK(write_file(utilities, "#include HEADER_MACRO\n", 22));
+    CHECK(!usc_cache_toolchain_lease_validate(next));
+    usc_cache_toolchain_lease_destroy(next);
+    next = NULL;
+    CHECK(!usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        UNITY_COMPILER_PROTOCOL_2022_3,
+        base,
+        next_digest,
+        &next));
+    CHECK(!next && memcmp(next_digest, zero, sizeof(zero)) == 0);
+    CHECK(!usc_include_closure_create((const uint8_t *)source,
+        sizeof(source) - 1U,
+        roots,
+        1,
+        (UnityCompilerProtocol)99,
+        base,
+        next_digest,
+        &next));
+    CHECK(!next && memcmp(next_digest, zero, sizeof(zero)) == 0);
+    CHECK(usc_cache_toolchain_lease_validate(legacy));
+    usc_cache_toolchain_lease_destroy(modern);
+    usc_cache_toolchain_lease_destroy(legacy);
     return true;
 }
 
@@ -632,8 +790,8 @@ static bool run_all_tests(void) {
     bool ok = verify_collision_safe_publication(temporary_dir) &&
               verify_environment_fingerprint_hardening(temporary_dir) &&
               verify_request_search_roots(temporary_dir) &&
-              verify_include_file_leases(temporary_dir) &&
-              verify_include_closure(temporary_dir);
+              verify_include_file_leases(temporary_dir) && verify_include_closure(temporary_dir) &&
+              verify_implicit_include_profiles(temporary_dir);
     remove_tree(temporary_dir);
     CHECK(ok);
     return true;

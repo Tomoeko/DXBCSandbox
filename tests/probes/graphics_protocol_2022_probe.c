@@ -24,6 +24,8 @@ static const char fixture_body[] =
     "#if defined(LOCAL_TEST)\n offset+=0.5;\n#endif\n"
     " return input.uv.x * Tint + offset; }\n";
 
+typedef enum { FIXTURE_HLSL, FIXTURE_DYNAMIC_HLSL, FIXTURE_CG } FixtureMode;
+
 static bool save_new(const char *directory, const char *name, const void *bytes, size_t size) {
     char path[4096];
     const int count = snprintf(path, sizeof(path), "%s/%s", directory, name);
@@ -57,6 +59,7 @@ static bool clean_compile(UnityCompilerChannel *channel,
 static bool compile_repeated(UnityCompilerChannel *channel,
     const UnityCompilerSnippetCompileRequest *request,
     const char *output,
+    const char *prefix,
     unsigned variant,
     uint8_t digest[32]) {
     UnityCompilerBinaryResponse live;
@@ -80,7 +83,8 @@ static bool compile_repeated(UnityCompilerChannel *channel,
         char name[64];
         const int count = snprintf(name,
             sizeof(name),
-            "variant%u-%s.dxbc",
+            "%svariant%u-%s.dxbc",
+            prefix,
             variant,
             request->shader_type ? "frag" : "vert");
         success = count > 0 && (size_t)count < sizeof(name) &&
@@ -104,17 +108,21 @@ static bool compile_repeated(UnityCompilerChannel *channel,
 static bool preprocess_fixture(UnityCompilerChannel *channel,
     const char *source_root,
     uint32_t valid_apis,
-    bool dynamic,
+    FixtureMode mode,
     UnityCompilerPreprocessResponse *response) {
     char shader[8192];
+    const bool dynamic = mode == FIXTURE_DYNAMIC_HLSL;
+    const char *language = mode == FIXTURE_CG ? "CG" : "HLSL";
     const int count = snprintf(shader,
         sizeof(shader),
-        "Shader \"Hidden/ProtocolGraphicsFixture\" {\nSubShader {\nPass {\nHLSLPROGRAM\n"
+        "Shader \"Hidden/ProtocolGraphicsFixture\" {\nSubShader {\nPass {\n%sPROGRAM\n"
         "#pragma target 5.0\n#pragma vertex Vert\n#pragma fragment Frag\n"
         "#pragma multi_compile __ GLOBAL_TEST\n#pragma multi_compile_local __ LOCAL_TEST\n"
-        "%s%sENDHLSL\n}}}\n",
+        "%s%sEND%s\n}}}\n",
+        language,
         dynamic ? "#pragma dynamic_branch DYNAMIC_TEST\n" : "",
-        fixture_body);
+        fixture_body,
+        language);
     if (count < 0 || (size_t)count >= sizeof(shader)) {
         return false;
     }
@@ -134,6 +142,7 @@ static bool preprocess_fixture(UnityCompilerChannel *channel,
     }
     const SnippetCompileContract *contract = &response->result.snippets[0].contract;
     return contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+           contract->language == (mode == FIXTURE_CG ? 0 : 3) &&
            contract->non_stripped_user_keyword_count == (dynamic ? 3 : 2) &&
            strcmp(contract->non_stripped_user_keywords[0], "GLOBAL_TEST") == 0 &&
            strcmp(contract->non_stripped_user_keywords[1], "LOCAL_TEST") == 0 &&
@@ -145,7 +154,8 @@ static bool preprocess_fixture(UnityCompilerChannel *channel,
 static bool compile_variants(UnityCompilerChannel *channel,
     const PreprocessedSnippet *snippet,
     const char *source_root,
-    const char *output) {
+    const char *output,
+    const char *prefix) {
     uint8_t fragment_digests[4][32];
     for (unsigned variant = 0; variant < 4; ++variant) {
         char *active[2];
@@ -181,7 +191,7 @@ static bool compile_variants(UnityCompilerChannel *channel,
                 .contract = &snippet->contract,
             };
             uint8_t digest[32];
-            if (!compile_repeated(channel, &request, output, variant, digest)) {
+            if (!compile_repeated(channel, &request, output, prefix, variant, digest)) {
                 return false;
             }
             if (stage == 1) {
@@ -212,8 +222,10 @@ int main(int argc, char **argv) {
     UnityCompilerChannel channel = {.socket_fd = -1};
     UnityCompilerPreprocessResponse regular;
     UnityCompilerPreprocessResponse dynamic;
+    UnityCompilerPreprocessResponse cg;
     unity_compiler_preprocess_response_init(&regular);
     unity_compiler_preprocess_response_init(&dynamic);
+    unity_compiler_preprocess_response_init(&cg);
     int result = 1;
     if (!unity_compiler_start_profiled(
             &channel, argv[1], "", UNITY_COMPILER_PROTOCOL_2022_3, true)) {
@@ -223,14 +235,18 @@ int main(int argc, char **argv) {
     uint32_t valid_apis = 0;
     if (unity_compiler_capture_session_capabilities(&channel, &session) &&
         unity_compiler_session_capabilities_valid_apis(&session, &valid_apis) &&
-        preprocess_fixture(&channel, argv[1], valid_apis, false, &regular) &&
-        preprocess_fixture(&channel, argv[1], valid_apis, true, &dynamic) &&
+        preprocess_fixture(&channel, argv[1], valid_apis, FIXTURE_HLSL, &regular) &&
+        preprocess_fixture(&channel, argv[1], valid_apis, FIXTURE_DYNAMIC_HLSL, &dynamic) &&
+        preprocess_fixture(&channel, argv[1], valid_apis, FIXTURE_CG, &cg) &&
         save_new(argv[2], "controlled.hlsl", fixture_body, sizeof(fixture_body) - 1) &&
-        compile_variants(&channel, &regular.result.snippets[0], argv[1], argv[2])) {
-        puts("native_2022_graphics_cases=8 cache_replay=exact dynamic_keyword_capture=verified");
+        compile_variants(&channel, &regular.result.snippets[0], argv[1], argv[2], "") &&
+        compile_variants(&channel, &cg.result.snippets[0], argv[1], argv[2], "cg-")) {
+        puts("native_2022_graphics_cases=16 cache_replay=exact dynamic_keyword_capture=verified "
+             "implicit_cg_includes=captured");
         result = 0;
     }
 cleanup:
+    unity_compiler_preprocess_response_free(&cg);
     unity_compiler_preprocess_response_free(&dynamic);
     unity_compiler_preprocess_response_free(&regular);
     unity_compiler_shutdown(&channel);

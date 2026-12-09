@@ -1573,8 +1573,13 @@ static bool get_request_fingerprints(
     const char* roots[5] = {channel->cache_source_root};
     for (int i = 0; i < count; ++i) roots[i + 1] = includes[i];
     roots[count + 1] = channel->cache_working_directory;
-    if (!usc_include_closure_create((const uint8_t*)source, strlen(source), roots,
-            (size_t)count + 2U, environment_fingerprint, environment_fingerprint,
+    if (!usc_include_closure_create((const uint8_t *)source,
+            strlen(source),
+            roots,
+            (size_t)count + 2U,
+            channel->session_protocol,
+            environment_fingerprint,
+            environment_fingerprint,
             &channel->cache_include_lease)) {
         channel->include_authority_unavailable = true;
         return false;
