@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+struct SampleInput {
+    nointerpolation float3 channels : TEXCOORD3;
+    nointerpolation uint token : TEXCOORD2;
+};
+float4 main(SampleInput sample) : SV_Target {
+    return float4(sample.channels, asfloat(sample.token));
+}

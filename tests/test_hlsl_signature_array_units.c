@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "translation/hlsl_emitter_internal.h"
+#include "test_hlsl_analysis_fixture.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -128,8 +129,49 @@ static int verify_pixel_arrays(void) {
     return 0;
 }
 
+static int verify_mixed_input(const char *kind, bool integer_first, unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_mixed_input_%s_%s_sm%u.dxbc.b64",
+        DXBC_MIXED_INPUT_FIXTURE_DIRECTORY,
+        kind,
+        integer_first ? "first" : "last",
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    const USILProgram *program = &fixture.program;
+    CHECK(program->input_count == 2 && program->shader_model_major == model);
+    CHECK(program->inputs[0].register_id == program->inputs[1].register_id);
+    const unsigned integer = integer_first ? 0 : 1;
+    CHECK(program->inputs[integer].component_type == (!strcmp(kind, "uint") ? 1u : 2u));
+    CHECK(program->inputs[1 - integer].component_type == 3);
+    CHECK(!(program->inputs[0].mask & program->inputs[1].mask));
+    CHECK((program->inputs[0].mask | program->inputs[1].mask) == 15);
+    StringBuilder source;
+    sb_init(&source);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    HLSLEmitDiagnostic diagnostic;
+    CHECK(hlsl_emit_with_options_diagnostic(
+        program, &source, NULL, NULL, NULL, &options, &diagnostic));
+    CHECK(strstr(source.buf, "float4 v0 = (float4)0;"));
+    CHECK(strstr(source.buf,
+        integer_first ? "v0.x = asfloat(input.v0);" : "v0.w = asfloat(input.v_TEXCOORD2);"));
+    CHECK(strstr(source.buf, integer_first ? "v0.yzw = input.v_TEXCOORD3;" : "v0.xyz = input.v0;"));
+    sb_free(&source);
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return 0;
+}
+
 int main(void) {
     CHECK(verify_vertex_arrays() == 0);
     CHECK(verify_pixel_arrays() == 0);
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (int integer_first = 0; integer_first < 2; ++integer_first) {
+            CHECK(verify_mixed_input("uint", integer_first != 0, model) == 0);
+            CHECK(verify_mixed_input("int", integer_first != 0, model) == 0);
+        }
+    }
     return 0;
 }

@@ -436,7 +436,8 @@ static int response_case(USILInstruction *code,
     int second,
     bool accepted,
     bool raw,
-    int collision) {
+    int collision,
+    unsigned shader_model) {
     USILProgram program = {.instructions = code,
         .instruction_count = count,
         .instruction_alloc = count,
@@ -445,7 +446,8 @@ static int response_case(USILInstruction *code,
         .shader_model_major = 4,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true};
-    strcpy(program.shader_type_model, "ps_4_0");
+    program.shader_model_major = shader_model;
+    strcpy(program.shader_type_model, shader_model == 5 ? "ps_5_0" : "ps_4_0");
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
     CHECK(ctx && count <= 20);
     int owners[20];
@@ -549,7 +551,8 @@ static int check_masked_response(unsigned weight_lane, int mutation) {
             code[7].operands[1].min_precision = 1;
             break;
     }
-    return response_case(code, 10, 3, 4, 6, mutation == 0, mutation != 11, mutation == 12 ? 5 : -1);
+    return response_case(
+        code, 10, 3, 4, 6, mutation == 0, mutation != 11, mutation == 12 ? 5 : -1, 4);
 }
 
 static int check_scalar_response(unsigned weight_lane, unsigned response_lane, int mutation) {
@@ -621,10 +624,88 @@ static int check_scalar_response(unsigned weight_lane, unsigned response_lane, i
             code[12].saturate = true;
             break;
     }
-    return response_case(code, 15, 6, 5, -1, mutation == 0, true, mutation == 12 ? 10 : -1);
+    return response_case(code, 15, 6, 5, -1, mutation == 0, true, mutation == 12 ? 10 : -1, 4);
+}
+
+static int check_modulated_weight(
+    unsigned weight_lane, unsigned other_lane, unsigned model, int mutation) {
+    USILInstruction code[9] = {0};
+    for (unsigned index = 0; index < 3; ++index) {
+        code[index] = move((int)index, 240, (int)index);
+    }
+    code[3] = arithmetic(USIL_OP_MAD,
+        operand(OPERAND_TYPE_TEMP, 1, 240),
+        scalar(OPERAND_TYPE_TEMP, 0, 2),
+        operand(OPERAND_TYPE_TEMP, 1, 0));
+    code[3].operand_count = 4;
+    code[3].operands[3] = operand(OPERAND_TYPE_TEMP, 2, 0);
+    code[4] = arithmetic(USIL_OP_MUL,
+        operand(OPERAND_TYPE_TEMP, 0, 16u << weight_lane),
+        scalar(OPERAND_TYPE_TEMP, 0, weight_lane),
+        scalar(OPERAND_TYPE_TEMP, 0, other_lane));
+    const DXBCOperand rgb = operand(OPERAND_TYPE_TEMP, 0, 112);
+    code[5] = arithmetic(USIL_OP_MUL, rgb, scalar(OPERAND_TYPE_TEMP, 0, weight_lane), buffer(7));
+    code[6] = arithmetic(
+        USIL_OP_MUL, rgb, operand(OPERAND_TYPE_TEMP, 0, 0), operand(OPERAND_TYPE_TEMP, 1, 0));
+    code[7] = arithmetic(
+        USIL_OP_MUL, rgb, scalar(OPERAND_TYPE_TEMP, 1, 3), operand(OPERAND_TYPE_TEMP, 0, 0));
+    code[8].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[3].precise_mask = 1;
+            break;
+        case 2:
+            code[4].saturate = true;
+            break;
+        case 3:
+            code[5].operands[2].index_values[1] = 8;
+            break;
+        case 4:
+            code[5].operands[2].swizzle[1] = 2;
+            break;
+        case 5:
+            code[6].operands[2].swizzle[1] = 0;
+            break;
+        case 6:
+            code[7].operands[1].swizzle[0] = 2;
+            break;
+        case 7:
+            code[7].operands[2].swizzle[2] = 1;
+            break;
+        case 8:
+            code[5].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
+            break;
+        case 9:
+            code[4].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
+            break;
+        case 10:
+            code[4].operands[2].min_precision = 1;
+            break;
+        case 11:
+            code[3].operands[0].destination_mask = 112;
+            break;
+    }
+    return response_case(code,
+        9,
+        3,
+        4,
+        -1,
+        mutation == 0 && weight_lane != other_lane,
+        true,
+        mutation == 12 ? 6 : -1,
+        model);
 }
 
 int main(void) {
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned weight_lane = 0; weight_lane < 4; ++weight_lane) {
+            for (unsigned other_lane = 0; other_lane < 4; ++other_lane) {
+                for (int mutation = 0; mutation <= 12; ++mutation) {
+                    CHECK(check_modulated_weight(weight_lane, other_lane, model, mutation) == 0);
+                }
+            }
+        }
+    }
     for (unsigned weight_lane = 0; weight_lane < 4; ++weight_lane) {
         for (int mutation = 0; mutation <= 12; ++mutation) {
             CHECK(check_masked_response(weight_lane, mutation) == 0);

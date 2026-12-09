@@ -479,6 +479,10 @@ if(BUILD_TESTING)
         tests/test_hlsl_natural_interface_units.c hlsl_natural_interface_units)
     dxbc_add_core_test(test_hlsl_signature_array_units
         tests/test_hlsl_signature_array_units.c hlsl_signature_array_units)
+    target_sources(test_hlsl_signature_array_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_hlsl_signature_array_units PRIVATE
+        DXBC_MIXED_INPUT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_hlsl_source_quality_units
         tests/test_hlsl_source_quality_units.c hlsl_source_quality_units)
     add_executable(hlsl_inventory_probe tests/probes/hlsl_inventory_probe.c)

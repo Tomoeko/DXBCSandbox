@@ -201,6 +201,57 @@ static bool scalar_response_weight(HLSLEmitterContext *ctx, int index) {
     return true;
 }
 
+/* A scalar product scales RGB before the same blended RGBA value supplies
+ * color and alpha. Keep the two packed scalar factors' decoded source order. */
+static bool modulated_color_weight(HLSLEmitterContext *ctx, int index) {
+    if (index < 1 || index > ctx->program->instruction_count - 4 ||
+        !plain_instruction(ctx, index - 1, USIL_OP_MAD, 4, -1) ||
+        !plain_instruction(ctx, index, USIL_OP_MUL, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *weight = &code[0].operands[0];
+    const DXBCOperand *blend = &code[-1].operands[0];
+    const int lane = scalar_lane(weight);
+    const int block = ctx->cfg.instruction_block[index];
+    if (lane < 0 || block < 0 || ctx->cfg.instruction_block[index - 1] != block ||
+        weight->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, weight) ||
+        blend->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, blend) ||
+        blend->destination_mask != 240 || blend->register_index == weight->register_index ||
+        code[0].operands[1].type != OPERAND_TYPE_TEMP ||
+        code[0].operands[2].type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, &code[0].operands[1]) ||
+        !hlsl_scalar_register(ctx, &code[0].operands[2]) ||
+        code[0].operands[1].register_index != weight->register_index ||
+        code[0].operands[2].register_index != weight->register_index ||
+        usil_operand_source_component(&code[0].operands[1], lane) != lane ||
+        usil_operand_source_component(&code[0].operands[2], lane) == lane ||
+        !hlsl_scalar_fixed_cbuffer(&code[1].operands[2])) {
+        return false;
+    }
+    for (int offset = 1; offset <= 3; ++offset) {
+        const DXBCOperand *destination = &code[offset].operands[0];
+        if (!plain_instruction(ctx, index + offset, USIL_OP_MUL, 3, -1) ||
+            ctx->cfg.instruction_block[index + offset] != block ||
+            destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
+            destination->register_index != weight->register_index ||
+            destination->destination_mask != 112) {
+            return false;
+        }
+    }
+    for (int component = 0; component < 3; ++component) {
+        if (!source_from(ctx, index + 1, 1, component, index, lane) ||
+            usil_operand_source_component(&code[1].operands[2], component) != component ||
+            !source_from(ctx, index + 2, 1, component, index + 1, component) ||
+            !source_from(ctx, index + 2, 2, component, index - 1, component) ||
+            !source_from(ctx, index + 3, 1, component, index - 1, 3) ||
+            !source_from(ctx, index + 3, 2, component, index + 2, component)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx) {
     if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
         !ctx->compiler_model.claim_owner || !ctx->compiler_model.swap_binary_operands) {
@@ -211,7 +262,7 @@ void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx) {
             ctx->compiler_model.swap_binary_operands[index] = 1;
             ctx->compiler_model.swap_binary_operands[index + 2] = 1;
         }
-        if (scalar_response_weight(ctx, index)) {
+        if (scalar_response_weight(ctx, index) || modulated_color_weight(ctx, index)) {
             ctx->compiler_model.swap_binary_operands[index] = 1;
         }
     }

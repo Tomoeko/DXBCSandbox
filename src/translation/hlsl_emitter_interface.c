@@ -1985,6 +1985,26 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
   sb_append(sb, "};\n\n");
 }
 
+/* The local register is one word carrier even when the signature packs fields
+ * with different numeric types. A float carrier lets the existing operand
+ * formatter reinterpret each consumed lane without numeric input conversion. */
+static uint32_t input_register_carrier_type(const USILProgram *program, uint32_t reg) {
+    uint32_t type = 0;
+    bool mixed = false;
+    for (int index = 0; index < program->input_count; ++index) {
+        const DXBCSignatureElement *field = program->inputs + index;
+        if (field->register_id != reg) {
+            continue;
+        }
+        if (field->component_type < 1 || field->component_type > 3) {
+            return 0;
+        }
+        mixed |= type && type != field->component_type;
+        type = field->component_type;
+    }
+    return mixed ? 3 : type;
+}
+
 void emit_entry_point_declarations(HLSLEmitterContext* ctx,
                                           const char* entry_point, const char* input_struct, const char* output_struct,
                                           const bool inputs_used[HLSL_SM5_IO_REGISTER_COUNT],
@@ -2191,16 +2211,29 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
   }
 
   // 6. Copy Inputs to Local Variables
-  bool input_register_declared[HLSL_SM5_IO_REGISTER_COUNT] = {false};
+  uint32_t input_register_types[HLSL_SM5_IO_REGISTER_COUNT] = {0};
   if (!ctx->is_geometry) for (int i = 0; i < program->input_count; i++) {
     const DXBCSignatureElement *el = &program->inputs[i];
-    if (el->register_id < HLSL_SM5_IO_REGISTER_COUNT &&
-        !input_register_declared[el->register_id]) {
-      const char *type_str = get_type_str(el->component_type, 4);
-      sb_appendf(sb, "    %s v%u = (%s)0;\n", type_str,
-                 el->register_id, type_str);
-      hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_REGISTER_STORAGE, false, -1);
-      input_register_declared[el->register_id] = true;
+    if (el->register_id >= HLSL_SM5_IO_REGISTER_COUNT) {
+        hlsl_emit_fail(ctx,
+            HLSL_EMIT_STATUS_INVALID_METADATA,
+            HLSL_EMIT_PHASE_INTERFACE_EMISSION,
+            HLSL_EMIT_REASON_INVALID_METADATA_SHAPE);
+        return;
+    }
+    if (!input_register_types[el->register_id]) {
+        const uint32_t type = input_register_carrier_type(program, el->register_id);
+        if (!type) {
+            hlsl_emit_fail(ctx,
+                HLSL_EMIT_STATUS_INVALID_METADATA,
+                HLSL_EMIT_PHASE_INTERFACE_EMISSION,
+                HLSL_EMIT_REASON_INVALID_METADATA_SHAPE);
+            return;
+        }
+        const char *type_str = get_type_str(type, 4);
+        sb_appendf(sb, "    %s v%u = (%s)0;\n", type_str, el->register_id, type_str);
+        hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_REGISTER_STORAGE, false, -1);
+        input_register_types[el->register_id] = type;
     }
   }
 
@@ -2250,11 +2283,22 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
     if (el->mask & 8) swizzle[idx++] = 'w';
     swizzle[idx] = '\0';
 
+    const bool reinterpret = input_register_types[el->register_id] != el->component_type;
     if (idx > 0) {
-      sb_appendf(sb, "    v%u.%s = input.%s;\n", el->register_id,
-                 swizzle, member_name);
+        sb_appendf(sb,
+            "    v%u.%s = %sinput.%s%s;\n",
+            el->register_id,
+            swizzle,
+            reinterpret ? "asfloat(" : "",
+            member_name,
+            reinterpret ? ")" : "");
     } else {
-      sb_appendf(sb, "    v%u = input.%s;\n", el->register_id, member_name);
+        sb_appendf(sb,
+            "    v%u = %sinput.%s%s;\n",
+            el->register_id,
+            reinterpret ? "asfloat(" : "",
+            member_name,
+            reinterpret ? ")" : "");
     }
     hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_LANE_TRANSPORT, false, -1);
   }
