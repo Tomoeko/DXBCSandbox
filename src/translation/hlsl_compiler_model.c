@@ -3077,6 +3077,9 @@ static int dot_sum_scalar_destination_lane(const DXBCOperand *operand) {
  * separate W scratch or be accumulated directly in result.x, with result.w
  * holding the second DOT. Vertex programs additionally admit two distinct
  * lanes of one independent scratch register, both dead after the group.
+ * A Y/Z/W result may share its first two DOT writes; neither the second DOT
+ * nor the final sum may destroy an earlier live result. Removed input and
+ * scratch writes require dead lanes after the complete group.
  * Reconstruct the logical float3 directly, preserving each DOT/ADD operand
  * order and every value that remains live afterward. */
 bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start) {
@@ -3107,8 +3110,12 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
     const bool first_in_result = scratch == result;
     const bool shared_vertex_scratch = program->program_type == DXBC_PROGRAM_TYPE_VERTEX &&
                                        third_scratch == scratch && scratch != result;
+    const int result_lane = dot_sum_scalar_destination_lane(&instructions[1].operands[0]);
     const int first_lane = dot_sum_scalar_destination_lane(&instructions[0].operands[0]);
+    const int second_lane = dot_sum_scalar_destination_lane(&instructions[2].operands[0]);
     const int third_lane = dot_sum_scalar_destination_lane(&instructions[3].operands[0]);
+    const bool packed_vertex_sum = program->program_type == DXBC_PROGRAM_TYPE_VERTEX &&
+                                   result_lane == 1 && first_in_result && third_in_input;
     const DXBCOperand *first_dot = &instructions[0].operands[1];
     const DXBCOperand *first_add = &instructions[1].operands[2];
     const int buffer = first_dot->register_index;
@@ -3119,14 +3126,18 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         input == result || third_scratch < 0 || third_scratch >= program->temp_count ||
         (!shared_vertex_scratch && !third_in_input &&
             (third_scratch == scratch || third_scratch == result)) ||
-        (program->program_type == DXBC_PROGRAM_TYPE_VERTEX && !shared_vertex_scratch) ||
+        (program->program_type == DXBC_PROGRAM_TYPE_VERTEX && !shared_vertex_scratch &&
+            !packed_vertex_sum) ||
+        (!packed_vertex_sum && result_lane != 0) ||
+        (packed_vertex_sum && (first_lane < 0 || second_lane < 0 || third_lane < 0 ||
+                                  second_lane == result_lane || second_lane == result_lane + 2)) ||
         (shared_vertex_scratch && (first_lane < 0 || third_lane < 0 || first_lane == third_lane)) ||
         buffer < 0 || dot_row < 0 || dot_row > INT_MAX - 2 || add_row < 0 ||
         add_row > INT_MAX - 2) {
         return false;
     }
     for (int item = 0; item < 6; ++item) {
-        if (shared_vertex_scratch &&
+        if ((shared_vertex_scratch || packed_vertex_sum) &&
             (instructions[item].condition_test != DXBC_INSTRUCTION_TEST_NONE ||
                 instructions[item].has_texel_offset || instructions[item].resource_stride ||
                 instructions[item].resource_dimension[0] || instructions[item].geometry_effect ||
@@ -3134,9 +3145,16 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
                 instructions[item].geometry_stream_explicit || instructions[item].sync_flags)) {
             return false;
         }
+        if (packed_vertex_sum && (instructions[item].has_resource_dimension ||
+                                     instructions[item].has_resource_return_types ||
+                                     instructions[item].resource_info_return_type ||
+                                     instructions[item].sample_info_return_type)) {
+            return false;
+        }
         for (int operand = 0; operand < 3; ++operand) {
             const DXBCOperand *value = &instructions[item].operands[operand];
-            if (shared_vertex_scratch && (value->extended_token_count || value->extended_tokens)) {
+            if ((shared_vertex_scratch || packed_vertex_sum) &&
+                (value->extended_token_count || value->extended_tokens)) {
                 return false;
             }
             if (value->type == OPERAND_TYPE_TEMP &&
@@ -3155,7 +3173,9 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
         const DXBCOperand *offset = &add->operands[2];
         const int temporary = item == 2 ? third_scratch : scratch;
         int lane = (item == 2 && third_in_input) || (item == 0 && first_in_result) ? 0 : 3;
-        if (shared_vertex_scratch) {
+        if (packed_vertex_sum) {
+            lane = item == 0 ? first_lane : item == 1 ? second_lane : third_lane;
+        } else if (shared_vertex_scratch) {
             lane = item == 2 ? third_lane : first_lane;
         }
         if (!compiler_destination(&dot->operands[0], OPERAND_TYPE_TEMP, temporary, 16 << lane) ||
@@ -3165,12 +3185,21 @@ bool hlsl_compiler_dot_sum_triplet_matches(const USILProgram *program, int start
             row->index_values[1] != (uint32_t)(dot_row + item) || row->extended_token_count ||
             row->extended_tokens ||
             !compiler_vector4_source(&dot->operands[2], OPERAND_TYPE_TEMP, input, identity) ||
-            !compiler_destination(&add->operands[0], OPERAND_TYPE_TEMP, result, 16 << item) ||
+            !compiler_destination(
+                &add->operands[0], OPERAND_TYPE_TEMP, result, 16 << (result_lane + item)) ||
             !compiler_scalar_source(&add->operands[1], OPERAND_TYPE_TEMP, temporary, lane) ||
             !compiler_static_screen_scalar(offset) || offset->register_index != buffer ||
             offset->rel_offset0 != add_row + item || offset->swizzle[0] != 3) {
             return false;
         }
+    }
+    if (packed_vertex_sum) {
+        const unsigned result_lanes = 7u << result_lane;
+        const unsigned removed_scratch = ((1u << first_lane) | (1u << second_lane)) & ~result_lanes;
+        return (!removed_scratch || compiler_temp_value_is_dead_in_linear_tail(
+                                        program, start + 6, scratch, removed_scratch)) &&
+               compiler_temp_value_is_dead_in_linear_tail(
+                   program, start + 6, third_scratch, 1u << third_lane);
     }
     if (shared_vertex_scratch) {
         return compiler_temp_value_is_dead_in_linear_tail(
@@ -3191,9 +3220,10 @@ static void register_dot_sum_triplet_replacements(HLSLEmitterContext *ctx) {
             continue;
         }
         DXBCOperand destination = ctx->program->instructions[start + 1].operands[0];
-        destination.destination_mask = HLSL_XYZ_MASK;
+        const int mask = destination.destination_mask * 7;
+        destination.destination_mask = (uint8_t)mask;
         const HLSLBackingStorage storage =
-            hlsl_operand_backing_storage(ctx, &destination, HLSL_XYZ_MASK, true);
+            hlsl_operand_backing_storage(ctx, &destination, mask, true);
         if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
             continue;
         }
@@ -5889,11 +5919,10 @@ bool emit_compiler_dot_sum_triplet(HLSLEmitterContext *ctx, int instruction) {
             sizeof(offsets[item]));
     }
     DXBCOperand destination = source[1].operands[0];
-    destination.destination_mask = HLSL_XYZ_MASK;
-    format_native_dest_operand_hlsl(
-        ctx, &destination, HLSL_XYZ_MASK, false, result, sizeof(result));
-    const HLSLBackingStorage storage =
-        hlsl_operand_backing_storage(ctx, &destination, HLSL_XYZ_MASK, true);
+    const int mask = destination.destination_mask * 7;
+    destination.destination_mask = (uint8_t)mask;
+    format_native_dest_operand_hlsl(ctx, &destination, mask, false, result, sizeof(result));
+    const HLSLBackingStorage storage = hlsl_operand_backing_storage(ctx, &destination, mask, true);
     if (storage == HLSL_BACKING_STORAGE_MIXED || storage == HLSL_BACKING_STORAGE_INVALID) {
         ctx->sb->failed = true;
     }

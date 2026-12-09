@@ -4119,6 +4119,184 @@ static int verify_vertex_dot_sum_triplet_inverse(void) {
     return 0;
 }
 
+static void init_packed_vertex_dot_sum(
+    USILProgram *program, USILInstruction instructions[9], int first, int second, int third) {
+    init_dot_sum_triplet_program(program, instructions, true, false);
+    program->program_type = DXBC_PROGRAM_TYPE_VERTEX;
+    static const int dots[3] = {0, 2, 3};
+    static const int adds[3] = {1, 5, 4};
+    const int lanes[3] = {first, second, third};
+    for (int channel = 0; channel < 3; ++channel) {
+        instructions[dots[channel]].operands[0].destination_mask = 16 << lanes[channel];
+        instructions[adds[channel]].operands[0].destination_mask = 16 << (channel + 1);
+        set_replicate(&instructions[adds[channel]].operands[1], lanes[channel]);
+    }
+}
+
+/* These integer-valued controls are exactly representable as floats. Execute
+ * the original six operations to expose alias hazards independently of the
+ * recognizer's conditions; this is finite graph evidence, not a GPU proof. */
+static bool packed_vertex_values_equal(const USILProgram *program) {
+    float registers[3][4] = {{0}, {2, 3, 5, 7}, {11, 13, 17, 19}};
+    float buffers[13][4];
+    for (int row = 0; row < 13; ++row) {
+        for (int lane = 0; lane < 4; ++lane) {
+            buffers[row][lane] = (float)(row * 11 + lane * 3 + 1);
+        }
+    }
+    float expected[3] = {0};
+    for (int channel = 0; channel < 3; ++channel) {
+        for (int lane = 0; lane < 4; ++lane) {
+            expected[channel] += buffers[10 + channel][lane] * registers[1][lane];
+        }
+        expected[channel] += buffers[channel][3];
+    }
+    for (int index = 0; index < 6; ++index) {
+        const USILInstruction *code = &program->instructions[index];
+        float value = 0;
+        if (code->opcode == USIL_OP_DP4) {
+            for (int lane = 0; lane < 4; ++lane) {
+                value += buffers[code->operands[1].rel_offset0][lane] *
+                         registers[code->operands[2].register_index][lane];
+            }
+        } else {
+            value = registers[code->operands[1].register_index][code->operands[1].swizzle[0]] +
+                    buffers[code->operands[2].rel_offset0][3];
+        }
+        for (int lane = 0; lane < 4; ++lane) {
+            if (code->operands[0].destination_mask & (16 << lane)) {
+                registers[code->operands[0].register_index][lane] = value;
+            }
+        }
+    }
+    return registers[2][1] == expected[0] && registers[2][2] == expected[1] &&
+           registers[2][3] == expected[2];
+}
+
+static int verify_packed_vertex_dot_sum(void) {
+    for (int model = 4; model <= 5; ++model) {
+        for (int first = 0; first < 4; ++first) {
+            for (int second = 0; second < 4; ++second) {
+                for (int third = 0; third < 4; ++third) {
+                    USILProgram program;
+                    USILInstruction instructions[9];
+                    init_packed_vertex_dot_sum(&program, instructions, first, second, third);
+                    program.shader_model_major = model;
+                    const bool equal = packed_vertex_values_equal(&program);
+                    CHECK(equal == (second == 0 || second == 2));
+                    CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == equal);
+                    if (!equal) {
+                        continue;
+                    }
+                    for (int reg = 1; reg <= 2; ++reg) {
+                        for (int lane = 0; lane < 4; ++lane) {
+                            init_instruction(&instructions[6], USIL_OP_MOV, 2);
+                            init_register_operand(
+                                &instructions[6].operands[0], OPERAND_TYPE_OUTPUT, 0);
+                            instructions[6].operands[0].destination_mask = MASK_X;
+                            init_register_operand(
+                                &instructions[6].operands[1], OPERAND_TYPE_TEMP, reg);
+                            set_replicate(&instructions[6].operands[1], lane);
+                            init_instruction(&instructions[7], USIL_OP_RET, 0);
+                            program.instruction_count = 8;
+                            const bool removed =
+                                reg == 1 ? lane == third : lane == 0 && (first == 0 || second == 0);
+                            CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == !removed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (unsigned mutation = 0; mutation < 15; ++mutation) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        init_packed_vertex_dot_sum(&program, instructions, 0, 0, 0);
+        switch (mutation) {
+            case 1:
+                program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+                break;
+            case 2:
+                instructions[2].operands[1].rel_offset0 += 1;
+                break;
+            case 3:
+                instructions[4].operands[2].swizzle[0] = 2;
+                break;
+            case 4:
+                instructions[5].operands[0].destination_mask = MASK_W;
+                break;
+            case 5:
+                instructions[3].operands[0].register_index = 2;
+                break;
+            case 6:
+                instructions[2].operands[0].index_values[0] ^= 1;
+                break;
+            case 7:
+                instructions[3].operands[2].min_precision = 1;
+                break;
+            case 8:
+                instructions[1].has_resource_dimension = true;
+                break;
+            case 9:
+                instructions[2].has_resource_return_types = true;
+                break;
+            case 10:
+                instructions[3].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+                break;
+            case 11:
+                instructions[4].sync_flags = 1;
+                break;
+            case 12:
+                instructions[0].operands[1].extended_token_count = 1;
+                break;
+            case 13:
+                instructions[5].operands[2].has_abs = true;
+                break;
+            case 14:
+                instructions[3].operands[1].index_representations[1] = 2;
+                break;
+        }
+        CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == (mutation == 0));
+    }
+    for (int collision = 0; collision < 4; ++collision) {
+        USILProgram program;
+        USILInstruction instructions[9];
+        init_packed_vertex_dot_sum(&program, instructions, 0, 0, 0);
+        HLSLEmitterContext context = {0};
+        bool skipped[9] = {0};
+        HLSLTempLaneFlags zero[3] = {0};
+        HLSLTempLaneFlags floats[3] = {0};
+        int claims[9];
+        for (int index = 0; index < 9; ++index) {
+            claims[index] = -1;
+        }
+        if (collision == 1) {
+            claims[3] = 7;
+        }
+        if (collision >= 2) {
+            floats[2][collision == 2 ? 0 : 1] = true;
+        }
+        context.program = &program;
+        context.skip_instruction = skipped;
+        context.cbuffer_layouts_built = true;
+        context.temp_state_count = program.temp_count;
+        context.semantic_program.claim_owner = claims;
+        context.has_int_temp = zero;
+        context.has_ftoi_temp = floats;
+        context.has_deferred_float = zero;
+        context.has_write_redirect = zero;
+        context.use_uint_temps = true;
+        CHECK(analyze_d3dcompiler_model(&context));
+        const bool accepted = collision == 0 || collision == 2;
+        CHECK((context.compiler_model.dot_sum_triplets[0] != 0) == accepted);
+        for (int index = 0; index < 7; ++index) {
+            CHECK(skipped[index] == (accepted && index > 0 && index < 6));
+        }
+        free_d3dcompiler_model(&context);
+    }
+    return 0;
+}
+
 static int verify_dot_sum_triplet_inverse(bool first_in_result, bool independent_third) {
     for (int mutation = 0; mutation < 17; ++mutation) {
         USILProgram program;
@@ -6398,6 +6576,7 @@ int main(void) {
     CHECK(verify_blend_difference_inverse() == 0);
     CHECK(verify_half_color_boundary() == 0);
     CHECK(verify_vertex_dot_sum_triplet_inverse() == 0);
+    CHECK(verify_packed_vertex_dot_sum() == 0);
     CHECK(verify_dot_sum_triplet_inverse(false, false) == 0);
     CHECK(verify_dot_sum_triplet_inverse(false, true) == 0);
     CHECK(verify_dot_sum_triplet_inverse(true, false) == 0);
