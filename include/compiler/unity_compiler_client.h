@@ -17,6 +17,16 @@ struct UscCacheToolchainLease;
  * bits (which this pinned implementation leaves set). */
 #define UNITY_COMPILER_PLATFORM_COUNT 25U
 #define UNITY_COMPILER_PLATFORM_MASK UINT32_C(0x01ffffff)
+#define UNITY_COMPILER_MAX_PLATFORM_COUNT 26U
+
+typedef enum {
+    UNITY_COMPILER_PROTOCOL_2021_3 = 0,
+    UNITY_COMPILER_PROTOCOL_2022_3,
+} UnityCompilerProtocol;
+
+/* Zero for an unsupported protocol. The existing count/mask constants retain
+ * their 2021 meaning; a platform mask never selects a protocol implicitly. */
+size_t unity_compiler_protocol_platform_count(UnityCompilerProtocol protocol);
 
 typedef struct {
     uint64_t supported_features;
@@ -25,9 +35,24 @@ typedef struct {
 
 typedef struct {
     uint32_t raw_available_platform_mask;
-    UnityCompilerPlatformCapability
-        platforms[UNITY_COMPILER_PLATFORM_COUNT];
+    UnityCompilerPlatformCapability platforms[UNITY_COMPILER_MAX_PLATFORM_COUNT];
+    UnityCompilerProtocol protocol;
 } UnityCompilerSessionCapabilities;
+
+typedef struct {
+    UnityCompilerSessionCapabilities session;
+    uint8_t compiler_fingerprint[32];
+    uint8_t environment_fingerprint[32];
+} UnityCompilerSessionCapture;
+
+/* One initializeCompiler capture with explicit framing. Always shuts down its
+ * private process and clears output on failure. Cache-only mode forbids it.
+ * The 2022 profile currently captures capabilities only; this does not admit
+ * 2022 preprocessing, compilation, cache replay, or runtime verification. */
+bool unity_compiler_capture_protocol_session(const char *project_root,
+    const char *includes_dir,
+    UnityCompilerProtocol protocol,
+    UnityCompilerSessionCapture *output);
 
 /* Exact caller-supplied initializeCompiler authority.  PENDING deliberately
  * permits process-free persistent-cache use: it means no live compiler has
@@ -76,6 +101,8 @@ typedef struct {
     bool session_capabilities_failed;
     uint32_t expected_valid_apis;
     bool expected_valid_apis_ready;
+    /* Owned by protocol-session capture; normal channels remain 2021. */
+    UnityCompilerProtocol session_protocol;
     struct UscCacheToolchainLease* cache_toolchain_lease;
     struct UscCacheToolchainLease* cache_source_lease;
     struct UscCacheToolchainLease* cache_include_lease;

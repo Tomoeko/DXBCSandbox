@@ -102,6 +102,34 @@ int main(void) {
     free(json_again);
     free(json);
 
+    report.session.protocol = UNITY_COMPILER_PROTOCOL_2022_3;
+    report.session.raw_available_platform_mask &= ~(UINT32_C(1) << 25U);
+    report.session.platforms[25].supported_features = UINT64_C(0x123456789abcdef0);
+    report.session.platforms[25].version = 8123;
+    json = unity_compiler_session_report_format_json(&report);
+    table = unity_compiler_session_report_format_table(&report);
+    CHECK(json && table);
+    CHECK(strstr(json, "\"schema\":\"dxbc-unity-compiler-session-v2\"") != NULL);
+    CHECK(strstr(json, "\"protocol\":\"2022.3\"") != NULL);
+    CHECK(count_substring(json, "\"platform\":") == 26U);
+    CHECK(count_substring(table, "  0x") == 26U);
+    CHECK(strstr(table, "        25  0x123456789abcdef0  8123\n") != NULL);
+    UnityCompilerSessionCapabilities changed = report.session;
+    CHECK(unity_compiler_session_capabilities_equal(&changed, &report.session));
+    changed.platforms[25].version++;
+    CHECK(!unity_compiler_session_capabilities_equal(&changed, &report.session));
+    changed = report.session;
+    changed.protocol = UNITY_COMPILER_PROTOCOL_2021_3;
+    CHECK(!unity_compiler_session_capabilities_validate(&changed));
+    changed.protocol = (UnityCompilerProtocol)99;
+    CHECK(!unity_compiler_session_capabilities_validate(&changed));
+    CHECK(unity_compiler_protocol_platform_count(UNITY_COMPILER_PROTOCOL_2021_3) == 25U);
+    CHECK(unity_compiler_protocol_platform_count(UNITY_COMPILER_PROTOCOL_2022_3) == 26U);
+    CHECK(unity_compiler_protocol_platform_count((UnityCompilerProtocol)-1) == 0U);
+    free(json);
+    free(table);
+
+    report = make_fixture();
     report.session.raw_available_platform_mask = UINT32_C(0x00048230);
     CHECK(!unity_compiler_session_report_validate(&report));
     CHECK(unity_compiler_session_report_format_json(&report) == NULL);

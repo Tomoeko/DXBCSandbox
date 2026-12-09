@@ -178,8 +178,8 @@ char* unity_compiler_session_report_format_table(
         report->session.raw_available_platform_mask,
         report->session.raw_available_platform_mask,
         valid_apis, valid_apis);
-    for (size_t index = 0U;
-         index < UNITY_COMPILER_PLATFORM_COUNT; ++index) {
+    const size_t platform_count = unity_compiler_protocol_platform_count(report->session.protocol);
+    for (size_t index = 0U; index < platform_count; ++index) {
         sb_appendf(
             &output, "  %8zu  0x%016" PRIx64 "  %" PRId32 "\n",
             index, report->session.platforms[index].supported_features,

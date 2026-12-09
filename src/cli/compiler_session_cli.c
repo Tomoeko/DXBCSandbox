@@ -27,18 +27,18 @@ typedef struct {
     const char* includes_dir;
     const char* report_path;
     OutputFormat format;
+    UnityCompilerProtocol protocol;
 } Options;
 
 static void print_usage(FILE* output, const char* program) {
-    fprintf(
-        output,
+    fprintf(output,
         "Usage: %s [OPTIONS]\n"
         "\n"
-        "Capture the pinned Unity 2021.3 UnityShaderCompiler session without\n"
+        "Capture the selected UnityShaderCompiler session without\n"
         "compiling a shader. Exactly one compiler process is initialized and\n"
         "then shut down cleanly. The result contains the raw platform mask,\n"
-        "derived valid_apis, all 25 feature/version records, resolved paths,\n"
-        "and exact compiler/environment fingerprints.\n"
+        "derived valid_apis, all 25 feature/version records (26 for 2022),\n"
+        "resolved paths, and exact compiler/environment fingerprints.\n"
         "\n"
         "Options:\n"
         "  --project-root DIR  project/environment authority root\n"
@@ -46,12 +46,14 @@ static void print_usage(FILE* output, const char* program) {
         "  --includes DIR      explicit shader include authority\n"
         "                      (default: %s)\n"
         "  --format table|json stdout format (default: table)\n"
+        "  --protocol VERSION  2021.3.35f1 (default) or 2022.3.22f1\n"
         "  --report FILE       publish deterministic JSON without overwriting\n"
         "  -h, --help          show this help\n"
         "\n"
         "Unity path resolution uses DXBC_UNITY_CONTENTS_PATH, DXBC_UNITY_APP,\n"
         "UNITY_EDITOR_PATH, then /Applications/Unity/Unity.app/Contents.\n",
-        program, DXBC_COMPILER_SESSION_DEFAULT_PROJECT_ROOT,
+        program,
+        DXBC_COMPILER_SESSION_DEFAULT_PROJECT_ROOT,
         DXBC_COMPILER_SESSION_DEFAULT_INCLUDES);
 }
 
@@ -81,6 +83,8 @@ static bool parse_options(
             bit = 1U << 2U;
         } else if (strcmp(argument, "--report") == 0) {
             bit = 1U << 3U;
+        } else if (strcmp(argument, "--protocol") == 0) {
+            bit = 1U << 4U;
         } else {
             return false;
         }
@@ -99,6 +103,14 @@ static bool parse_options(
                 options->format = OUTPUT_TABLE;
             } else if (strcmp(value, "json") == 0) {
                 options->format = OUTPUT_JSON;
+            } else {
+                return false;
+            }
+        } else if (bit == (1U << 4U)) {
+            if (strcmp(value, "2021.3.35f1") == 0) {
+                options->protocol = UNITY_COMPILER_PROTOCOL_2021_3;
+            } else if (strcmp(value, "2022.3.22f1") == 0) {
+                options->protocol = UNITY_COMPILER_PROTOCOL_2022_3;
             } else {
                 return false;
             }
@@ -156,14 +168,22 @@ int main(int argc, char** argv) {
         unity_compiler_shutdown(&channel);
         return 1;
     }
-    if (!unity_compiler_capture_session_capabilities(
-            &channel, &report.session)) {
+    UnityCompilerSessionCapture capture;
+    if (!unity_compiler_capture_protocol_session(
+            options.project_root, options.includes_dir, options.protocol, &capture) ||
+        memcmp(capture.compiler_fingerprint,
+            report.toolchain.compiler_fingerprint,
+            sizeof(capture.compiler_fingerprint)) != 0 ||
+        memcmp(capture.environment_fingerprint,
+            report.toolchain.environment_fingerprint,
+            sizeof(capture.environment_fingerprint)) != 0) {
         fputs("Could not capture initializeCompiler session authority. "
               "Cache-only mode cannot perform this live operation.\n",
               stderr);
         unity_compiler_shutdown(&channel);
         return 1;
     }
+    report.session = capture.session;
 
     char* json = unity_compiler_session_report_format_json(&report);
     char* display = options.format == OUTPUT_JSON

@@ -99,13 +99,40 @@ bool unity_compiler_parse_disassemble_status_record(
     return true;
 }
 
+size_t unity_compiler_protocol_platform_count(UnityCompilerProtocol protocol) {
+    switch (protocol) {
+        case UNITY_COMPILER_PROTOCOL_2021_3:
+            return UNITY_COMPILER_PLATFORM_COUNT;
+        case UNITY_COMPILER_PROTOCOL_2022_3:
+            return UNITY_COMPILER_MAX_PLATFORM_COUNT;
+        default:
+            return 0U;
+    }
+}
+
+static uint32_t protocol_platform_mask(UnityCompilerProtocol protocol) {
+    const size_t count = unity_compiler_protocol_platform_count(protocol);
+    return count ? (UINT32_C(1) << count) - UINT32_C(1) : 0U;
+}
+
 bool unity_compiler_session_capabilities_validate(
     const UnityCompilerSessionCapabilities* capabilities) {
-    if (!capabilities) return false;
-    const uint32_t reserved_mask = ~UNITY_COMPILER_PLATFORM_MASK;
-    /* Unity 2021.3 initializes this wire Int to -1 and only clears one of the
-     * low 25 bits when that platform fails initialization.  A different high
-     * bit pattern is therefore not this protocol record. */
+    if (!capabilities) {
+        return false;
+    }
+    const size_t count = unity_compiler_protocol_platform_count(capabilities->protocol);
+    if (!count) {
+        return false;
+    }
+    for (size_t index = count; index < UNITY_COMPILER_MAX_PLATFORM_COUNT; ++index) {
+        if (capabilities->platforms[index].supported_features ||
+            capabilities->platforms[index].version) {
+            return false;
+        }
+    }
+    const uint32_t reserved_mask = ~protocol_platform_mask(capabilities->protocol);
+    /* Both pinned initializers start at -1 and only clear their platform
+     * bits. The caller must supply which exact record count is expected. */
     return (capabilities->raw_available_platform_mask & reserved_mask) ==
            reserved_mask;
 }
@@ -114,12 +141,12 @@ bool unity_compiler_session_capabilities_equal(
     const UnityCompilerSessionCapabilities* left,
     const UnityCompilerSessionCapabilities* right) {
     if (!unity_compiler_session_capabilities_validate(left) ||
-        !unity_compiler_session_capabilities_validate(right) ||
-        left->raw_available_platform_mask !=
-            right->raw_available_platform_mask) {
+        !unity_compiler_session_capabilities_validate(right) || left->protocol != right->protocol ||
+        left->raw_available_platform_mask != right->raw_available_platform_mask) {
         return false;
     }
-    for (size_t index = 0; index < UNITY_COMPILER_PLATFORM_COUNT; index++) {
+    const size_t count = unity_compiler_protocol_platform_count(left->protocol);
+    for (size_t index = 0; index < count; index++) {
         if (left->platforms[index].supported_features !=
                 right->platforms[index].supported_features ||
             left->platforms[index].version !=
@@ -137,8 +164,8 @@ bool unity_compiler_session_capabilities_valid_apis(
         !unity_compiler_session_capabilities_validate(capabilities)) {
         return false;
     }
-    *out_valid_apis = capabilities->raw_available_platform_mask &
-                      UNITY_COMPILER_PLATFORM_MASK;
+    *out_valid_apis =
+        capabilities->raw_available_platform_mask & protocol_platform_mask(capabilities->protocol);
     return true;
 }
 
@@ -146,9 +173,8 @@ bool unity_compiler_session_capabilities_support_valid_apis(
     const UnityCompilerSessionCapabilities* capabilities,
     uint32_t valid_apis) {
     uint32_t available = 0U;
-    return unity_compiler_session_capabilities_valid_apis(
-               capabilities, &available) &&
-           (valid_apis & ~UNITY_COMPILER_PLATFORM_MASK) == 0U &&
+    return unity_compiler_session_capabilities_valid_apis(capabilities, &available) &&
+           (valid_apis & ~protocol_platform_mask(capabilities->protocol)) == 0U &&
            (valid_apis & ~available) == 0U;
 }
 
@@ -256,13 +282,18 @@ char* unity_compiler_session_capabilities_format_json(
 
     StringBuilder report;
     sb_init(&report);
-    sb_appendf(
-        &report,
-        "{\"schema\":\"dxbc-unity-compiler-session-v1\","
+    const bool modern = capabilities->protocol == UNITY_COMPILER_PROTOCOL_2022_3;
+    sb_appendf(&report, "{\"schema\":\"dxbc-unity-compiler-session-v%d\",", modern ? 2 : 1);
+    if (modern) {
+        sb_append(&report, "\"protocol\":\"2022.3\",");
+    }
+    sb_appendf(&report,
         "\"raw_available_platform_mask\":%" PRIu32 ","
         "\"valid_apis\":%" PRIu32 ",\"platform_records\":[",
-        capabilities->raw_available_platform_mask, valid_apis);
-    for (size_t index = 0; index < UNITY_COMPILER_PLATFORM_COUNT; index++) {
+        capabilities->raw_available_platform_mask,
+        valid_apis);
+    const size_t count = unity_compiler_protocol_platform_count(capabilities->protocol);
+    for (size_t index = 0; index < count; index++) {
         if (index > 0U) sb_append_char(&report, ',');
         sb_appendf(
             &report,
@@ -2007,14 +2038,21 @@ static int unity_compiler_include_paths(
 }
 
 static bool read_session_capabilities(
-    int fd, UnityCompilerSessionCapabilities* out_capabilities) {
-    if (!out_capabilities) return false;
+    int fd, UnityCompilerProtocol protocol, UnityCompilerSessionCapabilities *out_capabilities) {
+    if (!out_capabilities) {
+        return false;
+    }
     UnityCompilerSessionCapabilities parsed;
     memset(&parsed, 0, sizeof(parsed));
+    parsed.protocol = protocol;
+    const size_t count = unity_compiler_protocol_platform_count(protocol);
+    if (!count) {
+        return false;
+    }
     int32_t raw_mask = 0;
     if (!read_int32(fd, &raw_mask)) return false;
     parsed.raw_available_platform_mask = (uint32_t)raw_mask;
-    for (size_t index = 0; index < UNITY_COMPILER_PLATFORM_COUNT; index++) {
+    for (size_t index = 0; index < count; index++) {
         if (!read_uint64(
                 fd, &parsed.platforms[index].supported_features) ||
             !read_int32(fd, &parsed.platforms[index].version)) {
@@ -2207,7 +2245,7 @@ static bool unity_compiler_start_process(UnityCompilerChannel* channel) {
     }
     
     UnityCompilerSessionCapabilities session_capabilities;
-    if (!read_session_capabilities(client_fd, &session_capabilities)) {
+    if (!read_session_capabilities(client_fd, channel->session_protocol, &session_capabilities)) {
         goto startup_failure;
     }
     if (channel->session_capabilities_ready &&
@@ -2362,6 +2400,39 @@ bool unity_compiler_capture_session_capabilities(
     }
     return unity_compiler_session_capabilities_snapshot(
         channel, out_capabilities);
+}
+
+bool unity_compiler_capture_protocol_session(const char *project_root,
+    const char *includes_dir,
+    UnityCompilerProtocol protocol,
+    UnityCompilerSessionCapture *output) {
+    if (!output) {
+        return false;
+    }
+    memset(output, 0, sizeof(*output));
+    if (!unity_compiler_protocol_platform_count(protocol) || compiler_cache_only_enabled()) {
+        return false;
+    }
+    UnityCompilerChannel channel;
+    if (!unity_compiler_start_lazy(&channel, project_root, includes_dir)) {
+        return false;
+    }
+    channel.session_protocol = protocol;
+    UnityCompilerSessionCapture capture = {0};
+    UnityCompilerToolchainProvenance provenance;
+    const bool success = unity_compiler_capture_session_capabilities(&channel, &capture.session) &&
+                         unity_compiler_get_toolchain_provenance(&channel, &provenance);
+    if (success) {
+        memcpy(capture.compiler_fingerprint,
+            provenance.compiler_fingerprint,
+            sizeof(capture.compiler_fingerprint));
+        memcpy(capture.environment_fingerprint,
+            provenance.environment_fingerprint,
+            sizeof(capture.environment_fingerprint));
+        *output = capture;
+    }
+    unity_compiler_shutdown(&channel);
+    return success;
 }
 
 static bool seal_pending(

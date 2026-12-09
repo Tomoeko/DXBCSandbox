@@ -193,16 +193,26 @@ static int fake_consume_initialization(int fd) {
     }
     free(toolchains);
     const char* mode = getenv("DXBC_USC_FAKE_INIT_MODE");
+    const bool modern = mode && strncmp(mode, "2022-", 5U) == 0;
     uint32_t raw_mask = FAKE_SESSION_RAW_MASK;
+    if (modern) {
+        raw_mask &= ~(UINT32_C(1) << 25U);
+    }
     if (mode && strcmp(mode, "invalid-mask") == 0) {
         raw_mask = FAKE_SESSION_VALID_APIS;
     } else if (mode && strcmp(mode, "alternate-valid-apis") == 0) {
         raw_mask &= ~(UINT32_C(1) << 4U);
     }
+    if (mode && strcmp(mode, "2022-invalid-mask") == 0) {
+        raw_mask &= ~(UINT32_C(1) << 26U);
+    }
     if (!fake_write_i32(fd, (int32_t)raw_mask)) return 0;
+    const size_t expected_count =
+        modern ? UNITY_COMPILER_MAX_PLATFORM_COUNT : UNITY_COMPILER_PLATFORM_COUNT;
     size_t record_count =
-        mode && strcmp(mode, "truncated") == 0
-            ? 7U : UNITY_COMPILER_PLATFORM_COUNT;
+        mode && (strcmp(mode, "truncated") == 0 || strcmp(mode, "2022-truncated") == 0)
+            ? 7U
+            : expected_count;
     for (size_t index = 0; index < record_count; index++) {
         uint64_t features = fake_session_features(index);
         if (mode && strcmp(mode, "changed-record") == 0 && index == 12U) {
@@ -213,7 +223,7 @@ static int fake_consume_initialization(int fd) {
             return 0;
         }
     }
-    return record_count == UNITY_COMPILER_PLATFORM_COUNT;
+    return record_count == expected_count;
 }
 
 static int fake_consume_preprocess_request(
@@ -2827,6 +2837,36 @@ int main(int argc, char** argv) {
         unity_compiler_shutdown(&invalid_initialization_channel);
     }
     CHECK(unsetenv("DXBC_USC_FAKE_INIT_MODE") == 0);
+
+    UnityCompilerSessionCapture protocol_capture;
+    CHECK(setenv("DXBC_USC_FAKE_INIT_MODE", "2022-complete", 1) == 0);
+    CHECK(unity_compiler_capture_protocol_session(
+        temporary_dir, builtin_includes, UNITY_COMPILER_PROTOCOL_2022_3, &protocol_capture));
+    CHECK(protocol_capture.session.protocol == UNITY_COMPILER_PROTOCOL_2022_3);
+    CHECK(protocol_capture.session.platforms[25].supported_features == fake_session_features(25));
+    CHECK(protocol_capture.session.platforms[25].version == fake_session_version(25));
+    CHECK(unity_compiler_session_capabilities_valid_apis(
+        &protocol_capture.session, &session_valid_apis));
+    CHECK(session_valid_apis == FAKE_SESSION_VALID_APIS);
+    CHECK(unity_compiler_session_capabilities_validate(&protocol_capture.session));
+    CHECK(!unity_compiler_capture_protocol_session(
+        temporary_dir, builtin_includes, UNITY_COMPILER_PROTOCOL_2021_3, &protocol_capture));
+    CHECK(!protocol_capture.compiler_fingerprint[0] &&
+          !protocol_capture.session.raw_available_platform_mask);
+    const char *modern_failures[] = {"2022-invalid-mask", "2022-truncated"};
+    for (size_t i = 0; i < sizeof(modern_failures) / sizeof(modern_failures[0]); ++i) {
+        CHECK(setenv("DXBC_USC_FAKE_INIT_MODE", modern_failures[i], 1) == 0);
+        CHECK(!unity_compiler_capture_protocol_session(
+            temporary_dir, builtin_includes, UNITY_COMPILER_PROTOCOL_2022_3, &protocol_capture));
+        CHECK(!protocol_capture.session.raw_available_platform_mask);
+    }
+    CHECK(unsetenv("DXBC_USC_FAKE_INIT_MODE") == 0);
+    CHECK(!unity_compiler_capture_protocol_session(
+        temporary_dir, builtin_includes, (UnityCompilerProtocol)99, &protocol_capture));
+    CHECK(setenv("DXBC_USC_CACHE_ONLY", "1", 1) == 0);
+    CHECK(!unity_compiler_capture_protocol_session(
+        temporary_dir, builtin_includes, UNITY_COMPILER_PROTOCOL_2022_3, &protocol_capture));
+    CHECK(unsetenv("DXBC_USC_CACHE_ONLY") == 0);
 
     /* The incomplete legacy preprocess wrapper must take validApis from the
      * live initializeCompiler record, never from the historical literal. */

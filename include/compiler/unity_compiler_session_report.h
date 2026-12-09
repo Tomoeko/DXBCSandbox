@@ -8,7 +8,7 @@
 /*
  * One immutable, caller-owned view of a live initializeCompiler capture.
  * Path pointers are borrowed for the duration of formatting.  The two
- * fingerprints and the 25 platform records are copied values.
+ * fingerprints and the explicitly profiled platform records are copied values.
  */
 typedef struct {
     const char* project_root;
