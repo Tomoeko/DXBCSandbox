@@ -124,6 +124,17 @@ static int check_case(
     ctx.has_deferred_float = flags;
     ctx.has_write_redirect = flags;
     ctx.loop_info = loops;
+    if (mutation >= 32) {
+        code[5].operands[0] = operand(OPERAND_TYPE_TEMP, work, 48);
+        ctx.use_uint_temps = mutation == 33;
+        if (mutation == 36) {
+            ctx.has_int_temp = NULL;
+        }
+        if (mutation == 34 || mutation == 35) {
+            code[6] = move(operand(OPERAND_TYPE_OUTPUT, 1, 16),
+                scalar(OPERAND_TYPE_TEMP, work, mutation == 34 ? 2 : 0));
+        }
+    }
     switch (mutation) {
         case 1:
             code[2].operands[2].immediate_words[2] ^= 1;
@@ -251,8 +262,8 @@ static int check_case(
     if (mutation == 22) {
         ctx.ssa.operand_ssa_vars[((FIRST + 3) * DXBC_MAX_OPERANDS + 1) * 4] = -1;
     }
-    const bool accepted =
-        mutation == 0 || (mutation >= 25 && mutation <= 27) || mutation == 29 || mutation == 31;
+    const bool accepted = mutation == 0 || (mutation >= 25 && mutation <= 27) || mutation == 29 ||
+                          mutation == 31 || mutation == 32 || mutation == 33 || mutation == 35;
     CHECK(hlsl_compiler_single_screen_position_matches(&ctx, FIRST) == accepted);
     CHECK(!hlsl_compiler_single_screen_position_matches(&ctx, -1));
     CHECK(!hlsl_compiler_single_screen_position_matches(&ctx, CODE_COUNT));
@@ -286,13 +297,13 @@ int main(void) {
                 }
                 const int projected = 3 - clip - work;
                 for (unsigned lane = 0; lane < 4; ++lane) {
-                    for (unsigned mutation = 0; mutation < 32; ++mutation) {
+                    for (unsigned mutation = 0; mutation < 37; ++mutation) {
                         CHECK(check_case(model, clip, work, projected, lane, mutation) == 0);
                     }
                 }
             }
         }
     }
-    puts("Verified 1536 synthetic screen-coordinate graph cases");
+    puts("Verified 1776 synthetic screen-coordinate graph cases");
     return 0;
 }

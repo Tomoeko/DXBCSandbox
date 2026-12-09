@@ -2202,7 +2202,9 @@ bool hlsl_compiler_single_screen_position_matches(HLSLEmitterContext *ctx, int s
     const int clip = code[0].operands[1].register_index;
     const int projected = code[1].operands[0].register_index;
     const int projected_lane = dot_sum_scalar_destination_lane(&code[1].operands[0]);
-    const int output = code[3].operands[0].register_index;
+    const DXBCOperand *destination = &code[3].operands[0];
+    const int result = destination->register_index;
+    const bool temporary = destination->type == OPERAND_TYPE_TEMP;
     if (clip == work || clip == projected || work == projected || projected_lane < 0 ||
         ctx->cfg.instruction_block[start] < 0 ||
         !compiler_destination(&code[0].operands[0], OPERAND_TYPE_TEMP, work, 16 | 64) ||
@@ -2217,11 +2219,20 @@ bool hlsl_compiler_single_screen_position_matches(HLSLEmitterContext *ctx, int s
         !compiler_scalar_source(
             &code[2].operands[1], OPERAND_TYPE_TEMP, projected, projected_lane) ||
         !compiler_half_scalar(&code[2].operands[2]) ||
-        code[2].operands[2].imm_values[0] != 0x3f000000u ||
-        !compiler_destination(&code[3].operands[0], OPERAND_TYPE_OUTPUT, output, 16 | 32) ||
-        hlsl_output_register_component_type(program, (uint32_t)output) != 3 ||
+        code[2].operands[2].imm_values[0] != 0x3f000000u || (temporary && result != work) ||
+        !compiler_destination(
+            destination, temporary ? OPERAND_TYPE_TEMP : OPERAND_TYPE_OUTPUT, result, 16 | 32) ||
+        (!temporary && hlsl_output_register_component_type(program, (uint32_t)result) != 3) ||
         !compiler_scalar_source(&code[3].operands[1], OPERAND_TYPE_TEMP, work, 2) ||
         !compiler_vector4_source(&code[3].operands[2], OPERAND_TYPE_TEMP, work, work_xwxx)) {
+        return false;
+    }
+    if (temporary && !compiler_named_temp_storage_ready(ctx)) {
+        return false;
+    }
+    const HLSLBackingStorage storage =
+        hlsl_operand_backing_storage(ctx, destination, 16 | 32, true);
+    if (storage == HLSL_BACKING_STORAGE_INVALID || storage == HLSL_BACKING_STORAGE_MIXED) {
         return false;
     }
     for (int item = 0; item < 4; ++item) {
@@ -2281,7 +2292,9 @@ bool hlsl_compiler_single_screen_position_matches(HLSLEmitterContext *ctx, int s
             }
         }
     }
-    return hlsl_compiler_temp_lanes_dead_in_cfg(ctx, start + 4, work, 0x0du) &&
+    const unsigned removed =
+        0x0du & ~(temporary ? usil_operand_destination_lane_mask(destination) : 0u);
+    return hlsl_compiler_temp_lanes_dead_in_cfg(ctx, start + 4, work, removed) &&
            hlsl_compiler_temp_lanes_dead_in_cfg(ctx, start + 4, projected, 1u << projected_lane);
 }
 
@@ -6156,14 +6169,8 @@ static void emit_paired_screen_position(
         format_dest_operand_hlsl(
             ctx, &instruction[1].operands[0], false, false, 16 | 32, false, shadow, sizeof(shadow));
     }
-    format_dest_operand_hlsl(ctx,
-        &projection_instruction[2].operands[0],
-        false,
-        false,
-        16 | 32,
-        false,
-        screen,
-        sizeof(screen));
+    format_native_dest_operand_hlsl(
+        ctx, &projection_instruction[2].operands[0], 16 | 32, false, screen, sizeof(screen));
     if (ctx->sb->failed) {
         return;
     }
@@ -6177,8 +6184,14 @@ static void emit_paired_screen_position(
     sb_append_spaces(ctx->sb, ctx->indent);
     sb_appendf(ctx->sb, "%s.y *= %s;\n", name, projection);
     if (single) {
+        const HLSLBackingStorage storage = hlsl_operand_backing_storage(
+            ctx, &projection_instruction[2].operands[0], 16 | 32, true);
+        const char *cast = storage == HLSL_BACKING_STORAGE_UINT   ? "asuint("
+                           : storage == HLSL_BACKING_STORAGE_SINT ? "asint("
+                                                                  : "";
         sb_append_spaces(ctx->sb, ctx->indent);
-        sb_appendf(ctx->sb, "%s = %s.xy + %s.ww;\n", screen, name, name);
+        sb_appendf(
+            ctx->sb, "%s = %s%s.xy + %s.ww%s;\n", screen, cast, name, name, cast[0] ? ")" : "");
         return;
     }
     sb_append_spaces(ctx->sb, ctx->indent);
