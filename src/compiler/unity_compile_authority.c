@@ -461,6 +461,9 @@ UnityCompileAuthorityStatus unity_compile_authority_build(
     if (!input->contract) {
         return UNITY_COMPILE_AUTHORITY_MISSING_PREPROCESS_CONTRACT;
     }
+    if (input->contract->protocol != UNITY_COMPILER_PROTOCOL_2021_3) {
+        return UNITY_COMPILE_AUTHORITY_UNSUPPORTED_PROTOCOL;
+    }
     if (!unity_compiler_snippet_contract_validate(input->contract) ||
         (input->keyword_name_count > 0 && !input->keyword_names) ||
         input->keyword_name_count > (size_t)INT_MAX) {
@@ -520,6 +523,8 @@ const char* unity_compile_authority_status_string(
     UnityCompileAuthorityStatus status) {
     switch (status) {
         case UNITY_COMPILE_AUTHORITY_OK: return "ok";
+        case UNITY_COMPILE_AUTHORITY_UNSUPPORTED_PROTOCOL:
+            return "unsupported_protocol";
         case UNITY_COMPILE_AUTHORITY_INVALID_ARGUMENT:
             return "invalid compile-authority input";
         case UNITY_COMPILE_AUTHORITY_MISSING_PREPROCESS_CONTRACT:

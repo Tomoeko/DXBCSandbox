@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "compiler/unity_compiler_protocol.h"
 
 #define USC_CACHE_DIGEST_SIZE 32
 
@@ -48,7 +49,7 @@ typedef struct {
     int user_keyword_count;
     char** disabled_keywords;
     int disabled_keyword_count;
-    uint32_t compiler_flags;
+    uint64_t compiler_flags;
     int32_t language;
     int32_t shader_type;
     int32_t platform;
@@ -57,6 +58,8 @@ typedef struct {
     int32_t program_start;
     const struct SnippetCompileContract* snippet_contract;
     const uint8_t* environment_fingerprint;
+    UnityCompilerProtocol protocol;
+    uint32_t snippet_flags;
 } UnityCompilerCompileRequest;
 
 /* Complete preprocess wire request plus the compiler initialization state
@@ -78,6 +81,7 @@ typedef struct {
     int include_path_count;
     const char* toolchain_configuration;
     const uint8_t* environment_fingerprint;
+    UnityCompilerProtocol protocol;
 } UnityCompilerPreprocessRequest;
 
 typedef enum {

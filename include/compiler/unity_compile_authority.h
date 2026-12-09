@@ -32,6 +32,7 @@ typedef enum {
     UNITY_COMPILE_AUTHORITY_INVALID_KEYWORD_INDEX,
     UNITY_COMPILE_AUTHORITY_AMBIGUOUS_KEYWORD_NAME,
     UNITY_COMPILE_AUTHORITY_OUT_OF_MEMORY,
+    UNITY_COMPILE_AUTHORITY_UNSUPPORTED_PROTOCOL,
 } UnityCompileAuthorityStatus;
 
 typedef struct {
@@ -62,6 +63,8 @@ typedef struct {
 void unity_compile_authority_init(UnityCompileAuthority* authority);
 void unity_compile_authority_free(UnityCompileAuthority* authority);
 
+/* Reconstructs the validated 2021 Editor policy. A 2022 protocol contract
+ * requires its separately captured Editor policy and is rejected here. */
 UnityCompileAuthorityStatus unity_compile_authority_build(
     const UnityCompileAuthorityInput* input,
     UnityCompileAuthority* out_authority);

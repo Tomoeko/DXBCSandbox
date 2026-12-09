@@ -865,16 +865,19 @@ static bool compile_selected(UnityCompilerChannel *channel, const char *role,
         .program_mask = (int32_t)snippet->contract.program_types_mask,
         .program_start = snippet->contract.start_line,
         .contract = &snippet->contract};
-    printf("compile build=1 platform=4 stage=%d flags=%" PRIu32
-           " requirements=%" PRIu64
+    printf("compile build=1 platform=4 stage=%d flags=%" PRIu64 " requirements=%" PRIu64
            " program_mask=%d start=%d caching=1 pKW=0 uKW=0 dKW=0\n",
-           request->shader_type, request->compiler_flags, request->requirements,
-           request->program_mask, request->program_start);
-    printf("contract flags=%" PRIu32
-           " language=%d platforms=%d use_dxc=%d never_dxc=%d\n",
-           snippet->contract.compilation_flags, snippet->contract.language,
-           snippet->contract.platforms, snippet->contract.use_dxc_apis,
-           snippet->contract.never_use_dxc_apis);
+        request->shader_type,
+        request->compiler_flags,
+        request->requirements,
+        request->program_mask,
+        request->program_start);
+    printf("contract flags=%" PRIu64 " language=%d platforms=%d use_dxc=%d never_dxc=%d\n",
+        snippet->contract.compilation_flags,
+        snippet->contract.language,
+        snippet->contract.platforms,
+        snippet->contract.use_dxc_apis,
+        snippet->contract.never_use_dxc_apis);
     if (!unity_compiler_compile_contract_response(channel, request, compiled))
         return false;
     print_status_selected("compile", &compiled->status, summary_only);

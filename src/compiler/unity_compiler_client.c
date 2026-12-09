@@ -221,7 +221,7 @@ static void expected_valid_apis_authority_snapshot(
 bool unity_compiler_set_expected_valid_apis(
     UnityCompilerChannel* channel, uint32_t expected_valid_apis) {
     if (!channel || !channel->configured ||
-        (expected_valid_apis & ~UNITY_COMPILER_PLATFORM_MASK) != 0U) {
+        (expected_valid_apis & ~protocol_platform_mask(channel->session_protocol)) != 0U) {
         return false;
     }
     channel->expected_valid_apis = expected_valid_apis;
@@ -547,6 +547,7 @@ void unity_compiler_snippet_contract_free(SnippetCompileContract* contract) {
     }
     free_string_array(contract->non_stripped_user_keywords,
                       contract->non_stripped_user_keyword_count);
+    free_string_array(contract->dynamic_keywords, contract->dynamic_keyword_count);
     free_string_array(contract->builtin_keywords,
                       contract->builtin_keyword_count);
     if (contract->conditional_requirements) {
@@ -587,25 +588,22 @@ static bool valid_variant_set(const SnippetKeywordVariantSet* set) {
 
 bool unity_compiler_snippet_contract_validate(
     const SnippetCompileContract* contract) {
-    if (!contract || contract->start_line < 0 ||
-        (contract->use_dxc_apis != 0 && contract->use_dxc_apis != 1) ||
-        (contract->never_use_dxc_apis != 0 &&
-         contract->never_use_dxc_apis != 1) ||
+    if (!contract || !unity_compiler_protocol_platform_count(contract->protocol) ||
+        (contract->protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+            (contract->compilation_flags > UINT32_MAX || contract->dynamic_keywords ||
+                contract->dynamic_keyword_count)) ||
+        contract->start_line < 0 || (contract->use_dxc_apis != 0 && contract->use_dxc_apis != 1) ||
+        (contract->never_use_dxc_apis != 0 && contract->never_use_dxc_apis != 1) ||
         contract->program_keyword_variant_count < 0 ||
-        contract->program_keyword_variant_count >
-            UNITY_SNIPPET_CONTRACT_MAX_ITEMS ||
-        (contract->program_keyword_variant_count > 0 &&
-         !contract->program_keyword_variants) ||
+        contract->program_keyword_variant_count > UNITY_SNIPPET_CONTRACT_MAX_ITEMS ||
+        (contract->program_keyword_variant_count > 0 && !contract->program_keyword_variants) ||
         !valid_owned_string_array(
-            contract->non_stripped_user_keywords,
-            contract->non_stripped_user_keyword_count) ||
-        !valid_owned_string_array(contract->builtin_keywords,
-                                  contract->builtin_keyword_count) ||
+            contract->non_stripped_user_keywords, contract->non_stripped_user_keyword_count) ||
+        !valid_owned_string_array(contract->builtin_keywords, contract->builtin_keyword_count) ||
+        !valid_owned_string_array(contract->dynamic_keywords, contract->dynamic_keyword_count) ||
         contract->conditional_requirement_count < 0 ||
-        contract->conditional_requirement_count >
-            UNITY_SNIPPET_CONTRACT_MAX_ITEMS ||
-        (contract->conditional_requirement_count > 0 &&
-         !contract->conditional_requirements)) {
+        contract->conditional_requirement_count > UNITY_SNIPPET_CONTRACT_MAX_ITEMS ||
+        (contract->conditional_requirement_count > 0 && !contract->conditional_requirements)) {
         return false;
     }
     for (int i = 0; i < contract->program_keyword_variant_count; i++) {
@@ -672,6 +670,7 @@ bool unity_compiler_snippet_contract_copy(
     SnippetCompileContract copy = *source;
     copy.program_keyword_variants = NULL;
     copy.non_stripped_user_keywords = NULL;
+    copy.dynamic_keywords = NULL;
     copy.builtin_keywords = NULL;
     copy.conditional_requirements = NULL;
     if (source->program_keyword_variant_count > 0) {
@@ -702,12 +701,14 @@ bool unity_compiler_snippet_contract_copy(
         }
     }
     if (!copy_string_array(&copy.non_stripped_user_keywords,
-                           source->non_stripped_user_keyword_count,
-                           (const char* const*)
-                               source->non_stripped_user_keywords) ||
+            source->non_stripped_user_keyword_count,
+            (const char *const *)source->non_stripped_user_keywords) ||
+        !copy_string_array(&copy.dynamic_keywords,
+            source->dynamic_keyword_count,
+            (const char *const *)source->dynamic_keywords) ||
         !copy_string_array(&copy.builtin_keywords,
-                           source->builtin_keyword_count,
-                           (const char* const*)source->builtin_keywords)) {
+            source->builtin_keyword_count,
+            (const char *const *)source->builtin_keywords)) {
         unity_compiler_snippet_contract_free(&copy);
         return false;
     }
@@ -942,10 +943,35 @@ static bool parse_error_record(const char* record, int32_t fields[3]) {
     return parse_exact_i32_record(record, "err:", 3U, fields);
 }
 
-bool unity_compiler_snippet_contract_parse_header(
-    const char* header,
-    SnippetCompileContract* contract) {
-    if (!header || !contract || strncmp(header, "snip:", 5) != 0) {
+static bool parse_header_u64(const char **cursor, uint64_t *value) {
+    while (isspace((unsigned char)**cursor)) {
+        ++*cursor;
+    }
+    const char *text = *cursor;
+    if (!isdigit((unsigned char)*text) || (*text == '0' && isdigit((unsigned char)text[1]))) {
+        return false;
+    }
+    uint64_t parsed = 0;
+    while (isdigit((unsigned char)*text)) {
+        const unsigned digit = (unsigned)(*text - '0');
+        if (parsed > (UINT64_MAX - digit) / UINT64_C(10)) {
+            return false;
+        }
+        parsed = parsed * UINT64_C(10) + digit;
+        ++text;
+    }
+    if (*text && !isspace((unsigned char)*text)) {
+        return false;
+    }
+    *value = parsed;
+    *cursor = text;
+    return true;
+}
+
+bool unity_compiler_snippet_contract_parse_header_for_protocol(
+    const char *header, UnityCompilerProtocol protocol, SnippetCompileContract *contract) {
+    if (!header || !contract || !unity_compiler_protocol_platform_count(protocol) ||
+        strncmp(header, "snip:", 5) != 0) {
         return false;
     }
     int32_t tokens[13];
@@ -955,11 +981,21 @@ bool unity_compiler_snippet_contract_parse_header(
      * observed protocol shapes; an intermediate/trailing field count remains
      * malformed so a shifted stream cannot be mistaken for a contract. */
     const size_t legacy_token_count = 11U;
+    uint64_t flags = 0;
     for (size_t i = 0; i < legacy_token_count; i++) {
-        if (!parse_header_i32(&cursor, &tokens[i])) return false;
+        if (i == 4U && protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+            if (!parse_header_u64(&cursor, &flags)) {
+                return false;
+            }
+        } else if (!parse_header_i32(&cursor, &tokens[i])) {
+            return false;
+        }
     }
     while (isspace((unsigned char)*cursor)) cursor++;
     const bool has_dxc_policy_fields = *cursor != '\0';
+    if (!has_dxc_policy_fields && protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+        return false;
+    }
     if (has_dxc_policy_fields) {
         if (!parse_header_i32(&cursor, &tokens[11]) ||
             !parse_header_i32(&cursor, &tokens[12])) {
@@ -975,7 +1011,9 @@ bool unity_compiler_snippet_contract_parse_header(
     parsed.platforms = tokens[1];
     parsed.quality_variants = tokens[2];
     parsed.program_types_mask = (uint32_t)tokens[3];
-    parsed.compilation_flags = (uint32_t)tokens[4];
+    parsed.protocol = protocol;
+    parsed.compilation_flags =
+        protocol == UNITY_COMPILER_PROTOCOL_2022_3 ? flags : (uint32_t)tokens[4];
     parsed.language = tokens[5];
     for (int i = 0; i < UNITY_SNIPPET_SOURCE_HASH_WORD_COUNT; i++) {
         parsed.source_hash[i] = (uint32_t)tokens[6 + i];
@@ -988,6 +1026,12 @@ bool unity_compiler_snippet_contract_parse_header(
     unity_compiler_snippet_contract_free(contract);
     *contract = parsed;
     return true;
+}
+
+bool unity_compiler_snippet_contract_parse_header(
+    const char *header, SnippetCompileContract *contract) {
+    return unity_compiler_snippet_contract_parse_header_for_protocol(
+        header, UNITY_COMPILER_PROTOCOL_2021_3, contract);
 }
 
 static bool split_keyword_line(
@@ -1028,19 +1072,23 @@ static bool split_keyword_line(
     return true;
 }
 
-bool unity_compiler_snippet_contract_set_keyword_lines(
-    SnippetCompileContract* contract,
-    const char* non_stripped_user_keywords,
-    const char* builtin_keywords) {
+static bool set_keyword_lines(SnippetCompileContract *contract,
+    const char *non_stripped_user_keywords,
+    const char *dynamic_line,
+    const char *builtin_keywords) {
     if (!contract) return false;
     char** non_stripped_user = NULL;
     char** builtin = NULL;
+    char **dynamic = NULL;
     int non_stripped_user_count = 0;
     int builtin_count = 0;
-    if (!split_keyword_line(non_stripped_user_keywords, &non_stripped_user,
-                            &non_stripped_user_count) ||
+    int dynamic_count = 0;
+    if (!split_keyword_line(
+            non_stripped_user_keywords, &non_stripped_user, &non_stripped_user_count) ||
+        (dynamic_line && !split_keyword_line(dynamic_line, &dynamic, &dynamic_count)) ||
         !split_keyword_line(builtin_keywords, &builtin, &builtin_count)) {
         free_string_array(non_stripped_user, non_stripped_user_count);
+        free_string_array(dynamic, dynamic_count);
         free_string_array(builtin, builtin_count);
         return false;
     }
@@ -1048,11 +1096,28 @@ bool unity_compiler_snippet_contract_set_keyword_lines(
                       contract->non_stripped_user_keyword_count);
     free_string_array(contract->builtin_keywords,
                       contract->builtin_keyword_count);
+    free_string_array(contract->dynamic_keywords, contract->dynamic_keyword_count);
     contract->non_stripped_user_keywords = non_stripped_user;
     contract->non_stripped_user_keyword_count = non_stripped_user_count;
+    contract->dynamic_keywords = dynamic;
+    contract->dynamic_keyword_count = dynamic_count;
     contract->builtin_keywords = builtin;
     contract->builtin_keyword_count = builtin_count;
     return true;
+}
+
+bool unity_compiler_snippet_contract_set_keyword_lines(
+    SnippetCompileContract *contract, const char *user, const char *builtin) {
+    return contract && contract->protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+           set_keyword_lines(contract, user, NULL, builtin);
+}
+
+bool unity_compiler_snippet_contract_set_keyword_lines_2022(SnippetCompileContract *contract,
+    const char *user_keywords,
+    const char *dynamic_keywords,
+    const char *builtin) {
+    return contract && contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3 && dynamic_keywords &&
+           set_keyword_lines(contract, user_keywords, dynamic_keywords, builtin);
 }
 
 static SnippetKeywordVariantSet* select_variant_set(
@@ -1885,6 +1950,16 @@ static char* read_string(int fd) {
     return read_string_with_size(fd, NULL);
 }
 
+static char *read_protocol_text(int fd) {
+    size_t size = 0;
+    char *text = read_string_with_size(fd, &size);
+    if (text && memchr(text, '\0', size)) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
 #define MAX_ACTIVE_COMPILERS 64
 
 /*
@@ -2320,14 +2395,18 @@ static void fail_compiler_transaction(UnityCompilerChannel* channel) {
     invalidate_compiler_channel(channel);
 }
 
-static bool unity_compiler_configure_channel(
-    UnityCompilerChannel* channel,
-    const char* project_root,
-    const char* includes_dir,
-    bool lazy_start) {
+static bool unity_compiler_configure_channel(UnityCompilerChannel *channel,
+    const char *project_root,
+    const char *includes_dir,
+    bool lazy_start,
+    UnityCompilerProtocol protocol) {
     if (!channel) return false;
     memset(channel, 0, sizeof(*channel));
     channel->socket_fd = -1;
+    if (!unity_compiler_protocol_platform_count(protocol)) {
+        return false;
+    }
+    channel->session_protocol = protocol;
     if (!configure_toolchain_paths(channel)) {
         unity_compiler_shutdown(channel);
         return false;
@@ -2361,7 +2440,7 @@ bool unity_compiler_start(
     const char* project_root,
     const char* includes_dir) {
     return unity_compiler_configure_channel(
-        channel, project_root, includes_dir, false);
+        channel, project_root, includes_dir, false, UNITY_COMPILER_PROTOCOL_2021_3);
 }
 
 bool unity_compiler_start_lazy(
@@ -2369,7 +2448,16 @@ bool unity_compiler_start_lazy(
     const char* project_root,
     const char* includes_dir) {
     return unity_compiler_configure_channel(
-        channel, project_root, includes_dir, true);
+        channel, project_root, includes_dir, true, UNITY_COMPILER_PROTOCOL_2021_3);
+}
+
+bool unity_compiler_start_profiled(UnityCompilerChannel *channel,
+    const char *project_root,
+    const char *includes_dir,
+    UnityCompilerProtocol protocol,
+    bool lazy_start) {
+    return unity_compiler_configure_channel(
+        channel, project_root, includes_dir, lazy_start, protocol);
 }
 
 bool unity_compiler_session_capabilities_snapshot(
@@ -2414,10 +2502,9 @@ bool unity_compiler_capture_protocol_session(const char *project_root,
         return false;
     }
     UnityCompilerChannel channel;
-    if (!unity_compiler_start_lazy(&channel, project_root, includes_dir)) {
+    if (!unity_compiler_start_profiled(&channel, project_root, includes_dir, protocol, true)) {
         return false;
     }
-    channel.session_protocol = protocol;
     UnityCompilerSessionCapture capture = {0};
     UnityCompilerToolchainProvenance provenance;
     const bool success = unity_compiler_capture_session_capabilities(&channel, &capture.session) &&
@@ -2568,13 +2655,12 @@ static bool preprocess_request_to_wire(
     char* include_paths[3],
     UnityCompilerPreprocessRequest* out_request) {
     if (!channel || !channel->configured || !input_request ||
-        !input_request->source || !input_request->source_directory ||
-        !input_request->shader_name || !environment_fingerprint ||
-        !include_paths || !out_request ||
-        !valid_owned_string_array(input_request->keywords,
-                                  input_request->keyword_count) ||
-        !valid_owned_string_array(input_request->defines,
-                                  input_request->define_count)) {
+        (channel->session_protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+            !input_request->caching_preprocessor) ||
+        !input_request->source || !input_request->source_directory || !input_request->shader_name ||
+        !environment_fingerprint || !include_paths || !out_request ||
+        !valid_owned_string_array(input_request->keywords, input_request->keyword_count) ||
+        !valid_owned_string_array(input_request->defines, input_request->define_count)) {
         return false;
     }
     const int include_path_count = unity_compiler_include_paths(
@@ -2596,6 +2682,7 @@ static bool preprocess_request_to_wire(
         .include_path_count = include_path_count,
         .toolchain_configuration = UNITY_TOOLCHAIN_CONFIGURATION,
         .environment_fingerprint = environment_fingerprint,
+        .protocol = channel->session_protocol,
     };
     *out_request = request;
     return true;
@@ -2730,6 +2817,7 @@ bool unity_compiler_preprocess_contract_response(
             include_paths, &request)) {
         return false;
     }
+    out_result->protocol = request.protocol;
     response_status_capture_valid_apis_authority(response_status, channel);
 
     const char* cache_dir = getenv("DXBC_USC_CACHE_DIR");
@@ -2751,6 +2839,10 @@ bool unity_compiler_preprocess_contract_response(
             bool decoded = usc_cache_deserialize_preprocess_response(
                 cached_data, cached_size, out_response);
             free(cached_data);
+            if (decoded && out_result->protocol != request.protocol) {
+                unity_compiler_preprocess_response_free(out_response);
+                decoded = false;
+            }
             if (decoded) {
                 if (!preprocess_dependencies_are_captured(channel, out_result)) {
                     response_status->from_cache = true;
@@ -2785,6 +2877,7 @@ bool unity_compiler_preprocess_contract_response(
         }
     }
 
+    out_result->protocol = request.protocol;
     preprocess_response_request_identity(out_response, request_digest, controls_digest);
     if (compiler_cache_only_enabled()) {
         response_status->availability =
@@ -2819,14 +2912,12 @@ bool unity_compiler_preprocess_contract_response(
         return false;
     }
     int fd = channel->socket_fd;
-    if (!write_string(fd, request.command) ||
-        !write_string(fd, request.source) ||
-        !write_string(fd, request.source_directory) ||
-        !write_string(fd, request.shader_name) ||
+    if (!write_string(fd, request.command) || !write_string(fd, request.source) ||
+        !write_string(fd, request.source_directory) || !write_string(fd, request.shader_name) ||
         !write_bool(fd, request.surface_only) ||
-        !write_bool(fd, request.caching_preprocessor) ||
-        !write_uint32(fd, request.build_platform) ||
-        !write_uint32(fd, request.valid_apis) ||
+        (request.protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+            !write_bool(fd, request.caching_preprocessor)) ||
+        !write_uint32(fd, request.build_platform) || !write_uint32(fd, request.valid_apis) ||
         !write_keyword_array(fd, request.keywords, request.keyword_count) ||
         !write_keyword_array(fd, request.defines, request.define_count)) {
         goto preprocess_parse_failure;
@@ -2834,7 +2925,8 @@ bool unity_compiler_preprocess_contract_response(
 
     const int max_response_count = 1024 * 1024;
     while (true) {
-        msg = read_string(fd);
+        msg = request.protocol == UNITY_COMPILER_PROTOCOL_2022_3 ? read_protocol_text(fd)
+                                                                 : read_string(fd);
         if (!msg) goto preprocess_parse_failure;
 
         if (strncmp(msg, "shader:", 7) == 0) {
@@ -2905,11 +2997,13 @@ bool unity_compiler_preprocess_contract_response(
                     &pending_contract_complete)) {
                 goto preprocess_parse_failure;
             }
-            if (!unity_compiler_snippet_contract_parse_header(
-                    msg, &pending_contract)) {
+            if (!unity_compiler_snippet_contract_parse_header_for_protocol(
+                    msg, request.protocol, &pending_contract)) {
                 goto preprocess_parse_failure;
             }
-            pending_source = read_string(fd);
+            pending_source = request.protocol == UNITY_COMPILER_PROTOCOL_2022_3
+                                 ? read_protocol_text(fd)
+                                 : read_string(fd);
             if (!pending_source) goto preprocess_parse_failure;
             if (getenv("DXBC_DEBUG_SNIPPETS")) {
                 fprintf(stderr, "    [Preprocess Snippet] %s\n", msg);
@@ -3030,17 +3124,29 @@ bool unity_compiler_preprocess_contract_response(
                 keyword_snippet_id != pending_contract.snippet_id) {
                 goto preprocess_parse_failure;
             }
-            char* non_stripped_user_keywords = read_string(fd);
-            char* builtin_keywords = read_string(fd);
-            if (!non_stripped_user_keywords || !builtin_keywords) {
+            char *non_stripped_user_keywords = request.protocol == UNITY_COMPILER_PROTOCOL_2022_3
+                                                   ? read_protocol_text(fd)
+                                                   : read_string(fd);
+            char *dynamic_keywords =
+                request.protocol == UNITY_COMPILER_PROTOCOL_2022_3 ? read_protocol_text(fd) : NULL;
+            char *builtin_keywords = request.protocol == UNITY_COMPILER_PROTOCOL_2022_3
+                                         ? read_protocol_text(fd)
+                                         : read_string(fd);
+            if (!non_stripped_user_keywords || !builtin_keywords ||
+                (request.protocol == UNITY_COMPILER_PROTOCOL_2022_3 && !dynamic_keywords)) {
                 free(non_stripped_user_keywords);
+                free(dynamic_keywords);
                 free(builtin_keywords);
                 goto preprocess_parse_failure;
             }
             bool parsed_keywords =
-                unity_compiler_snippet_contract_set_keyword_lines(
-                    &pending_contract, non_stripped_user_keywords,
-                    builtin_keywords);
+                request.protocol == UNITY_COMPILER_PROTOCOL_2022_3
+                    ? unity_compiler_snippet_contract_set_keyword_lines_2022(&pending_contract,
+                          non_stripped_user_keywords,
+                          dynamic_keywords,
+                          builtin_keywords)
+                    : unity_compiler_snippet_contract_set_keyword_lines(
+                          &pending_contract, non_stripped_user_keywords, builtin_keywords);
             if (getenv("DXBC_DEBUG_SNIPPETS")) {
                 fprintf(stderr,
                         "    [Preprocess Keyword Universes] "
@@ -3048,6 +3154,7 @@ bool unity_compiler_preprocess_contract_response(
                         non_stripped_user_keywords, builtin_keywords);
             }
             free(non_stripped_user_keywords);
+            free(dynamic_keywords);
             free(builtin_keywords);
             if (!parsed_keywords ||
                 !read_uint64(fd, &pending_contract.requirements)) {
@@ -3214,18 +3321,21 @@ static bool unity_compiler_compile_request_response_internal(
 ) {
     if (!out_response) return false;
     unity_compiler_binary_response_init(out_response);
-    if (!channel || !input_request ||
-        !input_request->command ||
-        !input_request->toolchain_configuration ||
-        !input_request->snippet_source ||
-        !input_request->source_directory ||
+    if (!channel || !input_request || input_request->protocol != channel->session_protocol ||
+        !unity_compiler_protocol_platform_count(input_request->protocol) ||
+        (input_request->protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+            (input_request->compiler_flags > UINT32_MAX || input_request->snippet_flags)) ||
+        (input_request->protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+            (!input_request->caching_preprocessor || !input_request->snippet_contract)) ||
+        !input_request->command || !input_request->toolchain_configuration ||
+        !input_request->snippet_source || !input_request->source_directory ||
         !input_request->source_basename || !input_request->pass_name ||
-        !valid_owned_string_array(input_request->variant_keywords,
-                                  input_request->variant_keyword_count) ||
-        !valid_owned_string_array(input_request->user_keywords,
-                                  input_request->user_keyword_count) ||
-        !valid_owned_string_array(input_request->disabled_keywords,
-                                  input_request->disabled_keyword_count)) {
+        !valid_owned_string_array(
+            input_request->variant_keywords, input_request->variant_keyword_count) ||
+        !valid_owned_string_array(
+            input_request->user_keywords, input_request->user_keyword_count) ||
+        !valid_owned_string_array(
+            input_request->disabled_keywords, input_request->disabled_keyword_count)) {
         return false;
     }
     uint8_t compiler_fingerprint[USC_CACHE_DIGEST_SIZE];
@@ -3307,34 +3417,31 @@ static bool unity_compiler_compile_request_response_internal(
     response_status_capture_valid_apis_authority(
         &out_response->status, channel);
     int fd = channel->socket_fd;
-    if (!write_string(fd, request.command) ||
-        !write_string(fd, request.snippet_source) ||
-        !write_string(fd, request.source_directory) ||
-        !write_string(fd, request.source_basename) ||
+    if (!write_string(fd, request.command) || !write_string(fd, request.snippet_source) ||
+        !write_string(fd, request.source_directory) || !write_string(fd, request.source_basename) ||
         !write_string(fd, request.pass_name) ||
-        !write_bool(fd, request.caching_preprocessor) ||
+        (request.protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+            !write_bool(fd, request.caching_preprocessor)) ||
         !write_bool(fd, request.preprocess_only) ||
         !write_bool(fd, request.strip_line_directives) ||
         !write_uint32(fd, request.build_platform) ||
         !write_int32(fd, request.render_state_length) ||
-        !write_keyword_array(fd, request.variant_keywords,
-                             request.variant_keyword_count) ||
-        !write_keyword_array(fd, request.user_keywords,
-                             request.user_keyword_count) ||
-        !write_keyword_array(fd, request.disabled_keywords,
-                             request.disabled_keyword_count) ||
-        !write_uint32(fd, request.compiler_flags) ||
-        !write_int32(fd, request.language) ||
-        !write_int32(fd, request.shader_type) ||
-        !write_int32(fd, request.platform) ||
-        !write_uint64(fd, request.requirements) ||
-        !write_int32(fd, request.program_mask) ||
-        !write_int32(fd, request.program_start)) {
+        !write_keyword_array(fd, request.variant_keywords, request.variant_keyword_count) ||
+        !write_keyword_array(fd, request.user_keywords, request.user_keyword_count) ||
+        !write_keyword_array(fd, request.disabled_keywords, request.disabled_keyword_count) ||
+        (request.protocol == UNITY_COMPILER_PROTOCOL_2022_3
+                ? (!write_uint32(fd, request.snippet_flags) ||
+                      !write_uint64(fd, request.compiler_flags))
+                : !write_uint32(fd, (uint32_t)request.compiler_flags)) ||
+        !write_int32(fd, request.language) || !write_int32(fd, request.shader_type) ||
+        !write_int32(fd, request.platform) || !write_uint64(fd, request.requirements) ||
+        !write_int32(fd, request.program_mask) || !write_int32(fd, request.program_start)) {
         goto compile_protocol_failure;
     }
 
     while (true) {
-        msg = read_string(fd);
+        msg = request.protocol == UNITY_COMPILER_PROTOCOL_2022_3 ? read_protocol_text(fd)
+                                                                 : read_string(fd);
         if (!msg) goto compile_protocol_failure;
         
         if (strncmp(msg, "shader:", 7) == 0) {
@@ -3495,12 +3602,13 @@ static bool contract_request_to_wire(
     UnityCompilerCompileRequest* out_request) {
     if (!request || !out_request || !request->contract ||
         !unity_compiler_snippet_contract_validate(request->contract) ||
-        !valid_owned_string_array(request->variant_keywords,
-                                  request->variant_keyword_count) ||
-        !valid_owned_string_array(request->user_keywords,
-                                  request->user_keyword_count) ||
-        !valid_owned_string_array(request->disabled_keywords,
-                                  request->disabled_keyword_count)) {
+        (request->contract->protocol == UNITY_COMPILER_PROTOCOL_2021_3 &&
+            (request->compiler_flags > UINT32_MAX || request->snippet_flags)) ||
+        (request->contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+            !request->caching_preprocessor) ||
+        !valid_owned_string_array(request->variant_keywords, request->variant_keyword_count) ||
+        !valid_owned_string_array(request->user_keywords, request->user_keyword_count) ||
+        !valid_owned_string_array(request->disabled_keywords, request->disabled_keyword_count)) {
         return false;
     }
     UnityCompilerCompileRequest wire_request = {
@@ -3529,6 +3637,8 @@ static bool contract_request_to_wire(
         .program_mask = request->program_mask,
         .program_start = request->program_start,
         .snippet_contract = request->contract,
+        .protocol = request->contract->protocol,
+        .snippet_flags = request->snippet_flags,
         .environment_fingerprint = environment_fingerprint,
     };
     *out_request = wire_request;
@@ -3823,7 +3933,9 @@ bool unity_compiler_compile_response(
     UnityCompilerBinaryResponse* out_response) {
     if (!out_response) return false;
     unity_compiler_binary_response_init(out_response);
-    if (!shader_name) return false;
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 || !shader_name) {
+        return false;
+    }
     char* legacy_source_directory = get_legacy_source_directory(shader_name);
     if (!legacy_source_directory) return false;
     UnityCompilerCompileRequest request = {
@@ -3921,7 +4033,10 @@ char* unity_compiler_preprocess_expanded(
     char** defines,
     int define_count
 ) {
-    if (!channel || !snippet_src || !shader_name) return NULL;
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 || !snippet_src ||
+        !shader_name) {
+        return NULL;
+    }
     char* source_directory = get_legacy_source_directory(shader_name);
     if (!source_directory) return NULL;
     UnityCompilerCompileRequest request = {
@@ -3983,7 +4098,8 @@ bool unity_compiler_disassemble_response(
 ) {
     if (!out_response) return false;
     unity_compiler_text_response_init(out_response);
-    if (!channel || !shader_name || (size > 0U && !bytecode)) {
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 || !shader_name ||
+        (size > 0U && !bytecode)) {
         return false;
     }
     response_status_capture_valid_apis_authority(
@@ -4275,8 +4391,10 @@ bool unity_compiler_serialize_compute_request(
     *out_transcript = NULL;
     *out_transcript_size = 0U;
     memset(out_request_digest, 0, UNITY_COMPILER_FINGERPRINT_SIZE);
-    if (!channel || !compute_request_valid(request))
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 ||
+        !compute_request_valid(request)) {
         return false;
+    }
     uint8_t compiler_fingerprint[32], environment_fingerprint[32];
     if (!compute_request_transcript(channel, request, out_transcript, out_transcript_size,
                                     compiler_fingerprint, environment_fingerprint))
@@ -4348,8 +4466,10 @@ bool unity_compiler_compile_compute_response(UnityCompilerChannel* channel,
     if (!out_response)
         return false;
     unity_compiler_binary_response_init(out_response);
-    if (!channel || !compute_request_valid(request))
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 ||
+        !compute_request_valid(request)) {
         return false;
+    }
     uint8_t compiler_fingerprint[32], environment_fingerprint[32];
     uint8_t* transcript = NULL;
     size_t transcript_size = 0U;
@@ -4570,8 +4690,10 @@ bool unity_compiler_serialize_compute_preprocess_request(
     *data = NULL;
     *size = 0U;
     memset(digest, 0, UNITY_COMPILER_FINGERPRINT_SIZE);
-    if (!channel || !compute_pp_request_valid(request))
+    if (!channel || channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 ||
+        !compute_pp_request_valid(request)) {
         return false;
+    }
     uint8_t compiler[32], environment[32];
     if (!compute_pp_transcript(channel, request, data, size, compiler, environment))
         return false;
@@ -4656,8 +4778,11 @@ static bool compute_pp_kernel(int fd, const char* message,
 bool unity_compiler_preprocess_compute_response(
     UnityCompilerChannel* channel, const UnityCompilerComputePreprocessRequest* request,
     UnityCompilerComputePreprocessResponse** output) {
-    if (!output || *output || !channel || !compute_pp_request_valid(request))
+    if (!output || *output || !channel ||
+        channel->session_protocol != UNITY_COMPILER_PROTOCOL_2021_3 ||
+        !compute_pp_request_valid(request)) {
         return false;
+    }
     UnityCompilerComputePreprocessResponse* response = calloc(1U, sizeof(*response));
     if (!response)
         return false;

@@ -232,17 +232,24 @@ static int run_one(UnityCompilerChannel* channel, const char* tag,
     int builtin_count = 0;
     if (snippet->has_contract) {
         SnippetCompileContract* c = &snippet->contract;
-        printf("%s contract id=%" PRId32 " platforms=%" PRId32
-               " quality=%" PRId32 " types=%" PRIu32
-               " flags=%" PRIu32 " lang=%" PRId32
-               " hash=%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
-               " start=%" PRId32 " dxc=%" PRId32 ",%" PRId32
-               " reqs=%" PRIu64 "\n",
-               tag, c->snippet_id, c->platforms, c->quality_variants,
-               c->program_types_mask, c->compilation_flags, c->language,
-               c->source_hash[0], c->source_hash[1], c->source_hash[2],
-               c->source_hash[3], c->start_line, c->use_dxc_apis,
-               c->never_use_dxc_apis, c->requirements);
+        printf("%s contract id=%" PRId32 " platforms=%" PRId32 " quality=%" PRId32 " types=%" PRIu32
+               " flags=%" PRIu64 " lang=%" PRId32 " hash=%" PRIu32 ",%" PRIu32 ",%" PRIu32
+               ",%" PRIu32 " start=%" PRId32 " dxc=%" PRId32 ",%" PRId32 " reqs=%" PRIu64 "\n",
+            tag,
+            c->snippet_id,
+            c->platforms,
+            c->quality_variants,
+            c->program_types_mask,
+            c->compilation_flags,
+            c->language,
+            c->source_hash[0],
+            c->source_hash[1],
+            c->source_hash[2],
+            c->source_hash[3],
+            c->start_line,
+            c->use_dxc_apis,
+            c->never_use_dxc_apis,
+            c->requirements);
         non_stripped_user = c->non_stripped_user_keywords;
         non_stripped_user_count = c->non_stripped_user_keyword_count;
         builtin = c->builtin_keywords;
@@ -329,13 +336,22 @@ static int run_one(UnityCompilerChannel* channel, const char* tag,
             char* error = NULL;
             uint8_t* output = unity_compiler_compile_contract(
                 channel, &request, &output_size, &error);
-            printf("%s %s contract-only request (not an Editor reconstruction): dir=%s basename=%s pass='' caching=1 ppOnly=0 stripLines=0 buildPlatform=%u rsLen=0 flags=%u lang=%d shaderType=%d platform=%d reqs=%" PRIu64 " mask=%d start=%d bytes=%zu\n",
-                   tag, exact_suffixes[i], request.source_directory,
-                   request.source_basename, request.build_platform,
-                   request.compiler_flags, snippet->contract.language,
-                   request.shader_type, request.platform,
-                   request.requirements, request.program_mask,
-                   request.program_start, output_size);
+            printf(
+                "%s %s contract-only request (not an Editor reconstruction): dir=%s basename=%s pass='' caching=1 ppOnly=0 stripLines=0 buildPlatform=%u rsLen=0 flags=%" PRIu64
+                " lang=%d shaderType=%d platform=%d reqs=%" PRIu64 " mask=%d start=%d bytes=%zu\n",
+                tag,
+                exact_suffixes[i],
+                request.source_directory,
+                request.source_basename,
+                request.build_platform,
+                request.compiler_flags,
+                snippet->contract.language,
+                request.shader_type,
+                request.platform,
+                request.requirements,
+                request.program_mask,
+                request.program_start,
+                output_size);
             if (!output) {
                 fprintf(stderr, "%s %s compile failed: %s\n", tag,
                         exact_suffixes[i], error ? error : "unknown");

@@ -556,7 +556,11 @@ static void compile_request_sink_contract(
     compile_request_sink_u32(sink, (uint32_t)contract->platforms);
     compile_request_sink_u32(sink, (uint32_t)contract->quality_variants);
     compile_request_sink_u32(sink, contract->program_types_mask);
-    compile_request_sink_u32(sink, contract->compilation_flags);
+    if (contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+        compile_request_sink_u64(sink, contract->compilation_flags);
+    } else {
+        compile_request_sink_u32(sink, (uint32_t)contract->compilation_flags);
+    }
     compile_request_sink_u32(sink, (uint32_t)contract->language);
     for (int i = 0; i < UNITY_SNIPPET_SOURCE_HASH_WORD_COUNT; i++) {
         compile_request_sink_u32(sink, contract->source_hash[i]);
@@ -578,6 +582,10 @@ static void compile_request_sink_contract(
     compile_request_sink_string_array(
         sink, contract->non_stripped_user_keywords,
         contract->non_stripped_user_keyword_count);
+    if (contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+        compile_request_sink_string_array(
+            sink, contract->dynamic_keywords, contract->dynamic_keyword_count);
+    }
     compile_request_sink_string_array(
         sink, contract->builtin_keywords,
         contract->builtin_keyword_count);
@@ -596,13 +604,20 @@ static void compile_request_sink_contract(
     }
 }
 
-static bool encode_compile_request(
-    CompileRequestSink* sink, const UnityCompilerCompileRequest* request,
+static bool encode_compile_request(CompileRequestSink *sink,
+    const UnityCompilerCompileRequest *request,
     const uint8_t compiler_fingerprint[USC_CACHE_DIGEST_SIZE]) {
-    static const uint8_t schema[] =
-        "DXBCSandbox.UnityCompiler.compileSnippet.cache.v8";
     if (!sink || !request || !compiler_fingerprint) return false;
-    compile_request_sink_buffer(sink, schema, sizeof(schema) - 1U);
+    const bool modern = request->protocol == UNITY_COMPILER_PROTOCOL_2022_3;
+    if (!unity_compiler_protocol_platform_count(request->protocol) ||
+        (!modern && (request->compiler_flags > UINT32_MAX || request->snippet_flags)) ||
+        (modern && (!request->caching_preprocessor || !request->snippet_contract)) ||
+        (request->snippet_contract && request->snippet_contract->protocol != request->protocol)) {
+        return false;
+    }
+    const char *schema = modern ? "DXBCSandbox.UnityCompiler.compileSnippet.2022.3.cache.v1"
+                                : "DXBCSandbox.UnityCompiler.compileSnippet.cache.v8";
+    compile_request_sink_buffer(sink, schema, strlen(schema));
     compile_request_sink_buffer(sink, compiler_fingerprint,
                                 USC_CACHE_DIGEST_SIZE);
     compile_request_sink_u32(sink, 0x0C0BD1E4U);
@@ -612,8 +627,9 @@ static bool encode_compile_request(
     compile_request_sink_string(sink, request->source_directory);
     compile_request_sink_string(sink, request->source_basename);
     compile_request_sink_string(sink, request->pass_name);
-    compile_request_sink_u32(sink,
-                             request->caching_preprocessor ? 1U : 0U);
+    if (!modern) {
+        compile_request_sink_u32(sink, request->caching_preprocessor ? 1U : 0U);
+    }
     compile_request_sink_u32(sink, request->preprocess_only ? 1U : 0U);
     compile_request_sink_u32(sink,
                              request->strip_line_directives ? 1U : 0U);
@@ -625,7 +641,12 @@ static bool encode_compile_request(
         sink, request->user_keywords, request->user_keyword_count);
     compile_request_sink_string_array(
         sink, request->disabled_keywords, request->disabled_keyword_count);
-    compile_request_sink_u32(sink, request->compiler_flags);
+    if (modern) {
+        compile_request_sink_u32(sink, request->snippet_flags);
+        compile_request_sink_u64(sink, request->compiler_flags);
+    } else {
+        compile_request_sink_u32(sink, (uint32_t)request->compiler_flags);
+    }
     compile_request_sink_u32(sink, (uint32_t)request->language);
     compile_request_sink_u32(sink, (uint32_t)request->shader_type);
     compile_request_sink_u32(sink, (uint32_t)request->platform);
@@ -686,14 +707,18 @@ bool usc_cache_serialize_compile_request(
     return true;
 }
 
-static bool encode_preprocess_request(
-    CompileRequestSink* sink,
-    const UnityCompilerPreprocessRequest* request,
+static bool encode_preprocess_request(CompileRequestSink *sink,
+    const UnityCompilerPreprocessRequest *request,
     const uint8_t compiler_fingerprint[USC_CACHE_DIGEST_SIZE]) {
-    static const uint8_t schema[] =
-        "DXBCSandbox.UnityCompiler.preprocess.cache.v9";
     if (!sink || !request || !compiler_fingerprint) return false;
-    compile_request_sink_buffer(sink, schema, sizeof(schema) - 1U);
+    const bool modern = request->protocol == UNITY_COMPILER_PROTOCOL_2022_3;
+    if (!unity_compiler_protocol_platform_count(request->protocol) ||
+        (modern && !request->caching_preprocessor)) {
+        return false;
+    }
+    const char *schema = modern ? "DXBCSandbox.UnityCompiler.preprocess.2022.3.cache.v1"
+                                : "DXBCSandbox.UnityCompiler.preprocess.cache.v9";
+    compile_request_sink_buffer(sink, schema, strlen(schema));
     compile_request_sink_buffer(sink, compiler_fingerprint,
                                 USC_CACHE_DIGEST_SIZE);
     compile_request_sink_u32(sink, 0x0C0BD1E4U);
@@ -702,8 +727,9 @@ static bool encode_preprocess_request(
     compile_request_sink_string(sink, request->source_directory);
     compile_request_sink_string(sink, request->shader_name);
     compile_request_sink_u32(sink, request->surface_only ? 1U : 0U);
-    compile_request_sink_u32(sink,
-                             request->caching_preprocessor ? 1U : 0U);
+    if (!modern) {
+        compile_request_sink_u32(sink, request->caching_preprocessor ? 1U : 0U);
+    }
     compile_request_sink_u32(sink, request->build_platform);
     compile_request_sink_u32(sink, request->valid_apis);
     compile_request_sink_string_array(
@@ -1864,7 +1890,11 @@ static void encoder_snippet_contract(
     encoder_u32(encoder, (uint32_t)contract->platforms);
     encoder_u32(encoder, (uint32_t)contract->quality_variants);
     encoder_u32(encoder, contract->program_types_mask);
-    encoder_u32(encoder, contract->compilation_flags);
+    if (contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+        encoder_u64(encoder, contract->compilation_flags);
+    } else {
+        encoder_u32(encoder, (uint32_t)contract->compilation_flags);
+    }
     encoder_u32(encoder, (uint32_t)contract->language);
     for (int i = 0; i < UNITY_SNIPPET_SOURCE_HASH_WORD_COUNT; i++) {
         encoder_u32(encoder, contract->source_hash[i]);
@@ -1884,6 +1914,9 @@ static void encoder_snippet_contract(
     }
     encoder_string_array(encoder, contract->non_stripped_user_keywords,
                          contract->non_stripped_user_keyword_count);
+    if (contract->protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+        encoder_string_array(encoder, contract->dynamic_keywords, contract->dynamic_keyword_count);
+    }
     encoder_string_array(encoder, contract->builtin_keywords,
                          contract->builtin_keyword_count);
     encoder_u64(encoder, contract->requirements);
@@ -1922,12 +1955,11 @@ bool usc_cache_serialize_preprocess_result(
     const PreprocessResult* result,
     uint8_t** out_data,
     size_t* out_size) {
-    static const uint8_t magic[8] = {
-        'U', 'S', 'C', 'P', 'R', 'E', 'P', '5'
-    };
+    uint8_t magic[8] = {'U', 'S', 'C', 'P', 'R', 'E', 'P', '5'};
     if (out_data) *out_data = NULL;
     if (out_size) *out_size = 0;
-    if (!result || !out_data || !out_size || result->snippet_count < 0 ||
+    if (!result || !out_data || !out_size ||
+        !unity_compiler_protocol_platform_count(result->protocol) || result->snippet_count < 0 ||
         (uint32_t)result->snippet_count > USC_PREPROCESS_MAX_COUNT ||
         (result->snippet_count > 0 && !result->snippets) ||
         (result->blob_len > 0 && !result->blob)) {
@@ -1935,24 +1967,27 @@ bool usc_cache_serialize_preprocess_result(
     }
 
     CacheEncoder encoder = {.ok = true};
+    const bool modern = result->protocol == UNITY_COMPILER_PROTOCOL_2022_3;
+    if (modern) {
+        magic[7] = '6';
+    }
     encoder_bytes(&encoder, magic, sizeof(magic));
-    encoder_u32(&encoder, 5U);
+    encoder_u32(&encoder, modern ? 6U : 5U);
     encoder_u32(&encoder, 0U);
     encoder_u32(&encoder, (uint32_t)result->snippet_count);
     encoder_u64(&encoder, (uint64_t)result->blob_len);
     encoder_bytes(&encoder, result->blob, result->blob_len);
     for (int i = 0; i < result->snippet_count && encoder.ok; i++) {
         const PreprocessedSnippet* snippet = &result->snippets[i];
-        if (!snippet->source ||
+        if (!snippet->source || (modern && !snippet->has_contract) ||
+            (snippet->has_contract && snippet->contract.protocol != result->protocol) ||
             (snippet->has_contract &&
-             !unity_compiler_snippet_contract_validate(
-                 &snippet->contract)) ||
+                !unity_compiler_snippet_contract_validate(&snippet->contract)) ||
             (!snippet->has_contract &&
-             (snippet->conditional_requirement_count < 0 ||
-              (uint32_t)snippet->conditional_requirement_count >
-                  USC_PREPROCESS_MAX_COUNT ||
-              (snippet->conditional_requirement_count > 0 &&
-               !snippet->conditional_requirements)))) {
+                (snippet->conditional_requirement_count < 0 ||
+                    (uint32_t)snippet->conditional_requirement_count > USC_PREPROCESS_MAX_COUNT ||
+                    (snippet->conditional_requirement_count > 0 &&
+                        !snippet->conditional_requirements)))) {
             encoder.ok = false;
             break;
         }
@@ -2030,7 +2065,7 @@ static bool decoder_string(CacheDecoder* decoder, char** value) {
     size_t size = (size_t)size64;
     char* string = (char*)malloc(size + 1U);
     if (!string) return false;
-    if (!decoder_bytes(decoder, string, size)) {
+    if (!decoder_bytes(decoder, string, size) || memchr(string, '\0', size)) {
         free(string);
         return false;
     }
@@ -2111,16 +2146,24 @@ static bool decoder_variant_set(
 }
 
 static bool decoder_snippet_contract(
-    CacheDecoder* decoder, SnippetCompileContract* contract) {
-    uint32_t fields[13];
+    CacheDecoder *decoder, SnippetCompileContract *contract, UnityCompilerProtocol protocol) {
+    uint32_t fields[13] = {0};
+    uint64_t flags = 0;
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
-        if (!decoder_u32(decoder, &fields[i])) return false;
+        if (i == 4U && protocol == UNITY_COMPILER_PROTOCOL_2022_3) {
+            if (!decoder_u64(decoder, &flags)) {
+                return false;
+            }
+        } else if (!decoder_u32(decoder, &fields[i])) {
+            return false;
+        }
     }
     contract->snippet_id = (int32_t)fields[0];
     contract->platforms = (int32_t)fields[1];
     contract->quality_variants = (int32_t)fields[2];
     contract->program_types_mask = fields[3];
-    contract->compilation_flags = fields[4];
+    contract->protocol = protocol;
+    contract->compilation_flags = protocol == UNITY_COMPILER_PROTOCOL_2022_3 ? flags : fields[4];
     contract->language = (int32_t)fields[5];
     for (int i = 0; i < UNITY_SNIPPET_SOURCE_HASH_WORD_COUNT; i++) {
         contract->source_hash[i] = fields[6 + i];
@@ -2154,11 +2197,15 @@ static bool decoder_snippet_contract(
         }
         program->compiler_program = (int32_t)compiler_program;
     }
-    if (!decoder_string_array(
-            decoder, &contract->non_stripped_user_keywords,
-            &contract->non_stripped_user_keyword_count, false) ||
-        !decoder_string_array(decoder, &contract->builtin_keywords,
-                              &contract->builtin_keyword_count, false) ||
+    if (!decoder_string_array(decoder,
+            &contract->non_stripped_user_keywords,
+            &contract->non_stripped_user_keyword_count,
+            false) ||
+        (protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+            !decoder_string_array(
+                decoder, &contract->dynamic_keywords, &contract->dynamic_keyword_count, false)) ||
+        !decoder_string_array(
+            decoder, &contract->builtin_keywords, &contract->builtin_keyword_count, false) ||
         !decoder_u64(decoder, &contract->requirements)) {
         return false;
     }
@@ -2215,17 +2262,17 @@ bool usc_cache_deserialize_preprocess_result(
     uint32_t snippet_count = 0;
     uint64_t blob_size64 = 0;
     if (!decoder_bytes(&decoder, stored_magic, sizeof(stored_magic)) ||
-        memcmp(stored_magic, magic, sizeof(magic) - 1U) != 0 ||
-        !decoder_u32(&decoder, &version) || (version != 4U && version != 5U) ||
-        stored_magic[7] != (uint8_t)('0' + version) ||
-        !decoder_u32(&decoder, &reserved) || reserved != 0U ||
-        !decoder_u32(&decoder, &snippet_count) ||
-        snippet_count > USC_PREPROCESS_MAX_COUNT ||
-        !decoder_u64(&decoder, &blob_size64) || blob_size64 > SIZE_MAX ||
-        blob_size64 > decoder.size - decoder.cursor) {
+        memcmp(stored_magic, magic, sizeof(magic) - 1U) != 0 || !decoder_u32(&decoder, &version) ||
+        (version != 4U && version != 5U && version != 6U) ||
+        stored_magic[7] != (uint8_t)('0' + version) || !decoder_u32(&decoder, &reserved) ||
+        reserved != 0U || !decoder_u32(&decoder, &snippet_count) ||
+        snippet_count > USC_PREPROCESS_MAX_COUNT || !decoder_u64(&decoder, &blob_size64) ||
+        blob_size64 > SIZE_MAX || blob_size64 > decoder.size - decoder.cursor) {
         return false;
     }
 
+    out_result->protocol =
+        version == 6U ? UNITY_COMPILER_PROTOCOL_2022_3 : UNITY_COMPILER_PROTOCOL_2021_3;
     if (blob_size64 > 0) {
         out_result->blob = (uint8_t*)malloc((size_t)blob_size64);
         if (!out_result->blob ||
@@ -2255,7 +2302,7 @@ bool usc_cache_deserialize_preprocess_result(
         if (!ok) break;
         if (has_contract) {
             snippet->has_contract = true;
-            ok = decoder_snippet_contract(&decoder, &snippet->contract);
+            ok = decoder_snippet_contract(&decoder, &snippet->contract, out_result->protocol);
             if (ok) {
                 snippet->reqs = snippet->contract.requirements;
                 snippet->language = snippet->contract.language;
@@ -2265,6 +2312,8 @@ bool usc_cache_deserialize_preprocess_result(
                 snippet->conditional_requirement_count =
                     snippet->contract.conditional_requirement_count;
             }
+        } else if (version == 6U) {
+            ok = false;
         } else {
             uint32_t language = 0;
             uint32_t gpu_program_id = 0;
@@ -2300,9 +2349,10 @@ bool usc_cache_deserialize_preprocess_result(
     }
     /* v4 records remain readable as observations with absent dependencies.
      * New request keys cannot replay them as current live cache authority. */
-    if (ok && version == 5U)
+    if (ok && version >= 5U) {
         ok = decoder_dependency_paths(&decoder, &out_result->includes) &&
              decoder_dependency_paths(&decoder, &out_result->probed_paths);
+    }
     ok = ok && decoder.cursor == decoder.size;
     if (!ok) unity_compiler_free_preprocess(out_result);
     return ok;

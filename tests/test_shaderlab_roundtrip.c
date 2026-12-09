@@ -2918,6 +2918,13 @@ static bool build_oracle_variant_key(
                         "D3D11 archive platform index is absent or ambiguous");
         return false;
     }
+    const UnityCompilerSnippetCompileRequest *request = &invocation->request;
+    if (!request->contract || request->contract->protocol != UNITY_COMPILER_PROTOCOL_2021_3 ||
+        request->compiler_flags > UINT32_MAX || request->snippet_flags) {
+        set_owned_error(
+            out_error, "variant-key Editor authority requires the validated 2021 protocol");
+        return false;
+    }
     uint32_t* global_indices = NULL;
     uint32_t* local_indices = NULL;
     if (!copy_keyword_indices(identity->global_keyword_indices,
@@ -2933,8 +2940,6 @@ static bool build_oracle_variant_key(
         return false;
     }
 
-    const UnityCompilerSnippetCompileRequest* request =
-        &invocation->request;
     VariantKeyDescriptor descriptor;
     memset(&descriptor, 0, sizeof(descriptor));
     descriptor.shader_path_id = path_id;
@@ -2973,7 +2978,7 @@ static bool build_oracle_variant_key(
 
     descriptor.compiler.schema_version = 1U;
     descriptor.compiler.build_platform = request->build_platform;
-    descriptor.compiler.compiler_flags = request->compiler_flags;
+    descriptor.compiler.compiler_flags = (uint32_t)request->compiler_flags;
     descriptor.compiler.language = request->contract->language;
     descriptor.compiler.shader_type = request->shader_type;
     descriptor.compiler.request_requirements = request->requirements;

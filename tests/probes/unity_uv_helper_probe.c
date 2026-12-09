@@ -159,8 +159,12 @@ static bool check_state(UnityCompilerBroker *broker, const PreprocessedSnippet *
     UnityUvHelperEvidence evidence;
     const UnityUvHelperStatus status =
         unity_uv_helper_inspect_request(broker, &request, NULL, &expanded, &evidence);
-    printf("language=%d stage=%d stereo=%d flags=%u helper=%s", snippet->contract.language, stage,
-           stereo, request.compiler_flags, unity_uv_helper_status_name(status));
+    printf("language=%d stage=%d stereo=%d flags=%llu helper=%s",
+        snippet->contract.language,
+        stage,
+        stereo,
+        (unsigned long long)request.compiler_flags,
+        unity_uv_helper_status_name(status));
     if (status != UNITY_UV_HELPER_OK || !clean_compile(broker, &request, &candidate) ||
         memcmp(candidate.request_digest, evidence.compile_request_digest, 32))
         goto done;

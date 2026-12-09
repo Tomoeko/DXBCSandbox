@@ -15,8 +15,8 @@ option(DXBCSANDBOX_BUILD_UNITY_BUNDLE_GATE
 option(DXBCSANDBOX_BUILD_UNITY_FINITE_VISUAL_GATE
        "Build the isolated finite Unity pixel-observation gate" ON)
 
-# This UnityShaderCompiler backend is specifically the macOS 2021.3 protocol
-# launcher: in addition to POSIX sockets/threads it resolves an app bundle,
+# This UnityShaderCompiler backend launches the validated macOS protocols
+# (2021.3, plus the 2022.3 graphics surface): in addition to POSIX sockets/threads it resolves an app bundle,
 # dylibs, and DYLD_LIBRARY_PATH.  Do not advertise it on another UNIX merely
 # because that host has pthreads; other hosts need a separately validated
 # launcher backend.
@@ -30,7 +30,7 @@ if(APPLE)
 endif()
 
 option(DXBCSANDBOX_BUILD_UNITY_COMPILER
-       "Build the optional macOS UnityShaderCompiler 2021.3 protocol backend"
+       "Build the optional macOS UnityShaderCompiler protocol backend"
        ${_dxbc_unity_default})
 option(DXBCSANDBOX_BUILD_UNITY_ORACLE
        "Build the compiler-backed ShaderLab/oracle verifier"

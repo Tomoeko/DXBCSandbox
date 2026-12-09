@@ -403,6 +403,88 @@ static int fake_compute_preprocess_response(int fd, const char* source) {
     (void)fake_write_u32(fd, 32U); return 1;
 }
 
+static int fake_modern_exchange(int fd, const char *command) {
+    if (strcmp(command, "preprocess") == 0) {
+        char *source = fake_read_string(fd);
+        char *directory = fake_read_string(fd);
+        char *name = fake_read_string(fd);
+        uint32_t value = 0;
+        int valid = source && directory && name && fake_read_u32(fd, &value) && value == 0 &&
+                    fake_read_u32(fd, &value) && value == 19 && fake_read_u32(fd, &value) &&
+                    value == FAKE_SESSION_VALID_APIS && fake_read_string_array(fd) &&
+                    fake_read_string_array(fd);
+        free(directory);
+        free(name);
+        if (!valid) {
+            free(source);
+            return 0;
+        }
+        const char *header = "snip: 71 -1 0 3 18446744073709551615 3 11 12 13 14 1 0 0";
+        if (strcmp(source, "modern-negative") == 0) {
+            header = "snip: 71 -1 0 3 -1 3 11 12 13 14 1 0 0";
+        }
+        if (strcmp(source, "modern-overflow") == 0) {
+            header = "snip: 71 -1 0 3 18446744073709551616 3 11 12 13 14 1 0 0";
+        }
+        valid = fake_write_string(fd, header) && fake_write_string(fd, "modern source") &&
+                fake_write_string(fd, "includes: 0") && fake_write_string(fd, "filepaths: 0");
+        const char *families[] = {"keywordsUserGlobal", "keywordsUserLocal", "keywordsBuiltin"};
+        for (int program = 0; program < 2 && valid; ++program) {
+            for (size_t family = 0; family < 3 && valid; ++family) {
+                char line[128];
+                snprintf(line, sizeof(line), "%s: 71 %d 0", families[family], program);
+                valid = fake_write_string(fd, line);
+            }
+        }
+        valid = valid && fake_write_string(fd, "keywordsEnd: 71") &&
+                fake_write_string(fd, "GLOBAL_OPTION DYNAMIC_OPTION");
+        if (strcmp(source, "modern-nul-dynamic") == 0) {
+            const char bad[] = "DYNAMIC_OPTION\0HIDDEN_OPTION";
+            valid = valid && fake_write_buffer(fd, bad, sizeof(bad) - 1);
+        } else {
+            valid = valid && fake_write_string(fd, "DYNAMIC_OPTION");
+        }
+        if (strcmp(source, "modern-truncated") == 0) {
+            free(source);
+            return 0;
+        }
+        valid = valid && fake_write_string(fd, "BUILTIN_OPTION") &&
+                fake_write_u64(fd, UINT64_C(0x10001)) && fake_write_i32(fd, 1) &&
+                fake_write_string(fd, "EXTRA_OPTION") &&
+                fake_write_u64(fd, UINT64_C(0x100000003)) &&
+                fake_write_string(fd, "shader: 1 0 0") && fake_write_buffer(fd, "modern", 6);
+        free(source);
+        return valid;
+    }
+    if (strcmp(command, "compileSnippet") == 0) {
+        char *source = fake_read_string(fd);
+        char *directory = fake_read_string(fd);
+        char *basename = fake_read_string(fd);
+        char *pass = fake_read_string(fd);
+        uint32_t value = 0;
+        uint64_t flags = 0, requirements = 0;
+        int32_t scalar = 0;
+        int valid =
+            source && directory && basename && pass && fake_read_u32(fd, &value) && value == 0 &&
+            fake_read_u32(fd, &value) && value == 0 && fake_read_u32(fd, &value) && value == 19 &&
+            fake_read_i32(fd, &scalar) && scalar == 0 && fake_read_string_array(fd) &&
+            fake_read_string_array(fd) && fake_read_string_array(fd) && fake_read_u32(fd, &value) &&
+            (value == 0x91827364U || value == 0x91827365U) && fake_read_u64(fd, &flags) &&
+            (flags == UINT64_C(0x100009000) || flags == UINT64_C(0x200009000)) &&
+            fake_read_i32(fd, &scalar) && scalar == 3 && fake_read_i32(fd, &scalar) &&
+            scalar == 1 && fake_read_i32(fd, &scalar) && scalar == 4 &&
+            fake_read_u64(fd, &requirements) && requirements == UINT64_C(0x10001) &&
+            fake_read_i32(fd, &scalar) && scalar == 3 && fake_read_i32(fd, &scalar) && scalar == 1;
+        free(source);
+        free(directory);
+        free(basename);
+        free(pass);
+        return valid && fake_write_string(fd, "shader: 1") && fake_write_i32(fd, 17) &&
+               fake_write_buffer(fd, "modern compiled", 15);
+    }
+    return 0;
+}
+
 static int run_fake_compiler(
     const char* unity_contents_path, const char* port_text) {
     char* end = NULL;
@@ -457,6 +539,15 @@ static int run_fake_compiler(
             free(command);
             if (ignore_shutdown) sleep(5);
             break;
+        }
+        const char *mode = getenv("DXBC_USC_FAKE_INIT_MODE");
+        if (mode && strncmp(mode, "2022-", 5U) == 0) {
+            const int valid = fake_modern_exchange(fd, command);
+            free(command);
+            if (!valid) {
+                break;
+            }
+            continue;
         }
         if (strcmp(command, "disassembleShader") == 0) {
             free(command);
@@ -1403,6 +1494,165 @@ static int verify_compute_preprocess_transport(UnityCompilerChannel* channel, co
     unity_compiler_compute_preprocess_response_free(response);
     response = NULL;
     CHECK(unsetenv("DXBC_USC_CACHE_ONLY") == 0);
+    return 0;
+}
+
+static int verify_modern_transport(const char *root, const char *includes) {
+    char cache[] = "/tmp/dxbc-modern-cache.XXXXXX";
+    CHECK(mkdtemp(cache));
+    CHECK(setenv("DXBC_USC_CACHE_DIR", cache, 1) == 0);
+    CHECK(setenv("DXBC_USC_FAKE_INIT_MODE", "2022-complete", 1) == 0);
+    UnityCompilerChannel channel;
+    CHECK(unity_compiler_start_profiled(
+        &channel, root, includes, UNITY_COMPILER_PROTOCOL_2022_3, true));
+    CHECK(!channel.process_id && channel.session_protocol == UNITY_COMPILER_PROTOCOL_2022_3);
+    UnityCompilerShaderPreprocessRequest pp = {.source = "modern-controlled",
+        .source_directory = root,
+        .shader_name = "Modern.shader",
+        .caching_preprocessor = true,
+        .build_platform = 19,
+        .valid_apis = FAKE_SESSION_VALID_APIS};
+    UnityCompilerPreprocessResponse response;
+    CHECK(unity_compiler_preprocess_contract_response(&channel, &pp, &response));
+    CHECK(response.status.compiler_success && !response.status.from_cache &&
+          response.result.snippet_count == 1);
+    CHECK(response.result.protocol == UNITY_COMPILER_PROTOCOL_2022_3);
+    SnippetCompileContract contract = {0};
+    CHECK(unity_compiler_snippet_contract_copy(&contract, &response.result.snippets[0].contract));
+    CHECK(contract.protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+          contract.compilation_flags == UINT64_MAX);
+    CHECK(contract.dynamic_keyword_count == 1 &&
+          strcmp(contract.dynamic_keywords[0], "DYNAMIC_OPTION") == 0);
+    uint8_t *payload = NULL;
+    size_t size = 0;
+    CHECK(unity_compiler_serialize_preprocess_result(&response.result, &payload, &size));
+    CHECK(size > 12 && memcmp(payload, "USCPREP6", 8) == 0);
+    PreprocessResult decoded;
+    CHECK(unity_compiler_deserialize_preprocess_result(payload, size, &decoded));
+    CHECK(decoded.protocol == UNITY_COMPILER_PROTOCOL_2022_3 &&
+          decoded.snippets[0].contract.compilation_flags == UINT64_MAX &&
+          strcmp(decoded.snippets[0].contract.dynamic_keywords[0], "DYNAMIC_OPTION") == 0);
+    unity_compiler_free_preprocess(&decoded);
+    for (size_t cut = 0; cut < size; ++cut) {
+        CHECK(!unity_compiler_deserialize_preprocess_result(payload, cut, &decoded));
+    }
+    bool found_dynamic = false;
+    for (size_t at = 0; at + strlen("DYNAMIC_OPTION") <= size; ++at) {
+        if (!memcmp(payload + at, "DYNAMIC_OPTION", strlen("DYNAMIC_OPTION"))) {
+            const uint8_t original = payload[at];
+            payload[at] = 0;
+            CHECK(!unity_compiler_deserialize_preprocess_result(payload, size, &decoded));
+            payload[at] = original;
+            found_dynamic = true;
+            break;
+        }
+    }
+    CHECK(found_dynamic);
+    free(payload);
+    unity_compiler_preprocess_response_free(&response);
+    CHECK(unity_compiler_preprocess_contract_response(&channel, &pp, &response));
+    CHECK(response.status.compiler_success && response.status.from_cache &&
+          response.result.protocol == UNITY_COMPILER_PROTOCOL_2022_3);
+    unity_compiler_preprocess_response_free(&response);
+    UnityCompilerSnippetCompileRequest request = {.snippet_source = "modern source",
+        .source_directory = root,
+        .source_basename = "Modern.shader",
+        .pass_name = "",
+        .caching_preprocessor = true,
+        .build_platform = 19,
+        .compiler_flags = UINT64_C(0x100009000),
+        .shader_type = 1,
+        .platform = 4,
+        .requirements = UINT64_C(0x10001),
+        .program_mask = 3,
+        .program_start = 1,
+        .contract = &contract,
+        .snippet_flags = 0x91827364U};
+    UnityCompilerBinaryResponse binary;
+    uint8_t baseline[32];
+    for (int warm = 0; warm < 2; ++warm) {
+        CHECK(unity_compiler_compile_contract_response(&channel, &request, &binary));
+        CHECK(binary.status.compiler_success && binary.status.from_cache == (warm != 0) &&
+              binary.size == 15 && memcmp(binary.data, "modern compiled", 15) == 0);
+        UnityCompilerToolchainProvenance provenance;
+        CHECK(unity_compiler_get_request_provenance(
+            &channel, root, request.snippet_source, &provenance));
+        const UnityCompilerOfflineAuthority authority = {
+            provenance.compiler_fingerprint, provenance.environment_fingerprint};
+        uint8_t *transcript = NULL;
+        size_t transcript_size = 0;
+        uint8_t offline_digest[32];
+        CHECK(unity_compiler_serialize_compile_request_with_authority(
+            &request, &authority, &transcript, &transcript_size, offline_digest));
+        CHECK(!memcmp(offline_digest, binary.request_digest, 32));
+        free(transcript);
+        if (!warm) {
+            memcpy(baseline, binary.request_digest, 32);
+        } else {
+            CHECK(!memcmp(baseline, binary.request_digest, 32));
+        }
+        unity_compiler_binary_response_free(&binary);
+    }
+    request.compiler_flags = UINT64_C(0x200009000);
+    CHECK(unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(!binary.status.from_cache && memcmp(baseline, binary.request_digest, 32));
+    unity_compiler_binary_response_free(&binary);
+    request.compiler_flags = UINT64_C(0x100009000);
+    request.snippet_flags++;
+    CHECK(unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(!binary.status.from_cache && memcmp(baseline, binary.request_digest, 32));
+    unity_compiler_binary_response_free(&binary);
+    request.snippet_flags--;
+    char *saved = contract.dynamic_keywords[0];
+    contract.dynamic_keywords[0] = strdup("OTHER_DYNAMIC_OPTION");
+    CHECK(contract.dynamic_keywords[0]);
+    CHECK(unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(!binary.status.from_cache && memcmp(baseline, binary.request_digest, 32));
+    unity_compiler_binary_response_free(&binary);
+    free(contract.dynamic_keywords[0]);
+    contract.dynamic_keywords[0] = saved;
+    request.caching_preprocessor = false;
+    CHECK(!unity_compiler_compile_contract_response(&channel, &request, &binary));
+    request.caching_preprocessor = true;
+    CHECK(!unity_compiler_compile_response(
+        &channel, "legacy", "Modern", 1, 4, 0, NULL, 0, NULL, 0, &binary));
+    UnityCompilerTextResponse text;
+    CHECK(!unity_compiler_disassemble_response(&channel, "Modern", 4, 1, NULL, 0, &text));
+    UnityCompilerComputeKernelRequest compute = {0};
+    CHECK(!unity_compiler_compile_compute_response(&channel, &compute, &binary));
+    unity_compiler_shutdown(&channel);
+    CHECK(unity_compiler_start_profiled(
+        &channel, root, includes, UNITY_COMPILER_PROTOCOL_2022_3, true));
+    CHECK(setenv("DXBC_USC_CACHE_ONLY", "1", 1) == 0);
+    CHECK(unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(binary.status.compiler_success && binary.status.from_cache && !channel.process_id);
+    unity_compiler_binary_response_free(&binary);
+    CHECK(unsetenv("DXBC_USC_CACHE_ONLY") == 0);
+    const char *malformed[] = {
+        "modern-negative", "modern-overflow", "modern-truncated", "modern-nul-dynamic"};
+    for (size_t i = 0; i < sizeof(malformed) / sizeof(malformed[0]); ++i) {
+        pp.source = malformed[i];
+        CHECK(!unity_compiler_preprocess_contract_response(&channel, &pp, &response));
+        CHECK(!channel.process_id && !response.result.snippet_count);
+    }
+    unity_compiler_shutdown(&channel);
+    CHECK(unity_compiler_start_lazy(&channel, root, includes));
+    CHECK(!unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(!channel.process_id);
+    SnippetCompileContract legacy = {0};
+    request.contract = &legacy;
+    request.snippet_flags = 0;
+    request.compiler_flags = UINT64_C(1) << 40;
+    CHECK(!unity_compiler_compile_contract_response(&channel, &request, &binary));
+    request.compiler_flags = 0;
+    request.snippet_flags = 1;
+    CHECK(!unity_compiler_compile_contract_response(&channel, &request, &binary));
+    CHECK(!channel.process_id);
+    unity_compiler_shutdown(&channel);
+    unity_compiler_snippet_contract_free(&contract);
+    CHECK(unsetenv("DXBC_USC_CACHE_DIR") == 0);
+    CHECK(unsetenv("DXBC_USC_FAKE_INIT_MODE") == 0);
+    remove_tree(cache);
     return 0;
 }
 
@@ -2867,6 +3117,8 @@ int main(int argc, char** argv) {
     CHECK(!unity_compiler_capture_protocol_session(
         temporary_dir, builtin_includes, UNITY_COMPILER_PROTOCOL_2022_3, &protocol_capture));
     CHECK(unsetenv("DXBC_USC_CACHE_ONLY") == 0);
+
+    CHECK(verify_modern_transport(temporary_dir, builtin_includes) == 0);
 
     /* The incomplete legacy preprocess wrapper must take validApis from the
      * live initializeCompiler record, never from the historical literal. */

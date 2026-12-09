@@ -106,6 +106,10 @@ if(DXBCSANDBOX_BUILD_UNITY_COMPILER)
     target_link_libraries(unity_uv_helper_probe PRIVATE
         unity_compiler_support dxbc_build_options)
 
+    add_executable(unity_graphics_2022_probe tests/probes/graphics_protocol_2022_probe.c)
+    target_link_libraries(unity_graphics_2022_probe PRIVATE
+        unity_compiler_support dxbc_build_options)
+
     # Manual target-only HULL inverse and selected-native container comparison.
     add_executable(hull_source_probe tests/probes/hull_source_probe.c)
     target_include_directories(hull_source_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

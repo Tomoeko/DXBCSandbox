@@ -8,25 +8,9 @@
 #include <stddef.h>
 #include <sys/types.h>
 #include "compiler/unity_compute_preprocess.h"
+#include "compiler/unity_compiler_protocol.h"
 
 struct UscCacheToolchainLease;
-
-/* Unity 2021.3 initializeCompiler returns one availability mask followed by
- * exactly 25 ordered platform records.  The mask is a signed protocol Int in
- * Unity, but retaining its raw bits avoids losing the seven reserved high
- * bits (which this pinned implementation leaves set). */
-#define UNITY_COMPILER_PLATFORM_COUNT 25U
-#define UNITY_COMPILER_PLATFORM_MASK UINT32_C(0x01ffffff)
-#define UNITY_COMPILER_MAX_PLATFORM_COUNT 26U
-
-typedef enum {
-    UNITY_COMPILER_PROTOCOL_2021_3 = 0,
-    UNITY_COMPILER_PROTOCOL_2022_3,
-} UnityCompilerProtocol;
-
-/* Zero for an unsupported protocol. The existing count/mask constants retain
- * their 2021 meaning; a platform mask never selects a protocol implicitly. */
-size_t unity_compiler_protocol_platform_count(UnityCompilerProtocol protocol);
 
 typedef struct {
     uint64_t supported_features;
@@ -47,8 +31,7 @@ typedef struct {
 
 /* One initializeCompiler capture with explicit framing. Always shuts down its
  * private process and clears output on failure. Cache-only mode forbids it.
- * The 2022 profile currently captures capabilities only; this does not admit
- * 2022 preprocessing, compilation, cache replay, or runtime verification. */
+ * Session capabilities alone do not establish shader or runtime behavior. */
 bool unity_compiler_capture_protocol_session(const char *project_root,
     const char *includes_dir,
     UnityCompilerProtocol protocol,
@@ -101,7 +84,7 @@ typedef struct {
     bool session_capabilities_failed;
     uint32_t expected_valid_apis;
     bool expected_valid_apis_ready;
-    /* Owned by protocol-session capture; normal channels remain 2021. */
+    /* Set at configuration and retained across process recycling. */
     UnityCompilerProtocol session_protocol;
     struct UscCacheToolchainLease* cache_toolchain_lease;
     struct UscCacheToolchainLease* cache_source_lease;
@@ -261,10 +244,11 @@ typedef struct {
 } SnippetProgramKeywordVariants;
 
 /*
- * Lossless metadata emitted by Unity 2021.3's preprocess protocol for one
+ * Lossless metadata emitted by the selected preprocess protocol for one
  * `snip:` / `keywordsEnd:` pair.  The `snip:` header contains exactly 13
- * signed decimal 32-bit tokens in this order: the first six scalar fields,
- * four source-hash words, then the final three scalar fields below.
+ * tokens in this order: the first six scalar fields,
+ * four source-hash words, then the final three scalar fields below. Tokens
+ * are signed 32-bit, except unsigned 64-bit compilation flags in 2022.
  *
  * The keyword arrays retain the order sent by Unity.  All pointers are owned
  * by the contract and are managed by the init/copy/free helpers.
@@ -274,7 +258,7 @@ typedef struct SnippetCompileContract {
     int32_t platforms;
     int32_t quality_variants;
     uint32_t program_types_mask;
-    uint32_t compilation_flags;
+    uint64_t compilation_flags;
     int32_t language;
     uint32_t source_hash[UNITY_SNIPPET_SOURCE_HASH_WORD_COUNT];
     int32_t start_line;
@@ -293,6 +277,11 @@ typedef struct SnippetCompileContract {
     uint64_t requirements;
     ConditionalShaderRequirement* conditional_requirements;
     int conditional_requirement_count;
+    UnityCompilerProtocol protocol;
+    /* The additional 2022 universe describes dynamic branching. Global and
+     * local static keywords both remain in non_stripped_user_keywords. */
+    char **dynamic_keywords;
+    int dynamic_keyword_count;
 } SnippetCompileContract;
 
 void unity_compiler_snippet_contract_init(SnippetCompileContract* contract);
@@ -308,11 +297,21 @@ bool unity_compiler_snippet_contract_parse_header(
     const char* header,
     SnippetCompileContract* contract);
 
-/* Parse the two space-joined keyword lines sent after `keywordsEnd:`. */
+/* The 2022 header uses unsigned 64-bit compilation flags. Legacy parsing
+ * retains signed 32-bit token semantics, including their original raw bits. */
+bool unity_compiler_snippet_contract_parse_header_for_protocol(
+    const char *header, UnityCompilerProtocol protocol, SnippetCompileContract *contract);
+
+/* Parse the two legacy or three 2022 space-joined keyword universe lines. */
 bool unity_compiler_snippet_contract_set_keyword_lines(
     SnippetCompileContract* contract,
     const char* non_stripped_user_keywords,
     const char* builtin_keywords);
+
+bool unity_compiler_snippet_contract_set_keyword_lines_2022(SnippetCompileContract *contract,
+    const char *user_keywords,
+    const char *dynamic_keywords,
+    const char *builtin);
 
 /* Copies a complete ordered keyword-family response record. */
 bool unity_compiler_snippet_contract_set_variant_combinations(
@@ -368,6 +367,7 @@ typedef struct PreprocessResult {
     size_t blob_len;
     UnityCompilerDependencyPaths includes;
     UnityCompilerDependencyPaths probed_paths;
+    UnityCompilerProtocol protocol;
 } PreprocessResult;
 
 typedef struct UnityCompilerPreprocessResponse {
@@ -411,6 +411,16 @@ bool unity_compiler_start(UnityCompilerChannel* channel, const char* project_roo
 bool unity_compiler_start_lazy(
     UnityCompilerChannel* channel, const char* project_root,
     const char* includes_dir);
+
+/* Explicit 2022 graphics protocol: preprocess and contract-based
+ * compileSnippet only. Legacy starts retain the complete 2021 protocol.
+ * Compute, disassembly and compatibility compile wrappers fail closed for
+ * 2022 until their own wire contracts are validated. */
+bool unity_compiler_start_profiled(UnityCompilerChannel *channel,
+    const char *project_root,
+    const char *includes_dir,
+    UnityCompilerProtocol protocol,
+    bool lazy_start);
 
 /* Strict helpers for the typed initializeCompiler response.  `valid_apis` is
  * precisely the low 25 bits of the returned mask; high bits are protocol
@@ -564,13 +574,16 @@ typedef struct {
     int user_keyword_count;
     char** disabled_keywords;
     int disabled_keyword_count;
-    uint32_t compiler_flags;
+    uint64_t compiler_flags;
     int32_t shader_type;
     int32_t platform;
     uint64_t requirements;
     int32_t program_mask;
     int32_t program_start;
     const SnippetCompileContract* contract;
+    /* Raw UInt32 preceding UInt64 compiler flags in the 2022 wire request.
+     * Must be zero for 2021. Never derive it from shader/material names. */
+    uint32_t snippet_flags;
 } UnityCompilerSnippetCompileRequest;
 
 typedef struct UnityCompilerBinaryResponse {

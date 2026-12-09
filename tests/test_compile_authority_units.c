@@ -453,6 +453,10 @@ static int test_fail_closed_and_strong_guarantee(void) {
     UnityCompileAuthority output;
     CHECK(initialize_sentinel(&output));
 
+    contract.protocol = UNITY_COMPILER_PROTOCOL_2022_3;
+    CHECK(expect_failure_unchanged(&input, UNITY_COMPILE_AUTHORITY_UNSUPPORTED_PROTOCOL, &output));
+    contract.protocol = UNITY_COMPILER_PROTOCOL_2021_3;
+
     CHECK(expect_failure_unchanged(
         &input, UNITY_COMPILE_AUTHORITY_MISSING_VARIANT_FAMILIES, &output));
     CHECK(set_complete_empty_families(&contract, 0));
