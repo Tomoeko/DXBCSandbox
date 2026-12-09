@@ -632,16 +632,24 @@ static int verify_screen_position_depth_consumer(void) {
     return 0;
 }
 
-static int verify_dynamic_screen_position_inverse(void) {
-    for (int mutation = 0; mutation < 8; ++mutation) {
+static int verify_dynamic_screen_position_inverse(bool additive) {
+    for (int mutation = 0; mutation < (additive ? 14 : 8); ++mutation) {
         USILProgram program;
         USILInstruction instructions[16];
         init_screen_program(&program, instructions, SCREEN_COMBINED, false, false);
+        if (additive) {
+            const DXBCOperand row = instructions[0].operands[1];
+            instructions[0].opcode = USIL_OP_ADD;
+            instructions[0].operand_count = 3;
+            instructions[0].operands[1] = instructions[0].operands[3];
+            instructions[0].operands[2] = row;
+        }
+        DXBCOperand *matrix = &instructions[0].operands[additive ? 2 : 1];
         DXBCOperand relative;
         init_register_operand(&relative, OPERAND_TYPE_TEMP, 0);
         set_replicate(&relative, 0);
-        instructions[0].operands[1].rel_op1 = &relative;
-        instructions[0].operands[1].index_representations[1] = 3;
+        matrix->rel_op1 = &relative;
+        matrix->index_representations[1] = 3;
         if (mutation == 1) {
             relative.has_neg = true;
         }
@@ -659,13 +667,52 @@ static int verify_dynamic_screen_position_inverse(void) {
             relative.min_precision = 1;
         }
         if (mutation == 6) {
-            instructions[0].operands[1].rel_op0 = &relative;
+            matrix->rel_op0 = &relative;
         }
         if (mutation == 7) {
-            instructions[0].operands[1].index_representations[1] = 0;
+            matrix->index_representations[1] = 0;
+        }
+        if (mutation == 8) {
+            init_register_operand(&relative, OPERAND_TYPE_TEMP, program.temp_count);
+            set_replicate(&relative, 0);
+        }
+        if (mutation == 9) {
+            relative.extended_token_count = 1;
+        }
+        if (mutation == 10) {
+            matrix->index_values[1] += 1;
+        }
+        if (mutation == 11) {
+            matrix->index_representations[0] = 1;
+        }
+        if (mutation == 12) {
+            relative.index_has_immediate[0] = false;
+        }
+        if (mutation == 13) {
+            matrix->rel_op2 = &relative;
         }
         int screen = -1;
         CHECK(hlsl_compiler_screen_position_matches(&program, 0, &screen) == (mutation == 0));
+    }
+    if (additive) {
+        for (int reg = 0; reg < 6; ++reg) {
+            for (int lane = 0; lane < 4; ++lane) {
+                USILProgram program;
+                USILInstruction instructions[16];
+                init_screen_program(&program, instructions, SCREEN_COMBINED, false, false);
+                const DXBCOperand row = instructions[0].operands[1];
+                instructions[0].opcode = USIL_OP_ADD;
+                instructions[0].operand_count = 3;
+                instructions[0].operands[1] = instructions[0].operands[3];
+                instructions[0].operands[2] = row;
+                DXBCOperand relative;
+                init_register_operand(&relative, OPERAND_TYPE_TEMP, reg);
+                set_replicate(&relative, lane);
+                instructions[0].operands[2].rel_op1 = &relative;
+                instructions[0].operands[2].index_representations[1] = 3;
+                CHECK(hlsl_compiler_screen_position_matches(&program, 0, NULL));
+            }
+        }
     }
     return 0;
 }
@@ -6592,7 +6639,8 @@ int main(void) {
     CHECK(verify_screen_position_inverses_are_mutation_safe() == 0);
     CHECK(verify_add_screen_position_inverse() == 0);
     CHECK(verify_screen_position_depth_consumer() == 0);
-    CHECK(verify_dynamic_screen_position_inverse() == 0);
+    CHECK(verify_dynamic_screen_position_inverse(false) == 0);
+    CHECK(verify_dynamic_screen_position_inverse(true) == 0);
     CHECK(verify_stereo_screen_position_inverse() == 0);
     CHECK(verify_scratch_stereo_screen_inverse() == 0);
     CHECK(verify_split_stereo_screen_inverse() == 0);

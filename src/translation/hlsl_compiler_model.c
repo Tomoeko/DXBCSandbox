@@ -1938,7 +1938,7 @@ static bool compiler_screen_sequence_matches(const USILProgram *program,
 
 /* The screen-position inverse consumes a cbuffer row before writing clip.
  * A scalar temporary may select that row dynamically, including from the
- * same register overwritten by the MAD. Formatting reads the original row
+ * same register overwritten by the producer. Formatting reads the original row
  * expression first; the existing proof owns all later clip-value uses. */
 static bool compiler_screen_matrix_row(const DXBCOperand *operand) {
     if (!operand) {
@@ -2017,14 +2017,25 @@ static bool compiler_screen_position_matches(const USILProgram *program,
             return false;
         }
         for (int operand = 0; operand < clip->operand_count; ++operand) {
-            if (!hlsl_scalar_modifier(&clip->operands[operand], 0)) {
+            DXBCOperand value = clip->operands[operand];
+            if (operand == 2) {
+                value.rel_op1 = NULL;
+            }
+            if (!hlsl_scalar_modifier(&value, 0)) {
                 return false;
             }
         }
         const DXBCOperand *uniform = &clip->operands[2];
+        const DXBCOperand *relative = uniform->rel_op1;
+        if (relative && (!compiler_screen_matrix_row(uniform) ||
+                            !compiler_static_register_operand(program, relative) ||
+                            uniform->index_values[1] != (uint32_t)uniform->rel_offset0)) {
+            return false;
+        }
         if (uniform->register_index < 0 ||
             uniform->index_values[0] != (unsigned)uniform->register_index ||
-            uniform->index_representations[0] || uniform->index_representations[1] ||
+            uniform->index_representations[0] ||
+            uniform->index_representations[1] != (relative ? 3 : 0) ||
             !compiler_static_register_operand(program, &clip->operands[0]) ||
             !compiler_static_register_operand(program, &clip->operands[1]) ||
             !compiler_static_register_operand(program, &copy->operands[0]) ||
