@@ -1241,6 +1241,9 @@ bool hlsl_compiler_stereo_screen_position_matches(const USILProgram *program, in
 bool hlsl_compiler_scratch_stereo_screen_position_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_split_stereo_screen_position_matches(const USILProgram *program, int instruction);
 bool hlsl_compiler_paired_screen_position_matches(const USILProgram *program, int instruction);
+/* Four-instruction projection with independent dead scratch lanes, current
+ * vertex CFG/SSA, and complete ordinary recompile-mode ownership. */
+bool hlsl_compiler_single_screen_position_matches(HLSLEmitterContext *ctx, int instruction);
 /* On success, the optional output receives the later projection MUL index.
  * A rejected candidate leaves it unchanged. */
 bool hlsl_compiler_interleaved_paired_screen_position_matches(
