@@ -19,6 +19,8 @@ bool hlsl_scalar_value(
     HLSLEmitterContext *ctx, int instruction, int operand, int lane, HLSLScalarValue *value);
 bool hlsl_scalar_equal(const HLSLScalarValue *left, const HLSLScalarValue *right);
 bool hlsl_scalar_register(HLSLEmitterContext *ctx, const DXBCOperand *operand);
+/* Plain, fixed-address cbuffer operand with consistent decoded index metadata. */
+bool hlsl_scalar_fixed_cbuffer(const DXBCOperand *operand);
 int hlsl_scalar_variable(const HLSLEmitterContext *ctx, int instruction, int operand, int lane);
 /* Parsed PS4/PS5, bounded current analysis and ordinary candidate emission.
  * Excludes callbacks and evidence modes whose inventories cannot own a lift. */

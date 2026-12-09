@@ -5557,7 +5557,12 @@ bool build_d3dcompiler_model(HLSLEmitterContext *ctx) {
     if (ctx->saved_mul_id && ctx->saved_mul_is_definition &&
         ctx->saved_mul_reverse_definition)
         detect_reused_multiply_expressions(ctx);
-    return analyze_d3dcompiler_model(ctx);
+    if (!analyze_d3dcompiler_model(ctx)) {
+        return false;
+    }
+    hlsl_detect_shared_fragment_products(ctx);
+    hlsl_detect_response_operand_order(ctx);
+    return true;
 }
 
 /* Unity's selected D3D compiler can reorder ADD of two lanes of the same

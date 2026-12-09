@@ -436,6 +436,7 @@ typedef struct HLSLEmitterContext {
     int* saved_mul_id;
     bool* saved_mul_is_definition;
     bool* saved_mul_reverse_definition;
+    unsigned short *saved_mul_components;
     int saved_mul_count;
     SurfaceTangentFrameInfo surface_tangent_frame;
     IndexedFaceBasisInfo indexed_face_basis;
@@ -455,6 +456,7 @@ typedef struct HLSLEmitterContext {
     struct HLSLThresholdMaskPlan *threshold_mask_plan;
     struct HLSLNormalScalePlan *normal_scale_plan;
     struct HLSLUniformProductPlan *uniform_product_plan;
+    struct HLSLBranchVectorPlan *branch_vector_plan;
     struct HLSLBitfieldSumPlan *bitfield_sum_plan;
     struct HLSLPolarPlan *polar_plan;
     struct HLSLCubicColorPlan *cubic_color_plan;
@@ -990,6 +992,8 @@ void detect_signed_modulo_pattern(HLSLEmitterContext* ctx);
 void detect_loop_patterns(HLSLEmitterContext* ctx);
 void detect_cross_product_patterns(HLSLEmitterContext* ctx);
 void detect_reused_multiply_expressions(HLSLEmitterContext* ctx);
+void hlsl_detect_shared_fragment_products(HLSLEmitterContext *ctx);
+void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx);
 void detect_surface_tangent_frame(HLSLEmitterContext* ctx);
 void detect_indexed_face_basis(HLSLEmitterContext* ctx);
 bool build_component_provenance(HLSLEmitterContext* ctx);

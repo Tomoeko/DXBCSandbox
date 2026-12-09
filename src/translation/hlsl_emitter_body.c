@@ -6,6 +6,7 @@
 #include "hlsl_threshold_mask.h"
 #include "hlsl_normal_scale.h"
 #include "hlsl_uniform_product.h"
+#include "hlsl_branch_vector.h"
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_dot_pair.h"
@@ -2357,6 +2358,14 @@ void emit_instructions(HLSLEmitterContext* ctx) {
         return;
     }
     if (uniform_product > 0)
+        continue;
+    const int branch_vector = hlsl_branch_vector_instruction(ctx, i);
+    if (branch_vector < 0) {
+        hlsl_emit_fail_instruction(
+            ctx, HLSL_EMIT_STATUS_UNSUPPORTED, HLSL_EMIT_REASON_LOWERING_FAILED, i, -1);
+        return;
+    }
+    if (branch_vector > 0)
         continue;
     const int normal_scale = hlsl_normal_scale_instruction(ctx, i);
     if (normal_scale < 0) {

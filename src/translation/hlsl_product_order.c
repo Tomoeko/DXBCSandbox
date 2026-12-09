@@ -2,6 +2,7 @@
 
 #include "hlsl_product_order.h"
 #include "hlsl_cross_product.h"
+#include "hlsl_normal_scale.h"
 #include "hlsl_scalar_value.h"
 #include "translation/usil_validation.h"
 
@@ -4131,4 +4132,36 @@ bool hlsl_product_order_reverses_elliptic(HLSLEmitterContext *ctx, int index) {
         }
     }
     return false;
+}
+
+bool hlsl_product_order_multiply_sources(HLSLEmitterContext *ctx, int index, bool *reverse) {
+    if (!reverse) {
+        return false;
+    }
+    bool handled = false;
+    if (hlsl_product_order_preserves_shared(ctx, index) ||
+        hlsl_product_order_preserves_normal_sum(ctx, index)) {
+        *reverse = false;
+        handled = true;
+    }
+    if (hlsl_normal_unpack_reverses_product(ctx, index) ||
+        hlsl_product_order_reverses_clamp(ctx, index) ||
+        hlsl_product_order_reverses_final_blend(ctx, index) ||
+        hlsl_product_order_reverses_color_carrier(ctx, index) ||
+        hlsl_product_order_reverses_packed_sample(ctx, index) ||
+        hlsl_product_order_reverses_buffer_blend_product(ctx, index) ||
+        hlsl_product_order_reverses_packed_blend_product(ctx, index) ||
+        hlsl_product_order_reverses_light_product(ctx, index) ||
+        hlsl_product_order_reverses_difference_product(ctx, index) ||
+        hlsl_product_order_reverses_light_scale(ctx, index) ||
+        hlsl_product_order_reverses_paired_response(ctx, index) ||
+        hlsl_product_order_reverses_mode_blend(ctx, index) ||
+        hlsl_product_order_reverses_directional_response(ctx, index) ||
+        hlsl_product_order_reverses_packed_color_response(ctx, index) ||
+        hlsl_product_order_reverses_elliptic(ctx, index)) {
+        *reverse = true;
+        handled = true;
+    }
+    handled |= hlsl_product_order_shared_mad_sources(ctx, index, reverse);
+    return handled;
 }

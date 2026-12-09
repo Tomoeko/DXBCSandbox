@@ -326,28 +326,7 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
           break;
         }
         bool swap = compiler_model_swaps_binary_operands(ctx, i);
-        if (hlsl_product_order_preserves_shared(ctx, i) ||
-            hlsl_product_order_preserves_normal_sum(ctx, i)) {
-          swap = false;
-        }
-        if (hlsl_normal_unpack_reverses_product(ctx, i) ||
-            hlsl_product_order_reverses_clamp(ctx, i) ||
-            hlsl_product_order_reverses_final_blend(ctx, i) ||
-            hlsl_product_order_reverses_color_carrier(ctx, i) ||
-            hlsl_product_order_reverses_packed_sample(ctx, i) ||
-            hlsl_product_order_reverses_buffer_blend_product(ctx, i) ||
-            hlsl_product_order_reverses_packed_blend_product(ctx, i) ||
-            hlsl_product_order_reverses_light_product(ctx, i) ||
-            hlsl_product_order_reverses_difference_product(ctx, i) ||
-            hlsl_product_order_reverses_light_scale(ctx, i) ||
-            hlsl_product_order_reverses_paired_response(ctx, i) ||
-            hlsl_product_order_reverses_mode_blend(ctx, i) ||
-            hlsl_product_order_reverses_directional_response(ctx, i) ||
-            hlsl_product_order_reverses_packed_color_response(ctx, i) ||
-            hlsl_product_order_reverses_elliptic(ctx, i)) {
-          swap = true;
-        }
-        hlsl_product_order_shared_mad_sources(ctx, i, &swap);
+        (void)hlsl_product_order_multiply_sources(ctx, i, &swap);
         const char *final_src0 = swap ? src1 : src0;
         const char *final_src1 = swap ? src0 : src1;
         if (ctx->emit_mode == HLSL_EMIT_MODE_RECOMPILE &&
@@ -368,6 +347,22 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         break;
       case USIL_OP_MAD: {
         if (ctx->saved_mul_id[i] != 0) {
+            const unsigned components =
+                ctx->saved_mul_components ? ctx->saved_mul_components[i] : 0;
+            if (components) {
+                char swizzle[5] = {0};
+                for (unsigned lane = 0; lane < (components >> 8); ++lane) {
+                    swizzle[lane] = "xyzw"[(components >> (2 * lane)) & 3u];
+                }
+                hlsl_format_checked(ctx,
+                    rhs_expr,
+                    rhs_len,
+                    "dxbc_saved_mul%d.%s + %s",
+                    ctx->saved_mul_id[i] - 1,
+                    swizzle,
+                    src2);
+                break;
+            }
           hlsl_format_checked(ctx, rhs_expr, rhs_len, "dxbc_saved_mul%d + %s",
                    ctx->saved_mul_id[i] - 1, src2);
           break;

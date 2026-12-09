@@ -1,0 +1,656 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "translation/hlsl_emitter_internal.h"
+#include "translation/hlsl_branch_vector.h"
+#include "test_hlsl_analysis_fixture.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(value) do { if (!(value)) { \
+    fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #value); return 1; \
+} } while (0)
+
+enum { CODE_COUNT = 14, TEMP_COUNT = 4, PRODUCER = 3, VECTOR_USE = 8, SCALAR_USE = 10 };
+
+static DXBCOperand operand(DXBCOperandType type, int reg, unsigned mask) {
+    DXBCOperand result = {0};
+    result.type = type;
+    result.register_index = reg;
+    result.register_index_dim = 1;
+    result.index_has_immediate[0] = true;
+    result.index_values[0] = (unsigned)reg;
+    result.destination_mask = (int)mask;
+    result.swizzle_mode = 1;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        result.swizzle[lane] = (uint8_t)lane;
+    }
+    return result;
+}
+
+static DXBCOperand scalar(DXBCOperandType type, int reg, unsigned lane) {
+    DXBCOperand result = operand(type, reg, 0);
+    result.swizzle_mode = 2;
+    for (unsigned index = 0; index < 4; ++index) {
+        result.swizzle[index] = (uint8_t)lane;
+    }
+    return result;
+}
+
+static USILInstruction move(int reg, unsigned mask, int input) {
+    USILInstruction result = {0};
+    result.opcode = USIL_OP_MOV;
+    result.operand_count = 2;
+    result.operands[0] = operand(OPERAND_TYPE_TEMP, reg, mask);
+    result.operands[1] = operand(OPERAND_TYPE_INPUT, input, 0);
+    return result;
+}
+
+static void init_code(USILInstruction code[CODE_COUNT], unsigned first_lane, unsigned scalar_lane) {
+    memset(code, 0, sizeof(*code) * CODE_COUNT);
+    code[0] = move(0, 240, 0);
+    code[1] = move(1, 240, 1);
+    code[PRODUCER].opcode = USIL_OP_MUL;
+    code[PRODUCER].operand_count = 3;
+    code[PRODUCER].operands[0] = operand(OPERAND_TYPE_TEMP, 2, 192);
+    code[PRODUCER].operands[1] = operand(OPERAND_TYPE_TEMP, 0, 0);
+    code[PRODUCER].operands[1].swizzle[2] = (uint8_t)first_lane;
+    code[PRODUCER].operands[1].swizzle[3] = (uint8_t)((first_lane + 1) % 4);
+    code[PRODUCER].operands[2] = scalar(OPERAND_TYPE_TEMP, 1, scalar_lane);
+    code[VECTOR_USE].opcode = USIL_OP_MAD;
+    code[VECTOR_USE].operand_count = 4;
+    code[VECTOR_USE].operands[0] = operand(OPERAND_TYPE_TEMP, 3, 192);
+    code[VECTOR_USE].operands[1] = code[PRODUCER].operands[2];
+    code[VECTOR_USE].operands[2] = code[PRODUCER].operands[1];
+    code[VECTOR_USE].operands[3] = operand(OPERAND_TYPE_INPUT, 2, 0);
+    code[SCALAR_USE] = code[VECTOR_USE];
+    code[SCALAR_USE].operands[0] = operand(OPERAND_TYPE_TEMP, 1, 16u << scalar_lane);
+    code[SCALAR_USE].operands[1] = scalar(OPERAND_TYPE_TEMP, 1, scalar_lane);
+    code[SCALAR_USE].operands[2] = scalar(OPERAND_TYPE_TEMP, 0, first_lane);
+    code[CODE_COUNT - 1].opcode = USIL_OP_RET;
+}
+
+static int check_case(unsigned first_lane, unsigned scalar_lane, int mutation) {
+    USILInstruction code[CODE_COUNT];
+    init_code(code, first_lane, scalar_lane);
+    USILProgram program = {0};
+    program.instructions = code;
+    program.instruction_count = program.instruction_alloc = CODE_COUNT;
+    program.temp_count = TEMP_COUNT;
+    program.program_type = DXBC_PROGRAM_TYPE_PIXEL;
+    program.shader_model_major = 4;
+    program.has_stage_contract = true;
+    program.has_parsed_signature_authority = true;
+    strcpy(program.shader_type_model, "ps_4_0");
+    bool skip[CODE_COUNT] = {0};
+    int ids[CODE_COUNT] = {0};
+    bool definitions[CODE_COUNT] = {0};
+    bool reverse[CODE_COUNT] = {0};
+    unsigned short components[CODE_COUNT] = {0};
+    int owners[CODE_COUNT];
+    signed char swaps[CODE_COUNT] = {0};
+    for (unsigned index = 0; index < CODE_COUNT; ++index) {
+        owners[index] = -1;
+    }
+    DXBCOperand relative = scalar(OPERAND_TYPE_TEMP, 0, 0);
+    uint32_t extension = 0x41;
+    switch (mutation) {
+        case 1:
+            code[6] = move(0, 240, 3);
+            break;
+        case 2:
+            code[6] = move(2, 240, 3);
+            break;
+        case 3:
+            code[PRODUCER].precise_mask = 1;
+            break;
+        case 4:
+            code[PRODUCER].saturate = true;
+            break;
+        case 5:
+            skip[PRODUCER] = true;
+            break;
+        case 6:
+            owners[PRODUCER] = PRODUCER;
+            break;
+        case 7:
+            code[VECTOR_USE].precise_mask = code[SCALAR_USE].precise_mask = 1;
+            break;
+        case 8:
+            code[2].opcode = USIL_OP_IF;
+            code[2].operand_count = 1;
+            code[2].operands[0] = scalar(OPERAND_TYPE_INPUT, 3, 0);
+            code[4].opcode = USIL_OP_ENDIF;
+            break;
+        case 9:
+            code[4].opcode = USIL_OP_IF;
+            code[4].operand_count = 1;
+            code[4].operands[0] = scalar(OPERAND_TYPE_INPUT, 3, 0);
+            code[9].opcode = USIL_OP_ENDIF;
+            break;
+        case 10:
+            code[PRODUCER].operands[1].min_precision = 1;
+            break;
+        case 11:
+            code[PRODUCER].operands[1].rel_op0 = &relative;
+            break;
+        case 12:
+            code[PRODUCER].operands[1].extended_token_count = 1;
+            code[PRODUCER].operands[1].extended_tokens = &extension;
+            break;
+        case 13:
+            code[PRODUCER].operands[1].index_values[0] ^= 1u;
+            break;
+        case 14:
+            code[PRODUCER].operands[1].index_has_immediate[0] = false;
+            break;
+        case 15:
+            code[PRODUCER].operands[1].has_abs = true;
+            break;
+        case 16:
+            code[PRODUCER].operands[1].has_neg = true;
+            break;
+        case 17:
+            code[PRODUCER].operands[0].destination_mask = 80;
+            break;
+        case 18:
+            program.has_parsed_signature_authority = false;
+            break;
+        case 19:
+            program.shader_model_major = 5;
+            strcpy(program.shader_type_model, "ps_5_0");
+            break;
+        case 20:
+            for (unsigned index = 0; index < CODE_COUNT; ++index) {
+                for (int item = 1; item < code[index].operand_count; ++item) {
+                    DXBCOperand *value = &code[index].operands[item];
+                    if (value->type == OPERAND_TYPE_TEMP && value->register_index == 1) {
+                        value->type = OPERAND_TYPE_CONSTANT_BUFFER;
+                        value->register_index_dim = 2;
+                        value->rel_offset0 = 7;
+                        value->index_values[1] = 7;
+                        value->index_has_immediate[1] = true;
+                    }
+                }
+            }
+            break;
+        case 21:
+            for (unsigned index = VECTOR_USE; index <= SCALAR_USE; index += 2) {
+                const DXBCOperand temporary = code[index].operands[1];
+                code[index].operands[1] = code[index].operands[2];
+                code[index].operands[2] = temporary;
+            }
+            break;
+    }
+    HLSLEmitterContext ctx = {0};
+    ctx.program = &program;
+    ctx.emit_mode = HLSL_EMIT_MODE_RECOMPILE;
+    ctx.temp_state_count = TEMP_COUNT;
+    ctx.skip_instruction = skip;
+    ctx.saved_mul_id = ids;
+    ctx.saved_mul_is_definition = definitions;
+    ctx.saved_mul_reverse_definition = reverse;
+    ctx.saved_mul_components = components;
+    ctx.compiler_model.claim_owner = owners;
+    ctx.compiler_model.swap_binary_operands = swaps;
+    CHECK(build_control_flow_graph(&ctx));
+    CHECK(compute_dominance(&ctx.cfg));
+    CHECK(build_hlsl_ssa_graph(&ctx));
+    CHECK(build_hlsl_use_def_graph(&ctx));
+    hlsl_detect_shared_fragment_products(&ctx);
+    const bool accepted = mutation == 0 || mutation == 2 || mutation == 9 || mutation == 19 ||
+                          mutation == 20 || mutation == 21;
+    CHECK(definitions[PRODUCER] == accepted);
+    CHECK((ids[VECTOR_USE] != 0) == accepted);
+    CHECK((ids[SCALAR_USE] != 0) == accepted);
+    if (accepted) {
+        CHECK(reverse[PRODUCER] == (mutation != 21));
+        CHECK(components[VECTOR_USE] == 0x204);
+        CHECK(components[SCALAR_USE] == 0x100);
+    }
+    free_hlsl_use_def_graph(&ctx);
+    free_hlsl_ssa_graph(&ctx);
+    free_control_flow_graph(&ctx);
+    return 0;
+}
+
+static int check_branch(unsigned pair_lane, unsigned scalar_lane, int mutation) {
+    USILInstruction code[11] = {0};
+    code[0].opcode = USIL_OP_IF;
+    code[0].operand_count = 1;
+    code[0].operands[0] = scalar(OPERAND_TYPE_INPUT, 3, 0);
+    code[1] = move(0, 48u << pair_lane, 0);
+    code[2] = move(1, 16u << scalar_lane, 1);
+    code[3] = code[2];
+    code[3].opcode = USIL_OP_SQRT;
+    code[3].operands[1] = scalar(OPERAND_TYPE_TEMP, 1, scalar_lane);
+    code[4].opcode = USIL_OP_ELSE;
+    for (unsigned item = 0; item < 2; ++item) {
+        code[5 + item] = code[1 + item];
+        DXBCOperand *value = &code[5 + item].operands[1];
+        *value = (DXBCOperand){.type = OPERAND_TYPE_IMMEDIATE32,
+            .swizzle_mode = 2,
+            .imm_value_count = 1,
+            .immediate_word_count = 1};
+        value->imm_values[0] = value->immediate_words[0] = item ? 0x3f800000u : 0;
+    }
+    code[7].opcode = USIL_OP_ENDIF;
+    code[8] = move(0, 48u << pair_lane, 0);
+    code[8].operands[0].type = OPERAND_TYPE_OUTPUT;
+    code[8].operands[1] = operand(OPERAND_TYPE_TEMP, 0, 0);
+    code[9] = move(1, 16u << scalar_lane, 1);
+    code[9].operands[0].type = OPERAND_TYPE_OUTPUT;
+    code[9].operands[1] = operand(OPERAND_TYPE_TEMP, 1, 0);
+    code[10].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[1] = (USILInstruction){0};
+            break;
+        case 2:
+            code[3].precise_mask = 1;
+            break;
+        case 3:
+            code[5].operands[1].imm_values[0] = 1;
+            break;
+        case 4:
+            code[6].operands[1].immediate_words[0] = 0;
+            break;
+        case 5:
+            code[5].operands[0].min_precision = 1;
+            break;
+        case 6:
+            code[6].operands[0].destination_mask = 48;
+            break;
+        case 7:
+            code[5].saturate = true;
+            break;
+        case 8:
+            code[5].operands[1].has_neg = true;
+            break;
+        case 9:
+            code[3].operands[0].destination_mask = 16u << ((scalar_lane + 1) % 4);
+            break;
+    }
+    USILProgram program = {.instructions = code,
+        .instruction_count = 11,
+        .instruction_alloc = 11,
+        .temp_count = 2,
+        .program_type = DXBC_PROGRAM_TYPE_PIXEL,
+        .shader_model_major = 4,
+        .has_stage_contract = true,
+        .has_parsed_signature_authority = true};
+    strcpy(program.shader_type_model, "ps_4_0");
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx);
+    int owners[11];
+    for (unsigned index = 0; index < 11; ++index) {
+        owners[index] = -1;
+    }
+    ctx->compiler_model.claim_owner = owners;
+    if (mutation == 10) {
+        ctx->skip_instruction[6] = true;
+    }
+    if (mutation == 11) {
+        owners[3] = 0;
+    }
+    if (mutation == 12) {
+        program.has_parsed_signature_authority = false;
+    }
+    if (mutation == 13) {
+        ctx->emit_mode = HLSL_EMIT_MODE_READABLE;
+    }
+    if (mutation == 14) {
+        ctx->cfg.instruction_flow[3].parent = -1;
+    }
+    CHECK(hlsl_branch_vector_matches(ctx, 0) == (mutation == 0));
+    CHECK(!hlsl_branch_vector_matches(ctx, -1));
+    CHECK(!hlsl_branch_vector_matches(ctx, 11));
+    if (mutation == 0) {
+        CHECK(hlsl_branch_vector_prepare(ctx));
+        CHECK(ctx->branch_vector_plan);
+        CHECK(ctx->compiler_model.replacement_count == 1);
+        hlsl_branch_vector_dispose(ctx);
+        hlsl_branch_vector_dispose(ctx);
+    }
+    test_hlsl_analysis_destroy(ctx);
+    return 0;
+}
+
+static int check_packed_orders(int mutation) {
+    USILInstruction code[CODE_COUNT] = {0};
+    code[0] = move(0, 240, 0);
+    code[1] = move(1, 240, 1);
+    code[2].opcode = USIL_OP_IF;
+    code[2].operand_count = 1;
+    code[2].operands[0] = scalar(OPERAND_TYPE_INPUT, 2, 0);
+    code[3].opcode = USIL_OP_MUL;
+    code[3].operand_count = 3;
+    code[3].operands[0] = operand(OPERAND_TYPE_TEMP, 3, 112);
+    code[3].operands[1] = operand(OPERAND_TYPE_TEMP, 0, 0);
+    code[3].operands[1].swizzle[0] = 1;
+    code[3].operands[1].swizzle[1] = 2;
+    code[3].operands[1].swizzle[2] = 3;
+    code[3].operands[2] = operand(OPERAND_TYPE_TEMP, 1, 0);
+    code[4] = code[3];
+    code[4].operands[0] = operand(OPERAND_TYPE_TEMP, 2, 176);
+    code[4].operands[1].swizzle[3] = 3;
+    code[4].operands[2] = operand(OPERAND_TYPE_TEMP, 2, 0);
+    code[5].opcode = USIL_OP_MIN;
+    code[5].operand_count = 3;
+    code[5].operands[0] = operand(OPERAND_TYPE_TEMP, 2, 176);
+    code[5].operands[1] = operand(OPERAND_TYPE_TEMP, 3, 0);
+    code[5].operands[1].swizzle[3] = 2;
+    code[5].operands[2] = operand(OPERAND_TYPE_TEMP, 2, 0);
+    code[8].opcode = USIL_OP_ELSE;
+    code[9] = code[4];
+    code[9].operands[2] = operand(OPERAND_TYPE_TEMP, 1, 0);
+    code[9].operands[2].swizzle[3] = 2;
+    code[10].opcode = USIL_OP_MOV;
+    code[10].operand_count = 2;
+    code[10].operands[0] = operand(OPERAND_TYPE_TEMP, 2, 64);
+    code[10].operands[1] = (DXBCOperand){.type = OPERAND_TYPE_IMMEDIATE32,
+        .swizzle_mode = 2,
+        .imm_value_count = 1,
+        .immediate_word_count = 1};
+    code[10].operands[1].imm_values[0] = code[10].operands[1].immediate_words[0] = 0x3f800000u;
+    code[11].opcode = USIL_OP_ENDIF;
+    code[13].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[4].operands[1].swizzle[3] = 0;
+            break;
+        case 2:
+            code[5].operands[1].swizzle[3] = 1;
+            break;
+        case 3:
+            code[5].saturate = true;
+            break;
+        case 4:
+            code[9].operands[2].swizzle[3] = 1;
+            break;
+        case 5:
+            code[10].operands[1].imm_values[0] = 0;
+            break;
+        case 6:
+            code[9].precise_mask = 1;
+            break;
+        case 7:
+            code[9].operands[1].has_abs = true;
+            break;
+        case 8:
+            code[3].operands[1].swizzle[0] = 0;
+            break;
+        case 9:
+            code[3].precise_mask = 1;
+            break;
+        case 10:
+        case 11: {
+            DXBCOperand value = code[3].operands[1];
+            code[3].operands[1] = code[3].operands[2];
+            code[3].operands[2] = value;
+            if (mutation == 10) {
+                value = code[9].operands[1];
+                code[9].operands[1] = code[9].operands[2];
+                code[9].operands[2] = value;
+            }
+            break;
+        }
+    }
+    USILProgram program = {.instructions = code,
+        .instruction_count = CODE_COUNT,
+        .instruction_alloc = CODE_COUNT,
+        .temp_count = TEMP_COUNT,
+        .program_type = DXBC_PROGRAM_TYPE_PIXEL,
+        .shader_model_major = 4,
+        .has_stage_contract = true,
+        .has_parsed_signature_authority = true};
+    strcpy(program.shader_type_model, "ps_4_0");
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx);
+    int owners[CODE_COUNT];
+    int ids[CODE_COUNT] = {0};
+    bool definitions[CODE_COUNT] = {0};
+    bool reverse[CODE_COUNT] = {0};
+    unsigned short components[CODE_COUNT] = {0};
+    signed char swaps[CODE_COUNT] = {0};
+    for (unsigned index = 0; index < CODE_COUNT; ++index) {
+        owners[index] = -1;
+    }
+    ctx->saved_mul_id = ids;
+    ctx->saved_mul_is_definition = definitions;
+    ctx->saved_mul_reverse_definition = reverse;
+    ctx->saved_mul_components = components;
+    ctx->compiler_model.claim_owner = owners;
+    ctx->compiler_model.swap_binary_operands = swaps;
+    hlsl_detect_shared_fragment_products(ctx);
+    CHECK((swaps[5] != 0) == (mutation == 0 || (mutation >= 4 && mutation <= 7) || mutation >= 10));
+    CHECK((swaps[9] != 0) == ((mutation >= 0 && mutation <= 3) || mutation == 10));
+    test_hlsl_analysis_destroy(ctx);
+    return 0;
+}
+
+static int response_case(USILInstruction *code,
+    int count,
+    int temp_count,
+    int first,
+    int second,
+    bool accepted,
+    bool raw,
+    int collision) {
+    USILProgram program = {.instructions = code,
+        .instruction_count = count,
+        .instruction_alloc = count,
+        .temp_count = temp_count,
+        .program_type = DXBC_PROGRAM_TYPE_PIXEL,
+        .shader_model_major = 4,
+        .has_stage_contract = true,
+        .has_parsed_signature_authority = true};
+    strcpy(program.shader_type_model, "ps_4_0");
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx && count <= 20);
+    int owners[20];
+    signed char swaps[20] = {0};
+    for (unsigned index = 0; index < 20; ++index) {
+        owners[index] = -1;
+    }
+    if (collision >= 0) {
+        owners[collision] = 0;
+    }
+    ctx->compiler_model.claim_owner = owners;
+    ctx->compiler_model.swap_binary_operands = swaps;
+    ctx->use_uint_temps = raw;
+    hlsl_detect_response_operand_order(ctx);
+    for (int index = 0; index < count; ++index) {
+        CHECK((swaps[index] != 0) == (accepted && (index == first || index == second)));
+    }
+    test_hlsl_analysis_destroy(ctx);
+    return 0;
+}
+
+static USILInstruction arithmetic(
+    USILOpcode opcode, DXBCOperand destination, DXBCOperand left, DXBCOperand right) {
+    USILInstruction result = {.opcode = opcode, .operand_count = 3};
+    result.operands[0] = destination;
+    result.operands[1] = left;
+    result.operands[2] = right;
+    return result;
+}
+
+static DXBCOperand buffer(int row) {
+    DXBCOperand result = operand(OPERAND_TYPE_CONSTANT_BUFFER, 0, 0);
+    result.register_index_dim = 2;
+    result.index_has_immediate[1] = true;
+    result.index_values[1] = (unsigned)row;
+    result.rel_offset0 = row;
+    return result;
+}
+
+static DXBCOperand one(void) {
+    DXBCOperand result = {
+        .type = OPERAND_TYPE_IMMEDIATE32, .imm_value_count = 4, .immediate_word_count = 4};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        result.imm_values[lane] = result.immediate_words[lane] = 0x3f800000u;
+    }
+    return result;
+}
+
+static int check_masked_response(unsigned weight_lane, int mutation) {
+    USILInstruction code[10] = {0};
+    for (unsigned index = 0; index < 3; ++index) {
+        code[index] = move((int)index, 240, (int)index);
+    }
+    DXBCOperand packed = operand(OPERAND_TYPE_TEMP, 0, 176);
+    DXBCOperand color = operand(OPERAND_TYPE_TEMP, 1, 0);
+    color.swizzle[3] = 2;
+    DXBCOperand uniform = buffer(1);
+    uniform.swizzle[3] = 2;
+    code[3] = arithmetic(USIL_OP_MUL, packed, scalar(OPERAND_TYPE_TEMP, 0, weight_lane), uniform);
+    code[4] = arithmetic(USIL_OP_MUL, packed, color, operand(OPERAND_TYPE_TEMP, 0, 0));
+    code[5] = arithmetic(
+        USIL_OP_AND, packed, operand(OPERAND_TYPE_TEMP, 0, 0), scalar(OPERAND_TYPE_INPUT, 3, 0));
+    DXBCOperand base = operand(OPERAND_TYPE_TEMP, 2, 0);
+    base.swizzle[1] = 2;
+    code[6] = arithmetic(USIL_OP_ADD, packed, operand(OPERAND_TYPE_TEMP, 0, 0), base);
+    code[7] = arithmetic(USIL_OP_MOVC, packed, buffer(3), operand(OPERAND_TYPE_TEMP, 0, 0));
+    code[7].operand_count = 4;
+    code[7].operands[1].swizzle_mode = 2;
+    code[7].operands[3] = base;
+    code[9].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[4].operands[0].destination_mask = 112;
+            break;
+        case 2:
+            code[3].operands[2].index_values[1] = 2;
+            break;
+        case 3:
+            code[3].operands[2].swizzle[3] = 3;
+            break;
+        case 4:
+            code[5].operands[2].swizzle_mode = 1;
+            code[5].operands[2].swizzle[1] = 1;
+            break;
+        case 5:
+            code[6].operands[1].swizzle[3] = 2;
+            break;
+        case 6:
+            code[7].operands[3].swizzle[1] = 1;
+            break;
+        case 7:
+            code[5].precise_mask = 1;
+            break;
+        case 8:
+            code[4].operands[1].has_abs = true;
+            break;
+        case 9:
+            code[6].saturate = true;
+            break;
+        case 10:
+            code[7].operands[1].min_precision = 1;
+            break;
+    }
+    return response_case(code, 10, 3, 4, 6, mutation == 0, mutation != 11, mutation == 12 ? 5 : -1);
+}
+
+static int check_scalar_response(unsigned weight_lane, unsigned response_lane, int mutation) {
+    USILInstruction code[15] = {0};
+    for (unsigned index = 0; index < 4; ++index) {
+        code[index] = move((int)index, 240, (int)index);
+    }
+    const DXBCOperand a = scalar(OPERAND_TYPE_TEMP, 0, weight_lane);
+    const DXBCOperand b = scalar(OPERAND_TYPE_TEMP, 1, response_lane);
+    const DXBCOperand a_destination = operand(OPERAND_TYPE_TEMP, 0, 16u << weight_lane);
+    const DXBCOperand b_destination = operand(OPERAND_TYPE_TEMP, 1, 16u << response_lane);
+    code[4] = arithmetic(USIL_OP_MUL, a_destination, a, scalar(OPERAND_TYPE_TEMP, 2, 0));
+    code[5] = arithmetic(USIL_OP_MUL, b_destination, scalar(OPERAND_TYPE_TEMP, 2, 1), b);
+    code[6] = arithmetic(USIL_OP_MUL, a_destination, a, b);
+    DXBCOperand negative = scalar(OPERAND_TYPE_TEMP, 2, 2);
+    uint32_t negate_token = 0x41u;
+    negative.has_neg = true;
+    negative.extended_token_count = 1;
+    negative.extended_tokens = &negate_token;
+    code[7] = arithmetic(USIL_OP_ADD, b_destination, negative, one());
+    negative = operand(OPERAND_TYPE_TEMP, 3, 0);
+    negative.has_neg = true;
+    negative.extended_token_count = 1;
+    negative.extended_tokens = &negate_token;
+    const DXBCOperand vector = operand(OPERAND_TYPE_TEMP, 4, 112);
+    code[8] = arithmetic(USIL_OP_ADD, vector, negative, one());
+    const DXBCOperand square = scalar(OPERAND_TYPE_TEMP, 5, 3);
+    const DXBCOperand square_destination = operand(OPERAND_TYPE_TEMP, 5, 128);
+    code[9] = arithmetic(USIL_OP_MUL, square_destination, b, b);
+    code[10] = arithmetic(USIL_OP_MUL, square_destination, square, square);
+    code[11] = arithmetic(USIL_OP_MUL, vector, square, operand(OPERAND_TYPE_TEMP, 4, 0));
+    code[12] = arithmetic(USIL_OP_MAD, vector, operand(OPERAND_TYPE_TEMP, 4, 0), b);
+    code[12].operand_count = 4;
+    code[12].operands[3] = operand(OPERAND_TYPE_TEMP, 3, 0);
+    code[13] = arithmetic(USIL_OP_MUL, vector, a, operand(OPERAND_TYPE_TEMP, 4, 0));
+    code[14].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[6].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
+            break;
+        case 2:
+            code[6].operands[2].swizzle[0] = (uint8_t)((response_lane + 1) % 4);
+            break;
+        case 3:
+            code[7].operands[2].immediate_words[response_lane] = 0;
+            break;
+        case 4:
+            code[8].operands[2].imm_values[1] = 0;
+            break;
+        case 5:
+            code[9].operands[1].swizzle[0] = (uint8_t)((response_lane + 1) % 4);
+            break;
+        case 6:
+            code[10].operands[2].swizzle[0] = 0;
+            break;
+        case 7:
+            code[11].operands[2].swizzle[1] = 0;
+            break;
+        case 8:
+            code[12].operands[3].swizzle[2] = 0;
+            break;
+        case 9:
+            code[13].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
+            break;
+        case 10:
+            code[5].precise_mask = 1;
+            break;
+        case 11:
+            code[12].saturate = true;
+            break;
+    }
+    return response_case(code, 15, 6, 5, -1, mutation == 0, true, mutation == 12 ? 10 : -1);
+}
+
+int main(void) {
+    for (unsigned weight_lane = 0; weight_lane < 4; ++weight_lane) {
+        for (int mutation = 0; mutation <= 12; ++mutation) {
+            CHECK(check_masked_response(weight_lane, mutation) == 0);
+        }
+        for (unsigned response_lane = 0; response_lane < 4; ++response_lane) {
+            for (int mutation = 0; mutation <= 12; ++mutation) {
+                CHECK(check_scalar_response(weight_lane, response_lane, mutation) == 0);
+            }
+        }
+    }
+    for (unsigned first_lane = 0; first_lane < 4; ++first_lane) {
+        for (unsigned scalar_lane = 0; scalar_lane < 4; ++scalar_lane) {
+            for (int mutation = 0; mutation <= 21; ++mutation) {
+                CHECK(check_case(first_lane, scalar_lane, mutation) == 0);
+            }
+        }
+    }
+    for (unsigned pair_lane = 0; pair_lane < 3; ++pair_lane) {
+        for (unsigned scalar_lane = 0; scalar_lane < 4; ++scalar_lane) {
+            for (int mutation = 0; mutation <= 14; ++mutation) {
+                CHECK(check_branch(pair_lane, scalar_lane, mutation) == 0);
+            }
+        }
+    }
+    for (int mutation = 0; mutation <= 11; ++mutation) {
+        CHECK(check_packed_orders(mutation) == 0);
+    }
+    return 0;
+}

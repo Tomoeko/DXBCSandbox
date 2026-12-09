@@ -32,6 +32,23 @@ bool hlsl_scalar_register(HLSLEmitterContext *ctx, const DXBCOperand *operand) {
                !is_register_decomposed(ctx, operand->register_index));
 }
 
+bool hlsl_scalar_fixed_cbuffer(const DXBCOperand *operand) {
+    if (!operand || !hlsl_scalar_modifier(operand, 0) ||
+        operand->type != OPERAND_TYPE_CONSTANT_BUFFER || operand->register_index < 0 ||
+        operand->register_index_dim != 2 || operand->rel_offset0 < 0 ||
+        operand->index_values[0] != (unsigned)operand->register_index ||
+        operand->index_values[1] != (unsigned)operand->rel_offset0) {
+        return false;
+    }
+    for (unsigned dimension = 0; dimension < 2; ++dimension) {
+        if (!operand->index_has_immediate[dimension] || operand->index_representations[dimension] ||
+            operand->index_value_exceeds_int[dimension]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool definition_matches(
     HLSLEmitterContext *ctx, int definition, int operand, int reg, int component, int variable) {
     const DXBCOperand *destination = &ctx->program->instructions[definition].operands[operand];

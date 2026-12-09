@@ -488,6 +488,10 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "SCHEMA_REGISTRY OUTPUT_JSONL INPUT")
     dxbc_add_core_test(test_compiler_model_units
         tests/test_compiler_model_units.c compiler_model_units)
+    dxbc_add_core_test(test_fragment_graph_units
+        tests/test_fragment_graph_units.c fragment_graph_units)
+    target_sources(test_fragment_graph_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     dxbc_add_core_test(test_cbuffer_projection_units
         tests/test_cbuffer_projection_units.c cbuffer_projection_units)
     dxbc_add_core_test(test_usil_validation_units

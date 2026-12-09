@@ -9,6 +9,7 @@
 #include "hlsl_threshold_mask.h"
 #include "hlsl_normal_scale.h"
 #include "hlsl_uniform_product.h"
+#include "hlsl_branch_vector.h"
 #include "hlsl_bitfield_sum.h"
 #include "hlsl_polar.h"
 #include "hlsl_cubic_color.h"
@@ -1662,10 +1663,17 @@ bool hlsl_source_quality_body_inventory_supported(HLSLEmitterContext *ctx) {
 }
 
 bool hlsl_source_quality_inventory_supported(HLSLEmitterContext *ctx) {
+    for (int index = 0; ctx->saved_mul_components && index < ctx->program->instruction_count;
+        ++index) {
+        if (ctx->saved_mul_components[index]) {
+            return false;
+        }
+    }
     if (ctx->geometry_affine_plan || ctx->threshold_mask_plan || ctx->normal_scale_plan ||
-        ctx->uniform_product_plan || ctx->bitfield_sum_plan || ctx->polar_plan ||
-        ctx->cubic_color_plan || ctx->cross_product_plan || ctx->texture_blend_plan ||
-        ctx->tent_filter_plan || ctx->dot_pair_plan || ctx->uv_rotation_plan) {
+        ctx->uniform_product_plan || ctx->branch_vector_plan || ctx->bitfield_sum_plan ||
+        ctx->polar_plan || ctx->cubic_color_plan || ctx->cross_product_plan ||
+        ctx->texture_blend_plan || ctx->tent_filter_plan || ctx->dot_pair_plan ||
+        ctx->uv_rotation_plan) {
         return false;
     }
     return hlsl_source_quality_body_inventory_supported(ctx) &&
@@ -2070,6 +2078,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   hlsl_threshold_mask_dispose(ctx);
   hlsl_normal_scale_dispose(ctx);
   hlsl_uniform_product_dispose(ctx);
+  hlsl_branch_vector_dispose(ctx);
   hlsl_bitfield_sum_dispose(ctx);
   hlsl_polar_dispose(ctx);
   hlsl_cubic_color_dispose(ctx);
@@ -2119,6 +2128,7 @@ static void free_emitter_context(HLSLEmitterContext *ctx) {
   free(ctx->saved_mul_id);
   free(ctx->saved_mul_is_definition);
   free(ctx->saved_mul_reverse_definition);
+  free(ctx->saved_mul_components);
   free(ctx->decompositions);
   free(ctx->has_decomposition);
   free(ctx->ftoi_temps);
@@ -2532,6 +2542,7 @@ static bool hlsl_emit_with_options_impl(
     ALLOCATE_INSTRUCTION_STATE(saved_mul_id);
     ALLOCATE_INSTRUCTION_STATE(saved_mul_is_definition);
     ALLOCATE_INSTRUCTION_STATE(saved_mul_reverse_definition);
+    ALLOCATE_INSTRUCTION_STATE(saved_mul_components);
 #undef ALLOCATE_INSTRUCTION_STATE
     for (size_t instruction = 0; instruction < instruction_count;
          ++instruction) {
@@ -2574,7 +2585,8 @@ static bool hlsl_emit_with_options_impl(
       !hlsl_tent_filter_prepare(&ctx) || !hlsl_dot_pair_prepare(&ctx) ||
       !hlsl_uv_rotation_prepare(&ctx) || !hlsl_loop_counter_prepare(&ctx) ||
       !hlsl_color_packet_prepare(&ctx) || !hlsl_declaration_order_prepare(&ctx) ||
-      !hlsl_uv_frame_prepare(&ctx) || !hlsl_uniform_product_prepare(&ctx)) {
+      !hlsl_uv_frame_prepare(&ctx) || !hlsl_uniform_product_prepare(&ctx) ||
+      !hlsl_branch_vector_prepare(&ctx)) {
       hlsl_emit_fail(&ctx,
           HLSL_EMIT_STATUS_ALLOCATION_FAILED,
           HLSL_EMIT_PHASE_COMPILER_MODEL_ANALYSIS,

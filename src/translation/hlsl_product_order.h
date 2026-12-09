@@ -11,6 +11,9 @@ bool hlsl_product_order_preserves_shared(HLSLEmitterContext *ctx, int instructio
 /* Choose the decoded MAD multiplicand order for an earlier shared product in
  * the same block. Success writes reverse; failure leaves it unchanged. */
 bool hlsl_product_order_shared_mad_sources(HLSLEmitterContext *ctx, int instruction, bool *reverse);
+/* Apply the existing MUL source inverses in emission order. True identifies an
+ * owned source choice so a competing shared-expression lift can defer to it. */
+bool hlsl_product_order_multiply_sources(HLSLEmitterContext *ctx, int instruction, bool *reverse);
 /* Put the selected value before a literal unit weight in a two-lane raw
  * conditional packet. Requires initialized TEMP storage. Both source tuples
  * and the destination reverse together. */
