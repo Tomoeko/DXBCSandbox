@@ -736,6 +736,10 @@ static bool compiler_identifier_conflicts_with_generated_locals(
         if (compiler_identifier_matches_indexed(candidate, "v", input, "") ||
             compiler_identifier_matches_indexed(candidate, "o", input, ""))
             return true;
+        if (hlsl_output_word_mask(ctx, (uint32_t)input) &&
+            compiler_identifier_matches_indexed(candidate, "o", input, "_words")) {
+            return true;
+        }
     }
     for (int indexable = 0; indexable < ctx->program->indexable_temp_count;
          ++indexable) {

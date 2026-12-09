@@ -452,6 +452,12 @@ if(BUILD_TESTING)
         tests/test_hlsl_uniform_product_units.c hlsl_uniform_product_units)
     dxbc_add_core_test(test_screen_projection_units
         tests/test_screen_projection_units.c screen_projection_units)
+    dxbc_add_core_test(test_packed_output_units
+        tests/test_packed_output_units.c packed_output_units)
+    target_sources(test_packed_output_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_packed_output_units PRIVATE
+        DXBC_PACKED_OUTPUT_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     target_sources(test_hlsl_uniform_product_units PRIVATE
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     target_compile_definitions(test_hlsl_uniform_product_units PRIVATE

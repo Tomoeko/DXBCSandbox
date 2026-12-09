@@ -447,6 +447,9 @@ typedef struct HLSLEmitterContext {
     HLSLUseDefGraph use_def;
     HLSLSSAGraph ssa;
     HLSLStoragePlan storage_plan;
+    /* Integer lanes of mixed vertex outputs whose MOV/bitwise writes are kept
+     * in separate uint carriers instead of crossing float local storage. */
+    uint8_t output_word_masks[HLSL_SM5_IO_REGISTER_COUNT];
     HLSLSemanticProgram semantic_program;
     HLSLCompilerModelProgram compiler_model;
     const char* readable_screen_pos_helper;
@@ -1123,6 +1126,16 @@ uint32_t hlsl_output_register_component_type(const USILProgram* program,
 /* Numeric type of the ordinary entry's local word carrier; mixed fields use
  * float, homogeneous fields retain their type, missing/invalid fields return 0. */
 uint32_t hlsl_input_register_carrier_type(const USILProgram *program, uint32_t register_index);
+unsigned hlsl_output_word_mask(const HLSLEmitterContext *ctx, uint32_t register_index);
+bool hlsl_output_uses_word_storage(
+    const HLSLEmitterContext *ctx, const DXBCOperand *operand, int write_mask);
+/* Formats one written ordinary vertex signature field, preserving raw integer
+ * lanes and homogeneous native backing. Failure marks the output builder. */
+bool hlsl_format_vertex_output_value(HLSLEmitterContext *ctx,
+    const DXBCSignatureElement *field,
+    uint8_t written_mask,
+    char *text,
+    size_t size);
 int get_mask_component_count(int mask);
 bool is_mask_non_contiguous(int mask);
 bool has_non_contiguous_swizzle(const DXBCOperand* op, int write_mask);

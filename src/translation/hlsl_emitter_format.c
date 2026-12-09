@@ -87,6 +87,9 @@ static bool wrap_operand_cast(HLSLEmitterContext* ctx, StringBuilder *dest,
                               const DXBCOperand* op, bool is_int,
                               bool is_uint, bool is_declared_int,
                               bool is_declared_bool) {
+    if (ctx->is_formatting_dest && hlsl_output_uses_word_storage(ctx, op, 0)) {
+        return hlsl_builder_copy_checked(ctx, dest, expr);
+    }
     if ((is_int || is_uint) && op->type != OPERAND_TYPE_SAMPLER && op->type != OPERAND_TYPE_RESOURCE && op->type != OPERAND_TYPE_UAV) {
         if (is_declared_bool) {
             return hlsl_builder_format_checked(ctx, dest,
@@ -1403,6 +1406,8 @@ bool format_operand_hlsl_sb(HLSLEmitterContext* ctx, const DXBCOperand* op,
                     : hlsl_high_level_output_name(ctx, op->register_index);
                 if (!name) { formatting_ok = false; hlsl_builder_failed(ctx, &reg); }
                 else hlsl_builder_format_checked(ctx, &reg, "%s.%s", ctx->high_level_output_variable, name);
+            } else if (hlsl_output_uses_word_storage(ctx, op, write_mask)) {
+                hlsl_builder_format_checked(ctx, &reg, "o%d_words", op->register_index);
             } else {
                 hlsl_builder_format_checked(ctx, &reg, "o%d", op->register_index);
             }

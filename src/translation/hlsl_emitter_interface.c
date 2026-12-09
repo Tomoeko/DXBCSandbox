@@ -1951,6 +1951,13 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
     if (!output_variable_name(ctx, el, output_name, sizeof(output_name)))
       return;
     const char *semantic = dxbc_signature_semantic_name(el);
+    /* VS output signatures omit interpolation metadata. A float field packed
+     * with integer lanes needs the same flat packing class in FXC. */
+    if (el->component_type == 3 && hlsl_output_word_mask(ctx, el->register_id)) {
+        sb_append(sb, "    nointerpolation ");
+    } else {
+        sb_append(sb, "    ");
+    }
     bool omit_index =
         (el->semantic_index == 0 && strcmp(semantic, "TEXCOORD") != 0);
     // Use semantic-based naming to avoid duplicate member names when multiple
@@ -1966,19 +1973,20 @@ void emit_io_structs(HLSLEmitterContext* ctx, const char* input_struct, const ch
     if (dup_register) {
       // Use semantic-based naming to avoid conflict
       if (omit_index) {
-        sb_appendf(sb, "    %s o_%s : %s;\n", type_str,
-                   semantic, semantic);
+          sb_appendf(sb, "%s o_%s : %s;\n", type_str, semantic, semantic);
       } else {
-        sb_appendf(sb, "    %s o_%s%d : %s%d;\n", type_str,
-                   semantic, el->semantic_index,
-                   semantic, el->semantic_index);
+          sb_appendf(sb,
+              "%s o_%s%d : %s%d;\n",
+              type_str,
+              semantic,
+              el->semantic_index,
+              semantic,
+              el->semantic_index);
       }
     } else if (omit_index) {
-      sb_appendf(sb, "    %s %s : %s;\n", type_str, output_name,
-                 semantic);
+        sb_appendf(sb, "%s %s : %s;\n", type_str, output_name, semantic);
     } else {
-      sb_appendf(sb, "    %s %s : %s%d;\n", type_str, output_name,
-                 semantic, el->semantic_index);
+        sb_appendf(sb, "%s %s : %s%d;\n", type_str, output_name, semantic, el->semantic_index);
     }
     hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_SYNTHETIC_INTERFACE, false, -1);
   }
@@ -2329,6 +2337,9 @@ void emit_entry_point_declarations(HLSLEmitterContext* ctx,
           const char *local_type = get_type_str(component_type, 4);
           sb_appendf(sb, "    %s o%u = (%s)0;\n", local_type, reg,
                      local_type);
+          if (hlsl_output_word_mask(ctx, reg)) {
+              sb_appendf(sb, "    uint4 o%u_words = (uint4)0;\n", reg);
+          }
         }
         hlsl_source_quality_emission(ctx, HLSL_SOURCE_ARTIFACT_REGISTER_STORAGE, false, -1);
         output_reg_declared[reg] = true;

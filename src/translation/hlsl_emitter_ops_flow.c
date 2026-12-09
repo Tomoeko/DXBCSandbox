@@ -267,17 +267,15 @@ void emit_flow_control_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
             if (!hlsl_output_field_name(ctx, el, output, field_name, sizeof(field_name))) {
                 return;
             }
-            char swizzle[16];
-            DXBCSignatureElement written_element = *el;
-            written_element.mask = written_mask;
-            get_signature_swizzle(&written_element, swizzle,
-                                  sizeof(swizzle));
+            char value[256];
+            if (!hlsl_format_vertex_output_value(ctx, el, written_mask, value, sizeof(value))) {
+                return;
+            }
             if (emitted_output > 0) {
               sb_append_char(sb, '\n');
               sb_append_spaces(sb, ctx->indent);
             }
-            sb_appendf(sb, "output.%s = o%u%s;", field_name,
-                       el->register_id, swizzle);
+            sb_appendf(sb, "output.%s = %s;", field_name, value);
             ++emitted_output;
           }
           sb_append_char(sb, '\n');

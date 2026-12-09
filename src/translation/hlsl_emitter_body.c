@@ -2655,12 +2655,11 @@ void emit_return_block(HLSLEmitterContext* ctx) {
       if (!hlsl_output_field_name(ctx, el, i, field_name, sizeof(field_name))) {
           return;
       }
-      char swizzle[16];
-      DXBCSignatureElement written_element = *el;
-      written_element.mask = written_mask;
-      get_signature_swizzle(&written_element, swizzle, sizeof(swizzle));
-      sb_appendf(sb, "    output.%s = o%u%s;\n", field_name,
-                 el->register_id, swizzle);
+      char value[256];
+      if (!hlsl_format_vertex_output_value(ctx, el, written_mask, value, sizeof(value))) {
+          return;
+      }
+      sb_appendf(sb, "    output.%s = %s;\n", field_name, value);
     }
     sb_append(sb, "    return output;\n");
   } else if (program->output_count == 1) {

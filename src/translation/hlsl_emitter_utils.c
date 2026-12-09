@@ -122,6 +122,58 @@ bool is_unsigned_int_op(USILOpcode opcode) {
            opcode == USIL_OP_ULT;
 }
 
+unsigned hlsl_output_word_mask(const HLSLEmitterContext *ctx, uint32_t reg) {
+    return ctx && ctx->is_vertex && !ctx->high_level_interface && reg < HLSL_SM5_IO_REGISTER_COUNT
+               ? ctx->output_word_masks[reg]
+               : 0;
+}
+
+bool hlsl_output_uses_word_storage(
+    const HLSLEmitterContext *ctx, const DXBCOperand *operand, int write_mask) {
+    if (!operand || operand->type != OPERAND_TYPE_OUTPUT || operand->register_index < 0) {
+        return false;
+    }
+    const unsigned words = hlsl_output_word_mask(ctx, (uint32_t)operand->register_index);
+    const unsigned lanes = ((unsigned)(write_mask ? write_mask : operand->destination_mask) >> 4u);
+    return lanes && !(lanes & ~words);
+}
+
+bool hlsl_format_vertex_output_value(HLSLEmitterContext *ctx,
+    const DXBCSignatureElement *field,
+    uint8_t written_mask,
+    char *text,
+    size_t size) {
+    if (!ctx || !field || !written_mask || (written_mask & ~field->mask) || written_mask > 15 ||
+        field->component_type < 1 || field->component_type > 3 ||
+        field->register_id >= HLSL_SM5_IO_REGISTER_COUNT) {
+        if (ctx && ctx->sb)
+            ctx->sb->failed = true;
+        return false;
+    }
+    DXBCSignatureElement written = *field;
+    written.mask = written_mask;
+    char swizzle[16];
+    get_signature_swizzle(&written, swizzle, sizeof(swizzle));
+    const unsigned words = hlsl_output_word_mask(ctx, field->register_id);
+    const bool raw = words && !(written_mask & ~words);
+    const uint32_t carrier =
+        raw ? 1 : hlsl_output_register_component_type(ctx->program, field->register_id);
+    const char *cast = field->component_type == carrier || (field->component_type == 3 && !carrier)
+                           ? ""
+                       : field->component_type == 1 ? "asuint("
+                       : field->component_type == 2 ? "asint("
+                                                    : "asfloat(";
+    return hlsl_format_checked(ctx,
+        text,
+        size,
+        "%so%u%s%s%s",
+        cast,
+        field->register_id,
+        raw ? "_words" : "",
+        swizzle,
+        cast[0] ? ")" : "");
+}
+
 const char* get_cast_type_str(const char* base_type, int comps) {
     if (strcmp(base_type, "int") == 0) {
         if (comps == 1) return "int";
@@ -336,6 +388,9 @@ HLSLBackingStorage hlsl_operand_backing_storage(
     const HLSLEmitterContext* ctx, const DXBCOperand* operand,
     int write_mask, bool destination) {
     if (!ctx || !operand) return HLSL_BACKING_STORAGE_INVALID;
+    if (hlsl_output_uses_word_storage(ctx, operand, write_mask)) {
+        return HLSL_BACKING_STORAGE_UINT;
+    }
     if (operand->type == OPERAND_TYPE_INDEXABLE_TEMP) {
         return ctx->use_uint_temps ? HLSL_BACKING_STORAGE_UINT
                                    : HLSL_BACKING_STORAGE_FLOAT;

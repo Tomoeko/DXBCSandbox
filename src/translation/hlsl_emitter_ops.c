@@ -332,8 +332,11 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         for (int operand = 1; operand < inst->operand_count; ++operand) {
             unmodified &= !inst->operands[operand].has_abs && !inst->operands[operand].has_neg;
         }
-        const uint32_t type = hlsl_output_register_component_type(
-            program, (uint32_t)inst->operands[0].register_index);
+        const uint32_t type = hlsl_output_uses_word_storage(
+                                  ctx, &inst->operands[0], inst->operands[0].destination_mask)
+                                  ? 1
+                                  : hlsl_output_register_component_type(
+                                        program, (uint32_t)inst->operands[0].register_index);
         if (unmodified && (type == 1 || type == 2)) {
             isInt = true;
             isUint = type == 1;
@@ -744,8 +747,10 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         uint32_t output_component_type = 0;
         if (ctx->is_vertex &&
             inst->operands[0].type == OPERAND_TYPE_OUTPUT) {
-          output_component_type = hlsl_output_register_component_type(
-              program, (uint32_t)inst->operands[0].register_index);
+            output_component_type = hlsl_output_uses_word_storage(ctx, &inst->operands[0], dm)
+                                        ? 1
+                                        : hlsl_output_register_component_type(
+                                              program, (uint32_t)inst->operands[0].register_index);
         }
         destination_is_float_output =
             inst->operands[0].type == OPERAND_TYPE_OUTPUT_DEPTH ||
