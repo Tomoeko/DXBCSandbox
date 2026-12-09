@@ -1728,14 +1728,28 @@ static bool emit_cbuffer_padding(
     return sb_ok(ctx->sb);
 }
 
+static bool sampled_pixel_cbuffer_packing(const USILProgram *program) {
+    if (program->program_type != DXBC_PROGRAM_TYPE_PIXEL) {
+        return false;
+    }
+    for (int index = 0; index < program->instruction_count; ++index) {
+        if (program->instructions[index].opcode == USIL_OP_SAMPLE) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Explicit packoffset changes the selected compiler's comparison
- * ordering. Prepared geometry, threshold, or rotation plans may use natural
- * packing only when named scalar/vector fields preserve the complete physical layout.
+ * ordering. Sampled pixel programs and prepared geometry, threshold, or rotation
+ * plans may use natural packing only when named scalar/vector fields preserve
+ * the complete physical layout.
  * Gaps and the reflection tail remain fields, never omitted bytes. */
 static bool compiler_cbuffer_natural_packing(
     HLSLEmitterContext *ctx, const HLSLCBufferLayout *layout) {
     if ((!ctx->geometry_affine_plan && !ctx->uv_rotation_plan &&
-            !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg)) ||
+            !hlsl_threshold_mask_owns_cbuffer(ctx, layout->reg) &&
+            !sampled_pixel_cbuffer_packing(ctx->program)) ||
         !layout->has_serialized_authority || !layout->has_reflection_size_authority ||
         layout->raw_storage || layout->row_struct_storage || layout->compact_global_layout ||
         layout->is_globals || layout->is_unity_builtin || layout->variable_count <= 0 ||
