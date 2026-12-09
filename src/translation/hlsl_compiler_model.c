@@ -4342,21 +4342,29 @@ static bool compiler_finite_color_literal(const DXBCOperand *operand) {
 
 /* Keeping the complete color tuple in one expression prevents FXC from
  * folding sampled color contributions into a rounded coefficient.
- * Own both terminal writes: a later alpha overwrite would undo that boundary. */
+ * Own both terminal writes: a later alpha overwrite would undo that boundary.
+ * The contiguous sample tail defines every consumed color lane. Earlier work,
+ * including conditional returns, stays outside the replacement's ownership. */
 bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
     static const int xyzx[4] = {0, 1, 2, 0};
     if (!program || !program->instructions || program->program_type != DXBC_PROGRAM_TYPE_PIXEL ||
         (program->shader_model_major != 4 && program->shader_model_major != 5) ||
-        program->shader_model_minor != 0 ||
-        (program->instruction_count != 4 && program->instruction_count != 5) ||
+        program->shader_model_minor != 0 || program->instruction_count < 4 ||
         program->instruction_alloc < program->instruction_count || program->output_count != 1 ||
         !program->outputs || program->outputs[0].component_type != 3 ||
         program->outputs[0].mask != 15 || program->outputs[0].stream_index != 0) {
         return false;
     }
-    const USILInstruction *sample = program->instructions;
     const int color_index = program->instruction_count - 3;
-    const USILInstruction *color = sample + color_index;
+    const USILInstruction *color = program->instructions + color_index;
+    int sample_index = color_index - 1;
+    if (program->instructions[sample_index].opcode == USIL_OP_MUL) {
+        --sample_index;
+    }
+    if (sample_index < 0) {
+        return false;
+    }
+    const USILInstruction *sample = program->instructions + sample_index;
     const USILInstruction *alpha = color + 1;
     if (!compiler_instruction_shape(sample, USIL_OP_SAMPLE, 4) ||
         !compiler_instruction_shape(color, USIL_OP_MAD, 4) ||
@@ -4367,7 +4375,7 @@ bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
     const int reg = sample->operands[0].register_index;
     const int output = color->operands[0].register_index;
     const int bias = color->operands[3].register_index;
-    if (color_index == 2) {
+    if (color_index - sample_index == 2) {
         const USILInstruction *residual = sample + 1;
         if (!compiler_instruction_shape(residual, USIL_OP_MUL, 3) || reg == bias ||
             !compiler_destination(&residual->operands[0], OPERAND_TYPE_TEMP, bias, HLSL_XYZ_MASK) ||
@@ -4393,8 +4401,8 @@ bool hlsl_compiler_sampled_color_output_matches(const USILProgram *program) {
         alpha->operands[1].extended_token_count || alpha->operands[1].extended_tokens) {
         return false;
     }
-    for (int index = 0; index < program->instruction_count - 1; ++index) {
-        const USILInstruction *instruction = sample + index;
+    for (int index = sample_index; index < program->instruction_count - 1; ++index) {
+        const USILInstruction *instruction = program->instructions + index;
         for (int operand = 0; operand < instruction->operand_count; ++operand) {
             const DXBCOperand *value = &instruction->operands[operand];
             if (!compiler_plain_operand(value) || value->extended_token_count ||
@@ -4436,7 +4444,7 @@ bool emit_compiler_sampled_color_output(HLSLEmitterContext *ctx, int instruction
         format_operand_hlsl_sb(ctx, &color->operands[3], false, false, HLSL_XYZ_MASK, false, &bias);
     if (formatted) {
         sb_append_spaces(ctx->sb, ctx->indent);
-        if (instruction == 1) {
+        if (color->operands[1].register_index == color->operands[3].register_index) {
             sb_appendf(ctx->sb,
                 "%s = float4(%s, 1.0f) + float4(%s * %s, 0.0f);\n",
                 target.buf,

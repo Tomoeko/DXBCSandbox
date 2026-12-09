@@ -8,6 +8,7 @@
 
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(condition) do { \
@@ -4569,6 +4570,27 @@ static void init_literal_vector_output_program(
     program->shader_model_major = 5;
 }
 
+static void init_conditional_return_prefix(USILInstruction instructions[6], int input) {
+    for (int index = 0; index < 2; ++index) {
+        init_instruction(&instructions[index], USIL_OP_IF, 1);
+        instructions[index].condition_test = DXBC_INSTRUCTION_TEST_NONZERO;
+        init_register_operand(&instructions[index].operands[0], OPERAND_TYPE_INPUT, input);
+        set_replicate(&instructions[index].operands[0], index);
+    }
+    init_instruction(&instructions[2], USIL_OP_MOV, 2);
+    init_register_operand(&instructions[2].operands[0], OPERAND_TYPE_OUTPUT, 0);
+    instructions[2].operands[0].destination_mask = MASK_XYZW;
+    init_half_vector(&instructions[2].operands[1], true);
+    memset(
+        instructions[2].operands[1].imm_values, 0, sizeof(instructions[2].operands[1].imm_values));
+    memset(instructions[2].operands[1].immediate_words,
+        0,
+        sizeof(instructions[2].operands[1].immediate_words));
+    init_instruction(&instructions[3], USIL_OP_RET, 0);
+    init_instruction(&instructions[4], USIL_OP_ENDIF, 0);
+    init_instruction(&instructions[5], USIL_OP_ENDIF, 0);
+}
+
 static int verify_controlled_sampled_color_output(
     const unsigned char *bytes, size_t size, const char *expected) {
     DXBCDocument document;
@@ -4591,6 +4613,33 @@ static int verify_controlled_sampled_color_output(
     CHECK(hlsl_emit_with_options_diagnostic(
         &program, &source, NULL, NULL, NULL, &options, &emission));
     CHECK(strstr(source.buf, expected) != NULL);
+    CHECK(strstr(source.buf, "o0.w =") == NULL);
+    sb_free(&source);
+    const int prefix_count = 6;
+    const int count = program.instruction_count + prefix_count;
+    USILInstruction *prefixed = calloc((size_t)count, sizeof(*prefixed));
+    CHECK(prefixed != NULL);
+    init_conditional_return_prefix(prefixed, 1);
+    memcpy(prefixed + prefix_count,
+        program.instructions,
+        (size_t)program.instruction_count * sizeof(*prefixed));
+    free(program.instructions);
+    program.instructions = prefixed;
+    program.instruction_count = program.instruction_alloc = count;
+    CHECK(hlsl_compiler_sampled_color_output_matches(&program));
+    sb_init(&source);
+    const bool emitted =
+        hlsl_emit_with_options_diagnostic(&program, &source, NULL, NULL, NULL, &options, &emission);
+    if (!emitted) {
+        fprintf(stderr,
+            "Prefixed emission: %s / %s at %d\n",
+            hlsl_emit_phase_name(emission.phase),
+            hlsl_emit_reason_name(emission.reason),
+            emission.instruction_index);
+    }
+    CHECK(emitted);
+    CHECK(strstr(source.buf, expected) != NULL);
+    CHECK(strstr(source.buf, "[branch] if") != NULL);
     CHECK(strstr(source.buf, "o0.w =") == NULL);
     sb_free(&source);
     usil_free(&program);
@@ -4627,7 +4676,7 @@ static void init_sampled_color_output_program(
 }
 
 static int verify_sampled_color_output_inverse(void) {
-    for (int mutation = 0; mutation < 22; ++mutation) {
+    for (int mutation = 0; mutation < 23; ++mutation) {
         USILProgram program;
         USILInstruction instructions[4];
         DXBCSignatureElement output;
@@ -4697,6 +4746,9 @@ static int verify_sampled_color_output_inverse(void) {
             case 21:
                 instructions[1].operands[2].imm_values[3] = 1;
                 break;
+            case 22:
+                instructions[0].opcode = USIL_OP_MUL;
+                break;
             default:
                 break;
         }
@@ -4736,26 +4788,31 @@ static int verify_sampled_color_output_inverse(void) {
     return 0;
 }
 
+static void init_sampled_color_scales_program(
+    USILProgram *program, USILInstruction instructions[5], DXBCSignatureElement *output) {
+    USILInstruction seed[4];
+    init_sampled_color_output_program(program, seed, output);
+    instructions[0] = seed[0];
+    instructions[2] = seed[1];
+    instructions[3] = seed[2];
+    instructions[4] = seed[3];
+    init_instruction(&instructions[1], USIL_OP_MUL, 3);
+    init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 1);
+    instructions[1].operands[0].destination_mask = MASK_XYZ;
+    instructions[1].operands[1] = instructions[2].operands[1];
+    instructions[1].operands[2] = instructions[2].operands[2];
+    init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, 1);
+    set_swizzle(&instructions[2].operands[3], 0, 1, 2, 0);
+    program->instructions = instructions;
+    program->instruction_count = program->instruction_alloc = 5;
+}
+
 static int verify_sampled_color_scales_inverse(void) {
     for (int mutation = 0; mutation < 12; ++mutation) {
         USILProgram program;
-        USILInstruction seed[4];
         DXBCSignatureElement output;
-        init_sampled_color_output_program(&program, seed, &output);
         USILInstruction instructions[5] = {0};
-        instructions[0] = seed[0];
-        instructions[2] = seed[1];
-        instructions[3] = seed[2];
-        instructions[4] = seed[3];
-        init_instruction(&instructions[1], USIL_OP_MUL, 3);
-        init_register_operand(&instructions[1].operands[0], OPERAND_TYPE_TEMP, 1);
-        instructions[1].operands[0].destination_mask = MASK_XYZ;
-        instructions[1].operands[1] = instructions[2].operands[1];
-        instructions[1].operands[2] = instructions[2].operands[2];
-        init_register_operand(&instructions[2].operands[3], OPERAND_TYPE_TEMP, 1);
-        set_swizzle(&instructions[2].operands[3], 0, 1, 2, 0);
-        program.instructions = instructions;
-        program.instruction_count = program.instruction_alloc = 5;
+        init_sampled_color_scales_program(&program, instructions, &output);
         switch (mutation) {
             case 1:
                 instructions[1].opcode = USIL_OP_ADD;
@@ -4808,6 +4865,81 @@ static int verify_sampled_color_scales_inverse(void) {
             CHECK(ctx.compiler_model.claim_owner[2] >= 0);
             CHECK(ctx.compiler_model.claim_owner[2] == ctx.compiler_model.claim_owner[3]);
             free_d3dcompiler_model(&ctx);
+        }
+    }
+    return 0;
+}
+
+static int verify_prefixed_sampled_color_output(void) {
+    enum { PREFIX_COUNT = 6, MAX_INSTRUCTIONS = PREFIX_COUNT + 5 };
+    for (int residual = 0; residual < 2; ++residual) {
+        for (int mutation = 0; mutation < 9; ++mutation) {
+            USILProgram program;
+            DXBCSignatureElement output;
+            USILInstruction tail[5] = {0};
+            if (residual) {
+                init_sampled_color_scales_program(&program, tail, &output);
+            } else {
+                init_sampled_color_output_program(&program, tail, &output);
+            }
+            const int tail_count = program.instruction_count;
+            USILInstruction instructions[MAX_INSTRUCTIONS] = {0};
+            memcpy(instructions + PREFIX_COUNT, tail, (size_t)tail_count * sizeof(*tail));
+            init_conditional_return_prefix(instructions, 0);
+            program.instructions = instructions;
+            program.instruction_count = PREFIX_COUNT + tail_count;
+            program.instruction_alloc = MAX_INSTRUCTIONS;
+            const int color = program.instruction_count - 3;
+            switch (mutation) {
+                case 1:
+                    instructions[color + 1].operands[1].immediate_words[0] ^= 1;
+                    break;
+                case 2:
+                    instructions[PREFIX_COUNT].precise_mask = 1;
+                    break;
+                case 3:
+                    instructions[color].operands[2].immediate_words[1] ^= 1;
+                    break;
+                case 4:
+                    output.stream_index = 1;
+                    break;
+                case 5:
+                    --program.instruction_count;
+                    break;
+                case 6:
+                    program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+                    break;
+                case 7:
+                    program.instruction_alloc = program.instruction_count - 1;
+                    break;
+                default:
+                    break;
+            }
+            CHECK(hlsl_compiler_sampled_color_output_matches(&program) ==
+                  (mutation == 0 || mutation == 8));
+            if (mutation != 0 && mutation != 8) {
+                continue;
+            }
+            bool skipped[MAX_INSTRUCTIONS] = {false};
+            StringBuilder source;
+            sb_init(&source);
+            HLSLEmitterContext ctx = {0};
+            ctx.program = &program;
+            ctx.sb = &source;
+            ctx.skip_instruction = skipped;
+            ctx.emit_mode = HLSL_EMIT_MODE_RECOMPILE;
+            ctx.use_uint_temps = mutation == 8;
+            CHECK(analyze_d3dcompiler_model(&ctx));
+            CHECK(ctx.compiler_model.sampled_color_output == (mutation == 0));
+            for (int index = 0; index < program.instruction_count; ++index) {
+                CHECK(skipped[index] == (mutation == 0 && index == color + 1));
+                CHECK((ctx.compiler_model.claim_owner[index] >= 0) ==
+                      (mutation == 0 && (index == color || index == color + 1)));
+            }
+            CHECK(!emit_compiler_sampled_color_output(&ctx, 0));
+            CHECK(sb_ok(&source));
+            free_d3dcompiler_model(&ctx);
+            sb_free(&source);
         }
     }
     return 0;
@@ -5942,6 +6074,7 @@ int main(void) {
               " + float4(r1.xyz, 0.0f);") == 0);
     CHECK(verify_sampled_color_scales_inverse() == 0);
     CHECK(verify_sampled_color_output_inverse() == 0);
+    CHECK(verify_prefixed_sampled_color_output() == 0);
     CHECK(verify_literal_vector_output_inverse() == 0);
     CHECK(verify_inplace_literal_vector_output() == 0);
     CHECK(verify_shifted_literal_vector_output() == 0);
