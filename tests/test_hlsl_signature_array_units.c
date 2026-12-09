@@ -164,10 +164,80 @@ static int verify_mixed_input(const char *kind, bool integer_first, unsigned mod
     return 0;
 }
 
+static int verify_integer_input_words(const char *kind, unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_integer_input_%s_sm%u.dxbc.b64",
+        DXBC_MIXED_INPUT_FIXTURE_DIRECTORY,
+        kind,
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    USILProgram *program = &fixture.program;
+    CHECK(program->input_count == 1 && program->shader_model_major == model);
+    const uint32_t type = !strcmp(kind, "uint") ? 1u : 2u;
+    CHECK(program->inputs[0].component_type == type && program->inputs[0].mask == 15);
+    CHECK(hlsl_input_register_carrier_type(program, 0) == type);
+    CHECK(hlsl_input_register_carrier_type(program, 1) == 0);
+    CHECK(hlsl_input_register_carrier_type(NULL, 0) == 0);
+    StringBuilder source;
+    sb_init(&source);
+    HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+    CHECK(hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options));
+    CHECK(strstr(source.buf, type == 1 ? "uint4 v0 = (uint4)0;" : "int4 v0 = (int4)0;"));
+    CHECK(strstr(source.buf, "v0.xyzw = input.v0;"));
+    CHECK(strstr(source.buf, "o0 = asfloat(v0);"));
+    program->inputs[0].component_type = 0;
+    CHECK(hlsl_input_register_carrier_type(program, 0) == 0);
+    sb_free(&source);
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return 0;
+}
+
+static int verify_integer_output_words(const char *kind, bool select, unsigned model) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_integer_output_%s_%s_sm%u.dxbc.b64",
+        DXBC_MIXED_INPUT_FIXTURE_DIRECTORY,
+        kind,
+        select ? "select" : "copy",
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    const USILProgram *program = &fixture.program;
+    CHECK(program->output_count == 2 && program->shader_model_major == model);
+    const uint32_t type = !strcmp(kind, "uint") ? 1u : 2u;
+    CHECK(hlsl_input_register_carrier_type(program, 1) == type);
+    CHECK(hlsl_output_register_component_type(program, 1) == type);
+    for (int mode = 0; mode < 2; ++mode) {
+        StringBuilder source;
+        sb_init(&source);
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        CHECK(mode ? hlsl_emit_with_options(program, &source, NULL, NULL, NULL, &options)
+                   : hlsl_emit(program, &source, NULL, NULL, NULL));
+        CHECK(strstr(source.buf, type == 1 ? "uint4 o1 = (uint4)0;" : "int4 o1 = (int4)0;"));
+        CHECK(!strstr(source.buf, "asfloat(v1)"));
+        CHECK(select ? strstr(source.buf, "? v1 :") : strstr(source.buf, "o1 = v1;"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return 0;
+}
+
 int main(void) {
     CHECK(verify_vertex_arrays() == 0);
     CHECK(verify_pixel_arrays() == 0);
     for (unsigned model = 4; model <= 5; ++model) {
+        CHECK(verify_integer_input_words("uint", model) == 0);
+        CHECK(verify_integer_input_words("int", model) == 0);
+        for (int select = 0; select < 2; ++select) {
+            CHECK(verify_integer_output_words("uint", select != 0, model) == 0);
+            CHECK(verify_integer_output_words("int", select != 0, model) == 0);
+        }
         for (int integer_first = 0; integer_first < 2; ++integer_first) {
             CHECK(verify_mixed_input("uint", integer_first != 0, model) == 0);
             CHECK(verify_mixed_input("int", integer_first != 0, model) == 0);

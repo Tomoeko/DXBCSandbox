@@ -95,13 +95,20 @@ static bool wrap_operand_cast(HLSLEmitterContext* ctx, StringBuilder *dest,
                                        expr);
         }
         if (is_uint) {
+            if (op->type == OPERAND_TYPE_INPUT && !ctx->is_geometry && !ctx->high_level_interface &&
+                hlsl_input_register_carrier_type(ctx->program, (uint32_t)op->register_index) == 1) {
+                return hlsl_builder_copy_checked(ctx, dest, expr);
+            }
             if (ctx->use_uint_temps && (op->type == OPERAND_TYPE_TEMP || op->type == OPERAND_TYPE_INDEXABLE_TEMP)) {
                 return hlsl_builder_copy_checked(ctx, dest, expr);
             } else {
                 return hlsl_builder_format_checked(ctx, dest, "asuint(%s)", expr);
             }
         } else {
-            if (is_declared_int) {
+            if (is_declared_int || (op->type == OPERAND_TYPE_INPUT && !ctx->is_geometry &&
+                                       !ctx->high_level_interface &&
+                                       hlsl_input_register_carrier_type(
+                                           ctx->program, (uint32_t)op->register_index) == 2)) {
                 return hlsl_builder_copy_checked(ctx, dest, expr);
             } else {
                 return hlsl_builder_format_checked(ctx, dest, "asint(%s)", expr);
@@ -114,6 +121,13 @@ static bool wrap_operand_cast(HLSLEmitterContext* ctx, StringBuilder *dest,
         }
         if (ctx->use_uint_temps && (op->type == OPERAND_TYPE_TEMP || op->type == OPERAND_TYPE_INDEXABLE_TEMP)) {
             return hlsl_builder_format_checked(ctx, dest, "asfloat(%s)", expr);
+        }
+        if (op->type == OPERAND_TYPE_INPUT && !ctx->is_geometry && !ctx->high_level_interface) {
+            const uint32_t carrier =
+                hlsl_input_register_carrier_type(ctx->program, (uint32_t)op->register_index);
+            if (carrier == 1 || carrier == 2) {
+                return hlsl_builder_format_checked(ctx, dest, "asfloat(%s)", expr);
+            }
         }
         return hlsl_builder_copy_checked(ctx, dest, expr);
     }

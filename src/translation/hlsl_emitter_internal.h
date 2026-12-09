@@ -1120,6 +1120,9 @@ bool hlsl_copy_checked(HLSLEmitterContext* ctx, char* buf, size_t buf_sz,
 const char* get_type_str(uint32_t comp_type, int components);
 uint32_t hlsl_output_register_component_type(const USILProgram* program,
                                              uint32_t register_index);
+/* Numeric type of the ordinary entry's local word carrier; mixed fields use
+ * float, homogeneous fields retain their type, missing/invalid fields return 0. */
+uint32_t hlsl_input_register_carrier_type(const USILProgram *program, uint32_t register_index);
 int get_mask_component_count(int mask);
 bool is_mask_non_contiguous(int mask);
 bool has_non_contiguous_swizzle(const DXBCOperand* op, int write_mask);

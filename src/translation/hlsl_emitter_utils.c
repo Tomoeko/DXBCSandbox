@@ -76,6 +76,29 @@ bool is_signed_int_op(USILOpcode opcode) {
            opcode == USIL_OP_IEQ || opcode == USIL_OP_INE;
 }
 
+/* The local register is one word carrier even when the signature packs fields
+ * with different numeric types. A float carrier lets the existing operand
+ * formatter reinterpret each consumed lane without numeric input conversion. */
+uint32_t hlsl_input_register_carrier_type(const USILProgram *program, uint32_t reg) {
+    if (!program || program->input_count < 0 || (program->input_count > 0 && !program->inputs)) {
+        return 0;
+    }
+    uint32_t type = 0;
+    bool mixed = false;
+    for (int index = 0; index < program->input_count; ++index) {
+        const DXBCSignatureElement *field = program->inputs + index;
+        if (field->register_id != reg) {
+            continue;
+        }
+        if (field->component_type < 1 || field->component_type > 3) {
+            return 0;
+        }
+        mixed |= type && type != field->component_type;
+        type = field->component_type;
+    }
+    return mixed ? 3 : type;
+}
+
 uint32_t hlsl_output_register_component_type(const USILProgram* program,
                                              uint32_t register_index) {
     if (!program || program->output_count < 0 ||

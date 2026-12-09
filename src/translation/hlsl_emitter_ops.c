@@ -322,6 +322,24 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         (ctx->use_uint_temps &&
          (inst->opcode == USIL_OP_MOV || inst->opcode == USIL_OP_MOVC));
 
+    /* A plain move to an integer output transfers words even when no bitwise
+     * instruction selected raw temporary storage for the program. */
+    if (ctx->is_vertex && !inst->saturate &&
+        ((inst->opcode == USIL_OP_MOV && inst->operand_count == 2) ||
+            (inst->opcode == USIL_OP_MOVC && inst->operand_count == 4)) &&
+        inst->operands[0].type == OPERAND_TYPE_OUTPUT) {
+        bool unmodified = true;
+        for (int operand = 1; operand < inst->operand_count; ++operand) {
+            unmodified &= !inst->operands[operand].has_abs && !inst->operands[operand].has_neg;
+        }
+        const uint32_t type = hlsl_output_register_component_type(
+            program, (uint32_t)inst->operands[0].register_index);
+        if (unmodified && (type == 1 || type == 2)) {
+            isInt = true;
+            isUint = type == 1;
+        }
+    }
+
     bool is_component_wise =
         (inst->opcode == USIL_OP_ADD) || (inst->opcode == USIL_OP_SUB) ||
         (inst->opcode == USIL_OP_MUL) || (inst->opcode == USIL_OP_DIV) ||
