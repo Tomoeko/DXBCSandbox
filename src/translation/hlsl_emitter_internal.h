@@ -1015,6 +1015,9 @@ typedef enum {
 /* Source-only inverses for a bounded two-layer screen blend. Requires current
  * parsed CFG/SSA, ownership and raw temporary storage; never claims instructions. */
 HLSLLayeredResponseAction hlsl_response_layered_action(HLSLEmitterContext *ctx, int instruction);
+/* Preserve the packed derivative interval following a proved two-layer blend.
+ * Requires the complete prefix and scalar/paired SSA links in raw storage. */
+bool hlsl_response_fences_layered_derivative(HLSLEmitterContext *ctx, int instruction);
 void detect_surface_tangent_frame(HLSLEmitterContext* ctx);
 void detect_indexed_face_basis(HLSLEmitterContext* ctx);
 bool build_component_provenance(HLSLEmitterContext* ctx);

@@ -9,7 +9,7 @@
     fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #condition); return false; \
 } } while (0)
 
-enum { FIRST = 4, SPAN = 20, COUNT = 27, TEMPS = 6 };
+enum { FIRST = 4, SPAN = 20, DERIVATIVE = 24, EXTENT = 29, COUNT = 36, TEMPS = 6 };
 
 typedef struct {
     int color;
@@ -22,6 +22,7 @@ typedef struct {
 } Layout;
 
 static uint32_t negate_token = 65;
+static uint32_t absolute_token = 129;
 
 static DXBCOperand value(DXBCOperandType type, int reg, int mask) {
     DXBCOperand result = {.type = type,
@@ -80,6 +81,13 @@ static DXBCOperand negative(DXBCOperand source) {
     source.has_neg = true;
     source.extended_token_count = 1;
     source.extended_tokens = &negate_token;
+    return source;
+}
+
+static DXBCOperand absolute(DXBCOperand source) {
+    source.has_abs = true;
+    source.extended_token_count = 1;
+    source.extended_tokens = &absolute_token;
     return source;
 }
 
@@ -211,9 +219,109 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool 
         scalar(work, 0),
         vector(work, 112, 224),
         vector(base, 112, 112));
-    code[24] = move(value(OPERAND_TYPE_OUTPUT, 0, 112), vector(work, 112, 112));
-    code[25] = move(value(OPERAND_TYPE_OUTPUT, 0, 128), one);
-    code[26].opcode = USIL_OP_RET;
+    USILInstruction *derivative = code + DERIVATIVE;
+    const DXBCOperand seed = scalar(work, 0);
+    const DXBCOperand width = scalar(work, 2);
+    const DXBCOperand edge = scalar(work, 3);
+    derivative[0] = mad(value(OPERAND_TYPE_TEMP, work, 16),
+        seed,
+        literal(UINT32_C(0x3f000000)),
+        literal(UINT32_C(0x3f000000)));
+    derivative[1] = binary(USIL_OP_DERIV_RTX_COARSE, value(OPERAND_TYPE_TEMP, work, 64), seed, one);
+    derivative[1].operand_count = 2;
+    derivative[2] =
+        binary(USIL_OP_DERIV_RTY_COARSE, value(OPERAND_TYPE_TEMP, work, 128), seed, one);
+    derivative[2].operand_count = 2;
+    derivative[3] =
+        binary(USIL_OP_ADD, value(OPERAND_TYPE_TEMP, work, 64), absolute(edge), absolute(width));
+    derivative[4] = binary(USIL_OP_ADD,
+        value(OPERAND_TYPE_TEMP, work, 128),
+        negative(width),
+        literal(UINT32_C(0x3f200000)));
+    derivative[5] = binary(USIL_OP_ADD, value(OPERAND_TYPE_TEMP, work, 64), width, one);
+    derivative[6] = binary(
+        USIL_OP_ADD, value(OPERAND_TYPE_TEMP, work, 80), negative(edge), vector(work, 80, 80));
+    derivative[7] = binary(USIL_OP_DIV, value(OPERAND_TYPE_TEMP, work, 64), one, width);
+    derivative[8] = binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 16), width, seed);
+    derivative[8].saturate = true;
+    code[33] = move(value(OPERAND_TYPE_OUTPUT, 0, 112), vector(work, 112, 112));
+    code[34] = move(value(OPERAND_TYPE_OUTPUT, 0, 128), one);
+    code[35].opcode = USIL_OP_RET;
+}
+
+static void mutate_derivative(USILInstruction code[COUNT], int mutation, int work) {
+    USILInstruction *span = code + DERIVATIVE;
+    if (mutation >= 288 && mutation <= 296) {
+        span[mutation - 288].precise_mask = 1;
+    } else if (mutation >= 297 && mutation <= 305) {
+        span[mutation - 297].saturate = !span[mutation - 297].saturate;
+    } else if (mutation >= 342 && mutation <= 350) {
+        span[mutation - 342].operands[0].min_precision = 1;
+    }
+    switch (mutation) {
+        case 351:
+            span[0].operands[2] = literal(UINT32_C(0x3e800000));
+            break;
+        case 352:
+            span[0].operands[3] = literal(UINT32_C(0x3f400000));
+            break;
+        case 353:
+            span[4].operands[2] = literal(0);
+            break;
+        case 354:
+            span[4].operands[2] = literal(UINT32_C(0x3f800000));
+            break;
+        case 355:
+            span[5].operands[2] = literal(0);
+            break;
+        case 356:
+            span[7].operands[1] = literal(0);
+            break;
+        case 357:
+            span[1].opcode = USIL_OP_DERIV_RTY_COARSE;
+            break;
+        case 358:
+            span[2].opcode = USIL_OP_DERIV_RTX_COARSE;
+            break;
+        case 359:
+            span[3].operands[1] = scalar(work, 3);
+            break;
+        case 360:
+            span[3].operands[1] = absolute(scalar(work, 2));
+            span[3].operands[2] = absolute(scalar(work, 3));
+            break;
+        case 361:
+            span[6].operands[2].swizzle[0] = 1;
+            break;
+        case 362:
+            span[6].operands[2].swizzle[2] = 1;
+            break;
+        case 363:
+            span[4].operands[1] = negative(scalar(work, 1));
+            break;
+        case 364:
+            span[5].operands[1] = scalar(work, 1);
+            break;
+        case 365:
+            span[7].operands[2] = scalar(work, 1);
+            break;
+        case 366:
+            span[8].operands[1] = scalar(work, 0);
+            span[8].operands[2] = scalar(work, 2);
+            break;
+        case 367:
+            span[0].operands[1] = scalar(work, 1);
+            break;
+        case 368:
+            span[0].operands[0] = value(OPERAND_TYPE_TEMP, (work + 1) % TEMPS, 16);
+            break;
+        case 369:
+            span[6].operands[0].destination_mask = 16;
+            break;
+        case 370:
+            span[3].operands[2] = scalar(work, 2);
+            break;
+    }
 }
 
 static void change_literal(DXBCOperand *operand, int lane, uint32_t bits) {
@@ -330,6 +438,7 @@ static bool check_case(
             USIL_OP_MUL, destination, code[FIRST + 4].operands[1], code[FIRST + 4].operands[2]);
     }
     mutate_graph(code + FIRST, mutation, additive_weight);
+    mutate_derivative(code, mutation, layout->work);
     USILConstantBuffer buffer = {.reg_idx = 3, .size = 3};
     USILProgram program = {.instructions = code,
         .instruction_count = COUNT,
@@ -392,6 +501,15 @@ static bool check_case(
                            : mutation < 201 ? deferred
                                             : redirects;
         flags[destination->register_index][lane] = true;
+    }
+    if (mutation >= 306 && mutation <= 314) {
+        owners[DERIVATIVE + mutation - 306] = 0;
+    } else if (mutation >= 315 && mutation <= 323) {
+        ctx->skip_instruction[DERIVATIVE + mutation - 315] = true;
+    } else if (mutation >= 324 && mutation <= 332) {
+        ctx->cfg.instruction_block[DERIVATIVE + mutation - 324] = -1;
+    } else if (mutation >= 333 && mutation <= 341) {
+        saved[DERIVATIVE + mutation - 333] = 1;
     }
     switch (mutation) {
         case 221:
@@ -489,8 +607,9 @@ static bool check_case(
         HLSL_LAYERED_RESPONSE_NONE};
     for (int index = 0; index < COUNT; ++index) {
         const HLSLLayeredResponseAction wanted =
-            mutation == 0 && index >= FIRST && index < FIRST + SPAN ? expected[index - FIRST]
-                                                                    : HLSL_LAYERED_RESPONSE_NONE;
+            (mutation == 0 || mutation >= 288) && index >= FIRST && index < FIRST + SPAN
+                ? expected[index - FIRST]
+                : HLSL_LAYERED_RESPONSE_NONE;
         const HLSLLayeredResponseAction action = hlsl_response_layered_action(ctx, index);
         if (wanted != action) {
             fprintf(stderr,
@@ -506,6 +625,14 @@ static bool check_case(
     CHECK(hlsl_response_layered_action(NULL, FIRST) == HLSL_LAYERED_RESPONSE_NONE);
     CHECK(hlsl_response_layered_action(ctx, -1) == HLSL_LAYERED_RESPONSE_NONE);
     CHECK(hlsl_response_layered_action(ctx, COUNT) == HLSL_LAYERED_RESPONSE_NONE);
+    const bool extent = hlsl_response_fences_layered_derivative(ctx, EXTENT);
+    if (extent != (mutation == 0)) {
+        fprintf(stderr, "Derivative SM%u mutation%d: accepted%d\n", model, mutation, extent);
+    }
+    CHECK(extent == (mutation == 0));
+    CHECK(!hlsl_response_fences_layered_derivative(NULL, EXTENT));
+    CHECK(!hlsl_response_fences_layered_derivative(ctx, -1));
+    CHECK(!hlsl_response_fences_layered_derivative(ctx, COUNT));
     test_hlsl_analysis_destroy(ctx);
     return true;
 }
@@ -556,6 +683,11 @@ int main(void) {
             }
             for (int mutation = 274; mutation <= 287; ++mutation) {
                 if (!check_case(model, &current, mutation, false, true)) {
+                    return 1;
+                }
+            }
+            for (int mutation = 288; mutation <= 370; ++mutation) {
+                if (!check_case(model, &current, mutation, false, false)) {
                     return 1;
                 }
             }

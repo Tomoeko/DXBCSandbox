@@ -3,15 +3,24 @@
 #include "hlsl_scalar_value.h"
 #include "translation/usil_validation.h"
 
-static bool plain_instruction(
-    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int count, int negative_operand) {
-    const USILInstruction *code = ctx->program->instructions + index;
-    if (code->opcode != opcode || code->operand_count != count || code->saturate ||
-        code->precise_mask || code->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
-        !usil_instruction_shape_valid(ctx->program, code) || ctx->skip_instruction[index] ||
-        ctx->compiler_model.claim_owner[index] >= 0) {
+static bool response_instruction_shape(
+    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int count, bool saturated) {
+    if (index < 0 || index >= ctx->program->instruction_count) {
         return false;
     }
+    const USILInstruction *code = ctx->program->instructions + index;
+    return code->opcode == opcode && code->operand_count == count && code->saturate == saturated &&
+           !code->precise_mask && code->condition_test == DXBC_INSTRUCTION_TEST_NONE &&
+           usil_instruction_shape_valid(ctx->program, code) && !ctx->skip_instruction[index] &&
+           ctx->compiler_model.claim_owner[index] < 0;
+}
+
+static bool plain_instruction(
+    HLSLEmitterContext *ctx, int index, USILOpcode opcode, int count, int negative_operand) {
+    if (!response_instruction_shape(ctx, index, opcode, count, false)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
     for (int operand = 0; operand < count; ++operand) {
         if (!hlsl_scalar_modifier(
                 code->operands + operand, operand == negative_operand ? 1u : 0u)) {
@@ -898,6 +907,101 @@ HLSLLayeredResponseAction hlsl_response_layered_action(HLSLEmitterContext *ctx, 
         return roles[role].action;
     }
     return HLSL_LAYERED_RESPONSE_NONE;
+}
+
+bool hlsl_response_fences_layered_derivative(HLSLEmitterContext *ctx, int index) {
+    enum { PREFIX = 20, EXTENT = 5, SPAN = 9 };
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        !ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect ||
+        index < PREFIX + EXTENT || index > ctx->program->instruction_count - (SPAN - EXTENT) ||
+        !layered_response_matches(ctx, index - PREFIX - EXTENT)) {
+        return false;
+    }
+    const int first = index - EXTENT;
+    const USILInstruction *code = ctx->program->instructions + first;
+    const int seed = scalar_lane(code[0].operands);
+    const int width = scalar_lane(code[5].operands);
+    const int edge = scalar_lane(code[4].operands);
+    if (seed < 0 || width < 0 || edge < 0 || seed == width || seed == edge || width == edge) {
+        return false;
+    }
+    const int reg = code[5].operands[0].register_index;
+    const int block = ctx->cfg.instruction_block[first];
+    if (block < 0 || ctx->cfg.instruction_block[first - 1] != block) {
+        return false;
+    }
+    const int masks[SPAN] = {16 << seed,
+        16 << width,
+        16 << edge,
+        16 << width,
+        16 << edge,
+        16 << width,
+        (16 << seed) | (16 << width),
+        16 << width,
+        16 << seed};
+    static const USILOpcode opcodes[SPAN] = {USIL_OP_MAD,
+        USIL_OP_DERIV_RTX_COARSE,
+        USIL_OP_DERIV_RTY_COARSE,
+        USIL_OP_ADD,
+        USIL_OP_ADD,
+        USIL_OP_ADD,
+        USIL_OP_ADD,
+        USIL_OP_DIV,
+        USIL_OP_MUL};
+    static const int counts[SPAN] = {4, 2, 2, 3, 3, 3, 3, 3, 3};
+    for (int step = 0; step < SPAN; ++step) {
+        const DXBCOperand *destination = code[step].operands;
+        if (!response_instruction_shape(
+                ctx, first + step, opcodes[step], counts[step], step == 8) ||
+            ctx->cfg.instruction_block[first + step] != block ||
+            destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
+            destination->register_index != reg || destination->destination_mask != masks[step] ||
+            (ctx->saved_mul_id && ctx->saved_mul_id[first + step])) {
+            return false;
+        }
+        for (int operand = 0; operand < counts[step]; ++operand) {
+            const unsigned modifier = step == 3 && operand > 0                   ? 2u
+                                      : (step == 4 || step == 6) && operand == 1 ? 1u
+                                                                                 : 0u;
+            if (!hlsl_scalar_modifier(code[step].operands + operand, modifier)) {
+                return false;
+            }
+        }
+        for (int lane = 0; lane < 4; ++lane) {
+            if ((masks[step] & (16 << lane)) &&
+                (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+                    ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane])) {
+                return false;
+            }
+        }
+    }
+    uint32_t cutoff;
+    HLSLScalarValue incoming;
+    return code[0].operands[1].type == OPERAND_TYPE_TEMP &&
+           code[0].operands[1].register_index == reg &&
+           usil_operand_source_component(code[0].operands + 1, seed) == seed &&
+           hlsl_scalar_value(ctx, first, 1, seed, &incoming) && incoming.variable >= 0 &&
+           ctx->ssa.ssa_var_defs[incoming.variable] >= 0 &&
+           ctx->ssa.ssa_var_defs[incoming.variable] < first &&
+           response_literal(ctx, first, 2, UINT32_C(0x3f000000)) &&
+           response_literal(ctx, first, 3, UINT32_C(0x3f000000)) &&
+           source_from(ctx, first + 1, 1, width, first, seed) &&
+           source_from(ctx, first + 2, 1, edge, first, seed) &&
+           source_from(ctx, first + 3, 1, width, first + 2, edge) &&
+           source_from(ctx, first + 3, 2, width, first + 1, width) &&
+           source_from(ctx, first + 4, 1, edge, first + 3, width) &&
+           scalar_literal_bits(code[4].operands + 2, edge, &cutoff) && cutoff &&
+           cutoff < UINT32_C(0x3f800000) &&
+           source_from(ctx, first + 5, 1, width, first + 3, width) &&
+           response_literal(ctx, first + 5, 2, UINT32_C(0x3f800000)) &&
+           response_component_from(ctx, first + 6, 1, first + 4, edge) &&
+           source_from(ctx, first + 6, 2, seed, first, seed) &&
+           source_from(ctx, first + 6, 2, width, first + 5, width) &&
+           response_literal(ctx, first + 7, 1, UINT32_C(0x3f800000)) &&
+           source_from(ctx, first + 7, 2, width, first + 6, width) &&
+           source_from(ctx, first + 8, 1, seed, first + 7, width) &&
+           source_from(ctx, first + 8, 2, seed, first + 6, seed);
 }
 
 bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int index) {
