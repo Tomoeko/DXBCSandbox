@@ -696,7 +696,336 @@ static int check_modulated_weight(
         model);
 }
 
+static int check_rgb_response(unsigned alpha_lane,
+    unsigned weight_lane,
+    unsigned coefficient_lane,
+    unsigned model,
+    int mutation) {
+    USILInstruction code[10] = {0};
+    for (int index = 0; index < 4; ++index) {
+        code[index] = move(index, 240, index);
+    }
+    DXBCOperand negative = operand(OPERAND_TYPE_TEMP, 1, 0);
+    uint32_t negate_token = 0x41u;
+    negative.has_neg = true;
+    negative.extended_token_count = 1;
+    negative.extended_tokens = &negate_token;
+    DXBCOperand coefficient = buffer(3);
+    coefficient.swizzle_mode = 2;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        coefficient.swizzle[lane] = (uint8_t)coefficient_lane;
+    }
+    const DXBCOperand rgb = operand(OPERAND_TYPE_TEMP, 1, 112);
+    code[4] = arithmetic(USIL_OP_MAD, rgb, negative, coefficient);
+    code[4].operand_count = 4;
+    code[4].operands[3] = scalar(OPERAND_TYPE_TEMP, 0, alpha_lane);
+    code[5] = arithmetic(USIL_OP_MUL, rgb, operand(OPERAND_TYPE_TEMP, 1, 0), buffer(1));
+    DXBCOperand alpha_uniform = buffer(1);
+    alpha_uniform.swizzle_mode = 2;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        alpha_uniform.swizzle[lane] = 3;
+    }
+    code[6] = arithmetic(USIL_OP_MUL,
+        operand(OPERAND_TYPE_TEMP, 0, 16u << alpha_lane),
+        scalar(OPERAND_TYPE_TEMP, 3, weight_lane),
+        alpha_uniform);
+    code[7] = arithmetic(
+        USIL_OP_MUL, rgb, operand(OPERAND_TYPE_TEMP, 2, 0), operand(OPERAND_TYPE_TEMP, 1, 0));
+    code[8] = arithmetic(USIL_OP_MAD,
+        operand(OPERAND_TYPE_TEMP, 0, 240u ^ (16u << alpha_lane)),
+        operand(OPERAND_TYPE_TEMP, 1, 0),
+        scalar(OPERAND_TYPE_TEMP, 0, alpha_lane));
+    code[8].operand_count = 4;
+    code[8].operands[3] = operand(OPERAND_TYPE_TEMP, 0, 0);
+    unsigned component = 0;
+    unsigned first_lane = alpha_lane == 0 ? 1 : 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        if (lane != alpha_lane) {
+            code[8].operands[1].swizzle[lane] = (uint8_t)component++;
+        }
+    }
+    if (mutation == 28) {
+        code[6].operands[0] = operand(OPERAND_TYPE_TEMP, 1, 16u << alpha_lane);
+        code[8].operands[2] = scalar(OPERAND_TYPE_TEMP, 1, alpha_lane);
+    }
+    code[9].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[4].operands[1].has_neg = false;
+            code[4].operands[1].extended_token_count = 0;
+            code[4].operands[1].extended_tokens = NULL;
+            break;
+        case 2:
+            code[4].precise_mask = 1;
+            break;
+        case 3:
+            code[7].saturate = true;
+            break;
+        case 4:
+            code[4].operands[2].min_precision = 1;
+            break;
+        case 5:
+            code[5].operands[2].swizzle[1] = 0;
+            break;
+        case 6:
+            code[6].operands[2].index_values[1] = 2;
+            code[6].operands[2].rel_offset0 = 2;
+            break;
+        case 7:
+            code[6].operands[2].swizzle[0] = 2;
+            break;
+        case 8:
+            code[7].operands[1].type = OPERAND_TYPE_INPUT;
+            break;
+        case 9:
+            code[7].operands[2].swizzle[1] = 2;
+            break;
+        case 10:
+            code[8].operands[1].swizzle[first_lane] = 2;
+            break;
+        case 11:
+            code[8].operands[2].swizzle[0] = (uint8_t)((alpha_lane + 1) % 4);
+            break;
+        case 12:
+            code[8].operands[3].swizzle[first_lane] = (uint8_t)((first_lane + 1) % 4);
+            break;
+        case 13:
+            code[4].operands[3].swizzle[0] = (uint8_t)((alpha_lane + 1) % 4);
+            break;
+        case 14:
+            code[4].operands[0] = operand(OPERAND_TYPE_TEMP, 2, 112);
+            break;
+        case 20:
+            code[7].operands[1] = operand(OPERAND_TYPE_TEMP, 1, 0);
+            break;
+        case 21:
+            code[6].operands[1].type = OPERAND_TYPE_INPUT;
+            break;
+        case 22:
+            code[8].operands[0].destination_mask = 240;
+            break;
+        case 23:
+            code[4].operands[1].type = OPERAND_TYPE_INPUT;
+            break;
+        case 24:
+            code[4].operands[3] = scalar(OPERAND_TYPE_TEMP, 2, alpha_lane);
+            break;
+        case 25:
+            code[4].operands[3].type = OPERAND_TYPE_INPUT;
+            break;
+        case 26:
+            code[8].operands[3].type = OPERAND_TYPE_INPUT;
+            break;
+        case 29:
+            code[4].operands[1].swizzle[0] = 1;
+            code[4].operands[1].swizzle[1] = 2;
+            code[4].operands[1].swizzle[2] = 3;
+            break;
+        case 30:
+            code[8].operands[0].register_index = 3;
+            code[8].operands[0].index_values[0] = 3;
+            code[8].operands[3] = operand(OPERAND_TYPE_TEMP, 3, 0);
+            break;
+        case 31:
+            code[8].operands[0].destination_mask = 112;
+            code[8].operands[1] = operand(OPERAND_TYPE_TEMP, 1, 0);
+            break;
+        case 32:
+            code[4].operands[3] = scalar(OPERAND_TYPE_TEMP, 1, 0);
+            break;
+        case 33:
+            code[4].operands[1].swizzle[1] = 0;
+            break;
+        case 34:
+            code[4].operands[3] = operand(OPERAND_TYPE_TEMP, 0, 0);
+            break;
+        case 35:
+            code[8].operands[0].destination_mask = 48;
+            break;
+        case 36:
+            code[4].operands[2].swizzle_mode = 1;
+            for (unsigned lane = 0; lane < 4; ++lane) {
+                code[4].operands[2].swizzle[lane] = (uint8_t)lane;
+            }
+            break;
+    }
+    return response_case(code,
+        10,
+        4,
+        7,
+        -1,
+        mutation == 0 || mutation == 13 || mutation == 24 || (mutation == 28 && alpha_lane == 3) ||
+            (mutation >= 29 && mutation <= 32),
+        mutation != 27,
+        mutation >= 15 && mutation <= 19 ? mutation - 11 : -1,
+        model);
+}
+
+static int check_blended_alpha(unsigned first_coefficient_lane,
+    unsigned second_coefficient_lane,
+    unsigned excluded_output_lane,
+    unsigned model,
+    int mutation) {
+    USILInstruction code[10] = {0};
+    for (int index = 0; index < 4; ++index) {
+        code[index] = move(index, 240, index);
+    }
+    DXBCOperand first_coefficient = buffer(3);
+    DXBCOperand second_coefficient = buffer(3);
+    first_coefficient.swizzle_mode = second_coefficient.swizzle_mode = 2;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        first_coefficient.swizzle[lane] = (uint8_t)first_coefficient_lane;
+        second_coefficient.swizzle[lane] = (uint8_t)second_coefficient_lane;
+    }
+    const DXBCOperand color = operand(OPERAND_TYPE_TEMP, 1, 112);
+    const DXBCOperand color_source = operand(OPERAND_TYPE_TEMP, 1, 0);
+    const DXBCOperand intermediate = operand(OPERAND_TYPE_TEMP, 2, 112);
+    const DXBCOperand intermediate_source = operand(OPERAND_TYPE_TEMP, 2, 0);
+    code[4] = arithmetic(USIL_OP_MAD, color, first_coefficient, intermediate_source);
+    code[4].operand_count = 4;
+    code[4].operands[3] = color_source;
+    code[5] = arithmetic(USIL_OP_MAD, intermediate, color_source, operand(OPERAND_TYPE_TEMP, 3, 0));
+    code[5].operand_count = 4;
+    uint32_t negate_token = 0x41u;
+    code[5].operands[3] = color_source;
+    code[5].operands[3].has_neg = true;
+    code[5].operands[3].extended_token_count = 1;
+    code[5].operands[3].extended_tokens = &negate_token;
+    code[6] = arithmetic(USIL_OP_MAD, color, second_coefficient, intermediate_source);
+    code[6].operand_count = 4;
+    code[6].operands[3] = color_source;
+    code[7] = arithmetic(USIL_OP_MUL,
+        operand(OPERAND_TYPE_TEMP, 1, 128),
+        scalar(OPERAND_TYPE_TEMP, 3, 3),
+        scalar(OPERAND_TYPE_TEMP, 1, 3));
+    code[8] = arithmetic(USIL_OP_MAD,
+        operand(OPERAND_TYPE_TEMP, 0, 240u ^ (16u << excluded_output_lane)),
+        scalar(OPERAND_TYPE_TEMP, 1, 3),
+        color_source);
+    code[8].operand_count = 4;
+    code[8].operands[3] = operand(OPERAND_TYPE_TEMP, 0, 0);
+    unsigned component = 0;
+    const unsigned first_lane = excluded_output_lane == 0 ? 1 : 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        if (lane != excluded_output_lane) {
+            code[8].operands[2].swizzle[lane] = (uint8_t)component++;
+        }
+    }
+    code[9].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 1:
+            code[4].operands[1].index_values[1] = 4;
+            break;
+        case 2:
+            code[6].operands[1].index_values[1] = 4;
+            code[6].operands[1].rel_offset0 = 4;
+            break;
+        case 3:
+            code[6].operands[1].swizzle[0] = (uint8_t)first_coefficient_lane;
+            break;
+        case 4:
+            code[5].operands[3].has_neg = false;
+            code[5].operands[3].extended_token_count = 0;
+            code[5].operands[3].extended_tokens = NULL;
+            break;
+        case 5:
+            code[5].operands[3].register_index = 0;
+            code[5].operands[3].index_values[0] = 0;
+            break;
+        case 6:
+            code[5].operands[1].swizzle[1] = 2;
+            break;
+        case 7:
+            code[6].operands[3].swizzle[1] = 2;
+            break;
+        case 8:
+            code[6].operands[2].swizzle[1] = 2;
+            break;
+        case 9:
+            code[7].operands[1].swizzle[0] = 2;
+            break;
+        case 10:
+            code[7].operands[2] = scalar(OPERAND_TYPE_TEMP, 2, 3);
+            break;
+        case 11:
+            code[7].operands[0].destination_mask = 16;
+            break;
+        case 12:
+            code[8].operands[1].swizzle[0] = 2;
+            break;
+        case 13:
+            code[8].operands[2].swizzle[first_lane] = 2;
+            break;
+        case 14:
+            code[8].operands[3].swizzle[first_lane] = (uint8_t)((first_lane + 1) % 4);
+            break;
+        case 15:
+            code[4].precise_mask = 1;
+            break;
+        case 16:
+            code[7].saturate = true;
+            break;
+        case 17:
+            code[5].saturate = true;
+            break;
+        case 18:
+            code[6].operands[1].min_precision = 1;
+            break;
+        case 25:
+            code[5].operands[2].type = OPERAND_TYPE_INPUT;
+            break;
+        case 26:
+            code[4].operands[3].type = OPERAND_TYPE_INPUT;
+            break;
+        case 27:
+            code[8].operands[0].destination_mask = 48;
+            break;
+        case 28:
+            code[5].operands[2] = intermediate_source;
+            code[7].operands[1] = scalar(OPERAND_TYPE_TEMP, 2, 3);
+            break;
+        case 29:
+            code[4].operands[2].type = OPERAND_TYPE_INPUT;
+            break;
+        case 30:
+            code[4].operands[2].swizzle[1] = 2;
+            break;
+    }
+    return response_case(code,
+        10,
+        4,
+        7,
+        -1,
+        mutation == 0 && first_coefficient_lane != second_coefficient_lane,
+        mutation != 24,
+        mutation >= 19 && mutation <= 23 ? mutation - 15 : -1,
+        model);
+}
+
 int main(void) {
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned first = 0; first < 4; ++first) {
+            for (unsigned second = 0; second < 4; ++second) {
+                for (unsigned output_lane = 0; output_lane < 4; ++output_lane) {
+                    for (int mutation = 0; mutation < 31; ++mutation) {
+                        CHECK(
+                            check_blended_alpha(first, second, output_lane, model, mutation) == 0);
+                    }
+                }
+            }
+        }
+    }
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned alpha = 0; alpha < 4; ++alpha) {
+            for (unsigned weight = 0; weight < 4; ++weight) {
+                for (unsigned coefficient = 0; coefficient < 4; ++coefficient) {
+                    for (int mutation = 0; mutation < 37; ++mutation) {
+                        CHECK(check_rgb_response(alpha, weight, coefficient, model, mutation) == 0);
+                    }
+                }
+            }
+        }
+    }
     for (unsigned model = 4; model <= 5; ++model) {
         for (unsigned weight_lane = 0; weight_lane < 4; ++weight_lane) {
             for (unsigned other_lane = 0; other_lane < 4; ++other_lane) {
