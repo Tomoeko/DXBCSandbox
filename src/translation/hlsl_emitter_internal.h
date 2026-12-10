@@ -996,6 +996,9 @@ void detect_loop_patterns(HLSLEmitterContext* ctx);
 void detect_cross_product_patterns(HLSLEmitterContext* ctx);
 void detect_reused_multiply_expressions(HLSLEmitterContext* ctx);
 void hlsl_detect_shared_fragment_products(HLSLEmitterContext *ctx);
+/* Revalidate a registered product consumer against its unique bounded producer,
+ * current SSA factors, dominance and packed component map. Does not mutate plans. */
+bool hlsl_shared_product_consumer_matches(HLSLEmitterContext *ctx, int instruction);
 void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx);
 /* Proves a raw scalar complement feeding a saturated accumulation. A false
  * integer identity keeps FXC from reassociating these decoded additions. */

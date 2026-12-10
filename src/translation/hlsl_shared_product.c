@@ -6,14 +6,14 @@
 
 enum { SHARED_PRODUCT_DISTANCE = 512 };
 
-static bool product_instruction(HLSLEmitterContext *ctx, int index, USILOpcode opcode) {
+static bool product_shape(HLSLEmitterContext *ctx, int index, USILOpcode opcode, bool registered) {
     const USILInstruction *code = ctx->program->instructions + index;
     const DXBCOperand *destination = &code->operands[0];
     if (code->opcode != opcode || code->operand_count != (opcode == USIL_OP_MUL ? 3 : 4) ||
         code->saturate || code->precise_mask ||
         code->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
         !usil_instruction_shape_valid(ctx->program, code) || ctx->skip_instruction[index] ||
-        ctx->saved_mul_id[index] || ctx->compiler_model.claim_owner[index] >= 0 ||
+        (!registered && ctx->saved_mul_id[index]) || ctx->compiler_model.claim_owner[index] >= 0 ||
         destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
         !destination->destination_mask || (destination->destination_mask & ~240)) {
         return false;
@@ -34,6 +34,10 @@ static bool product_instruction(HLSLEmitterContext *ctx, int index, USILOpcode o
         }
     }
     return true;
+}
+
+static bool product_instruction(HLSLEmitterContext *ctx, int index, USILOpcode opcode) {
+    return product_shape(ctx, index, opcode, false);
 }
 
 static bool same_factor(HLSLEmitterContext *ctx,
@@ -65,8 +69,9 @@ static bool same_factor(HLSLEmitterContext *ctx,
  * physical destination is overwritten. Match every consumer lane against the
  * producer's factors and current SSA values, not register spelling.
  * Keep the original MUL and MAD destinations and all intervening effects. */
-static unsigned shared_components(HLSLEmitterContext *ctx, int first, int second, bool reverse) {
-    if (!product_instruction(ctx, second, USIL_OP_MAD) ||
+static unsigned shared_component_map(
+    HLSLEmitterContext *ctx, int first, int second, bool reverse, bool registered) {
+    if (!product_shape(ctx, second, USIL_OP_MAD, registered) ||
         is_mask_non_contiguous(ctx->program->instructions[second].operands[0].destination_mask) ||
         !hlsl_cfg_dominates(
             &ctx->cfg, ctx->cfg.instruction_block[first], ctx->cfg.instruction_block[second])) {
@@ -100,6 +105,46 @@ static unsigned shared_components(HLSLEmitterContext *ctx, int first, int second
         ++count;
     }
     return components | (count << 8);
+}
+
+static unsigned shared_components(HLSLEmitterContext *ctx, int first, int second, bool reverse) {
+    return shared_component_map(ctx, first, second, reverse, false);
+}
+
+bool hlsl_shared_product_consumer_matches(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        !ctx->saved_mul_id || !ctx->saved_mul_is_definition || !ctx->saved_mul_components ||
+        !ctx->saved_mul_reverse_definition || !ctx->compiler_model.claim_owner || index < 1 ||
+        index >= ctx->program->instruction_count || ctx->saved_mul_count < 1 ||
+        ctx->saved_mul_count > ctx->program->instruction_count) {
+        return false;
+    }
+    const int saved = ctx->saved_mul_id[index];
+    if (saved < 1 || saved > ctx->saved_mul_count || ctx->saved_mul_is_definition[index] ||
+        !ctx->saved_mul_components[index]) {
+        return false;
+    }
+    const int begin = index < SHARED_PRODUCT_DISTANCE ? 0 : index - SHARED_PRODUCT_DISTANCE + 1;
+    int producer = -1;
+    for (int first = begin; first < index; ++first) {
+        if (ctx->saved_mul_id[first] != saved || !ctx->saved_mul_is_definition[first]) {
+            continue;
+        }
+        if (producer >= 0) {
+            return false;
+        }
+        producer = first;
+    }
+    if (producer < 0 || ctx->saved_mul_components[producer] ||
+        !product_shape(ctx, producer, USIL_OP_MUL, true)) {
+        return false;
+    }
+    const DXBCOperand *destination = ctx->program->instructions[producer].operands;
+    const int width = get_mask_component_count(destination->destination_mask);
+    return width >= 2 && width <= 3 && !is_mask_non_contiguous(destination->destination_mask) &&
+           shared_component_map(
+               ctx, producer, index, ctx->saved_mul_reverse_definition[producer], true) ==
+               ctx->saved_mul_components[index];
 }
 
 static bool packed_product_min(HLSLEmitterContext *ctx, int index) {

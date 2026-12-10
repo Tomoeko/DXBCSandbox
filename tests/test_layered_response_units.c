@@ -312,9 +312,16 @@ static void mutate_graph(USILInstruction span[SPAN], int mutation, bool additive
     }
 }
 
-static bool check_case(unsigned model, const Layout *layout, int mutation, bool additive_weight) {
+static bool check_case(
+    unsigned model, const Layout *layout, int mutation, bool additive_weight, bool shared_weight) {
     USILInstruction code[COUNT] = {0};
     build_graph(code, layout, additive_weight);
+    if (shared_weight) {
+        DXBCOperand destination = code[3].operands[0];
+        destination.destination_mask = 48;
+        code[3] = binary(
+            USIL_OP_MUL, destination, code[FIRST + 4].operands[1], code[FIRST + 4].operands[2]);
+    }
     mutate_graph(code + FIRST, mutation, additive_weight);
     USILConstantBuffer buffer = {.reg_idx = 3, .size = 3};
     USILProgram program = {.instructions = code,
@@ -333,6 +340,10 @@ static bool check_case(unsigned model, const Layout *layout, int mutation, bool 
     CHECK(ctx);
     int owners[COUNT];
     int saved[COUNT] = {0};
+    bool definitions[COUNT] = {0};
+    bool reverse[COUNT] = {0};
+    unsigned short components[COUNT] = {0};
+    signed char swaps[COUNT] = {0};
     for (int index = 0; index < COUNT; ++index) {
         owners[index] = -1;
     }
@@ -342,11 +353,21 @@ static bool check_case(unsigned model, const Layout *layout, int mutation, bool 
     bool redirects[TEMPS][4] = {{false}};
     ctx->compiler_model.claim_owner = owners;
     ctx->saved_mul_id = saved;
+    ctx->saved_mul_is_definition = definitions;
+    ctx->saved_mul_reverse_definition = reverse;
+    ctx->saved_mul_components = components;
+    ctx->compiler_model.swap_binary_operands = swaps;
     ctx->has_int_temp = integers;
     ctx->has_ftoi_temp = conversions;
     ctx->has_deferred_float = deferred;
     ctx->has_write_redirect = redirects;
     ctx->use_uint_temps = true;
+    if (shared_weight) {
+        hlsl_detect_shared_fragment_products(ctx);
+        CHECK(ctx->saved_mul_count == 1 && saved[3] == saved[FIRST + 4] && saved[3] == 1);
+        CHECK(definitions[3] && !definitions[FIRST + 4]);
+        CHECK(hlsl_shared_product_consumer_matches(ctx, FIRST + 4));
+    }
     if (mutation >= 41 && mutation <= 60) {
         owners[FIRST + mutation - 41] = 0;
     } else if (mutation >= 61 && mutation <= 80) {
@@ -395,6 +416,48 @@ static bool check_case(unsigned model, const Layout *layout, int mutation, bool 
             break;
         case 230:
             program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
+            break;
+        case 274:
+            saved[FIRST + 4] = ctx->saved_mul_count + 1;
+            break;
+        case 275:
+            definitions[FIRST + 4] = true;
+            break;
+        case 276:
+            saved[3] += 1;
+            break;
+        case 277:
+            definitions[3] = false;
+            break;
+        case 278:
+            components[FIRST + 4] ^= 1u;
+            break;
+        case 279:
+            reverse[3] = !reverse[3];
+            break;
+        case 280:
+            components[FIRST + 4] = 0;
+            break;
+        case 281:
+            ctx->saved_mul_is_definition = NULL;
+            break;
+        case 282:
+            ctx->saved_mul_reverse_definition = NULL;
+            break;
+        case 283:
+            ctx->saved_mul_components = NULL;
+            break;
+        case 284:
+            code[3].precise_mask = 1;
+            break;
+        case 285:
+            code[3].operands[0].destination_mask = 80;
+            break;
+        case 286:
+            owners[3] = 0;
+            break;
+        case 287:
+            code[3].operands[1].swizzle[0] = 1;
             break;
     }
     static const HLSLLayeredResponseAction expected[SPAN] = {HLSL_LAYERED_RESPONSE_NONE,
@@ -465,9 +528,17 @@ int main(void) {
         for (unsigned layout = 0; layout < sizeof(layouts) / sizeof(*layouts); ++layout) {
             for (unsigned additive = 0; additive < 2; ++additive) {
                 for (int mutation = 0; mutation <= (additive ? 273 : 272); ++mutation) {
-                    if (!check_case(model, layouts + layout, mutation, additive != 0)) {
+                    if (!check_case(model, layouts + layout, mutation, additive != 0, false)) {
                         return 1;
                     }
+                }
+            }
+            if (!check_case(model, layouts + layout, 0, false, true)) {
+                return 1;
+            }
+            for (int mutation = 274; mutation <= 287; ++mutation) {
+                if (!check_case(model, layouts + layout, mutation, false, true)) {
+                    return 1;
                 }
             }
         }

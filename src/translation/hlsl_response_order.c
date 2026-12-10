@@ -841,7 +841,8 @@ static bool layered_response_matches(HLSLEmitterContext *ctx, int first) {
             destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
             (destination->destination_mask & ~240) ||
             get_mask_component_count(destination->destination_mask) != widths[step] ||
-            (ctx->saved_mul_id && ctx->saved_mul_id[first + step])) {
+            (ctx->saved_mul_id && ctx->saved_mul_id[first + step] &&
+                (step != 4 || !hlsl_shared_product_consumer_matches(ctx, first + step)))) {
             return false;
         }
         const int reg = destination->register_index;
