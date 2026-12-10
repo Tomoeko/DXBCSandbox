@@ -1000,6 +1000,9 @@ void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx);
 /* Proves a raw scalar complement feeding a saturated accumulation. A false
  * integer identity keeps FXC from reassociating these decoded additions. */
 bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int instruction);
+/* Preserves a float RGB sample product before a uniform or sampled bias MAD.
+ * The vector fence is false for every input bit pattern. */
+bool hlsl_response_fences_sampled_color(HLSLEmitterContext *ctx, int instruction);
 void detect_surface_tangent_frame(HLSLEmitterContext* ctx);
 void detect_indexed_face_basis(HLSLEmitterContext* ctx);
 bool build_component_provenance(HLSLEmitterContext* ctx);

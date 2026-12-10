@@ -1226,7 +1226,156 @@ static int check_complement_fence(uint32_t coefficient_bits,
     return 0;
 }
 
+static int check_sampled_color(unsigned model, bool uniform, int mutation) {
+    char path[1024];
+    const int length = snprintf(path,
+        sizeof(path),
+        "%s/compiler_sampled_%s_sm%u.dxbc.b64",
+        DXBC_FRAGMENT_GRAPH_FIXTURE_DIR,
+        uniform ? "uniform" : "color",
+        model);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    HLSLAnalysisFixture fixture = {0};
+    CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
+    CHECK(fixture.program.instruction_count == (uniform ? 6 : 7));
+    CHECK(fixture.program.temp_count == (uniform ? 1 : 2));
+    const int chain_count = uniform ? 3 : 5;
+    const int sum = uniform ? 2 : 4;
+    const int bias_product = uniform ? 1 : 3;
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
+    CHECK(ctx);
+    int owners[7];
+    for (unsigned index = 0; index < 7; ++index) {
+        owners[index] = -1;
+    }
+    bool integers[2][4] = {{false}};
+    bool conversions[2][4] = {{false}};
+    bool deferred[2][4] = {{false}};
+    bool redirects[2][4] = {{false}};
+    ctx->has_int_temp = integers;
+    ctx->has_ftoi_temp = conversions;
+    ctx->has_deferred_float = deferred;
+    ctx->has_write_redirect = redirects;
+    ctx->compiler_model.claim_owner = owners;
+    USILInstruction *code = fixture.program.instructions;
+    if (mutation >= 1 && mutation <= 5) {
+        code[(mutation - 1) % chain_count].saturate = true;
+    } else if (mutation >= 6 && mutation <= 10) {
+        code[(mutation - 6) % chain_count].precise_mask = 1;
+    } else if (mutation >= 11 && mutation <= 15) {
+        owners[(mutation - 11) % chain_count] = 0;
+    } else if (mutation >= 16 && mutation <= 20) {
+        ctx->skip_instruction[(mutation - 16) % chain_count] = true;
+    }
+    switch (mutation) {
+        case 21:
+            code[1].operands[2].type = OPERAND_TYPE_INPUT;
+            break;
+        case 22:
+            if (uniform) {
+                code[sum].operands[3].index_values[1] = 1;
+            } else {
+                code[bias_product].operands[2].imm_values[1] ^= 1u;
+                code[bias_product].operands[2].immediate_words[1] ^= 1u;
+            }
+            break;
+        case 23:
+            code[1].operands[2].immediate_word_count = 3;
+            break;
+        case 24:
+            code[1].operands[1].swizzle[0] = 1;
+            break;
+        case 25:
+            code[sum].operands[1].swizzle[1] = 2;
+            break;
+        case 26:
+            code[0].operands[0].destination_mask = 48;
+            break;
+        case 27:
+            code[sum].operands[0].type = uniform ? OPERAND_TYPE_OUTPUT : OPERAND_TYPE_TEMP;
+            break;
+        case 28:
+            code[1].operands[2].has_abs = true;
+            break;
+        case 29:
+            ctx->use_uint_temps = true;
+            break;
+        case 30:
+            ctx->emit_mode = HLSL_EMIT_MODE_READABLE;
+            break;
+        case 31:
+            fixture.program.has_parsed_signature_authority = false;
+            break;
+        case 32:
+            ctx->has_write_redirect = NULL;
+            break;
+        case 33:
+            integers[0][1] = true;
+            break;
+        case 34:
+            deferred[0][1] = true;
+            break;
+        case 35:
+            redirects[0][1] = true;
+            break;
+        case 36:
+            conversions[0][1] = true;
+            break;
+        case 37:
+            code[0].opcode = USIL_OP_LD;
+            break;
+        case 38:
+            code[sum].operands[2].type = OPERAND_TYPE_OUTPUT;
+            break;
+        case 39:
+            code[sum].operands[0].index_values[0] = 1;
+            break;
+        case 40:
+            code[bias_product].operands[2].imm_value_count = 5;
+            break;
+        case 41:
+            code[sum].operands[3].swizzle[2] = 4;
+            break;
+        case 42:
+            ctx->cfg.instruction_block[2] = -1;
+            break;
+    }
+    const bool accepted = hlsl_response_fences_sampled_color(ctx, 1);
+    if (accepted != (mutation == 0)) {
+        fprintf(stderr,
+            "Sampled color SM%u uniform=%d mutation %d: accepted=%d\n",
+            model,
+            uniform,
+            mutation,
+            accepted);
+    }
+    CHECK(accepted == (mutation == 0));
+    CHECK(!hlsl_response_fences_sampled_color(ctx, -1));
+    CHECK(!hlsl_response_fences_sampled_color(ctx, 0));
+    CHECK(!hlsl_response_fences_sampled_color(ctx, 7));
+    CHECK(!hlsl_response_fences_sampled_color(NULL, 1));
+    test_hlsl_analysis_destroy(ctx);
+    if (mutation == 0) {
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        StringBuilder source;
+        sb_init(&source);
+        CHECK(hlsl_emit_with_options(&fixture.program, &source, NULL, NULL, NULL, &options));
+        CHECK(strstr(source.buf, "[branch] if (any((asuint(r0.xyz) & ~asuint(r0.xyz)) != 0u))"));
+        sb_free(&source);
+    }
+    test_hlsl_analysis_fixture_dispose(&fixture);
+    return 0;
+}
+
 int main(void) {
+    /* Controlled fixtures use compile flags 32768 and strip flags 7. Wine and
+     * Release wibo produce identical complete containers for both models. */
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (int mutation = 0; mutation <= 42; ++mutation) {
+            CHECK(check_sampled_color(model, false, mutation) == 0);
+            CHECK(check_sampled_color(model, true, mutation) == 0);
+        }
+    }
     static const uint32_t coefficients[] = {
         UINT32_C(0x3e800000), UINT32_C(0x3f000000), UINT32_C(0x3fa00000)};
     for (unsigned model = 4; model <= 5; ++model) {

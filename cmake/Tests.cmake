@@ -504,6 +504,8 @@ if(BUILD_TESTING)
         tests/test_fragment_graph_units.c fragment_graph_units)
     target_sources(test_fragment_graph_units PRIVATE
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    target_compile_definitions(test_fragment_graph_units PRIVATE
+        DXBC_FRAGMENT_GRAPH_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     dxbc_add_core_test(test_cbuffer_projection_units
         tests/test_cbuffer_projection_units.c cbuffer_projection_units)
     dxbc_add_core_test(test_usil_validation_units

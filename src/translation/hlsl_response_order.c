@@ -449,6 +449,132 @@ static bool scalar_literal_bits(const DXBCOperand *value, int lane, uint32_t *bi
     return true;
 }
 
+static bool float_rgb_temporary(HLSLEmitterContext *ctx, const DXBCOperand *value) {
+    if (value->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, value) ||
+        value->destination_mask != 112) {
+        return false;
+    }
+    const int reg = value->register_index;
+    for (int lane = 0; lane < 3; ++lane) {
+        if (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+            ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool sampled_rgb_product(HLSLEmitterContext *ctx, int index) {
+    if (index < 1 || index >= ctx->program->instruction_count ||
+        !plain_instruction(ctx, index - 1, USIL_OP_SAMPLE, 4, -1) ||
+        !plain_instruction(ctx, index, USIL_OP_MUL, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *color = &code[0].operands[0];
+    const DXBCOperand *sample = &code[-1].operands[0];
+    const int block = ctx->cfg.instruction_block[index];
+    if (block < 0 || ctx->cfg.instruction_block[index - 1] != block ||
+        !float_rgb_temporary(ctx, color) || sample->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, sample) || sample->register_index != color->register_index ||
+        (sample->destination_mask != 112 && sample->destination_mask != 240)) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        uint32_t bits;
+        if (!source_from(ctx, index, 1, lane, index - 1, lane) ||
+            !scalar_literal_bits(&code[0].operands[2], lane, &bits)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool independent_color_weight(HLSLEmitterContext *ctx, int index, int color_reg) {
+    const DXBCOperand *weight = &ctx->program->instructions[index].operands[2];
+    if (!hlsl_scalar_register(ctx, weight) ||
+        (weight->type == OPERAND_TYPE_TEMP && weight->register_index == color_reg)) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        HLSLScalarValue value;
+        if (!hlsl_scalar_value(ctx, index, 2, lane, &value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool sampled_uniform_response(HLSLEmitterContext *ctx, int index) {
+    if (index > ctx->program->instruction_count - 2 ||
+        !plain_instruction(ctx, index + 1, USIL_OP_MAD, 4, 3) ||
+        ctx->cfg.instruction_block[index + 1] != ctx->cfg.instruction_block[index]) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    DXBCOperand uniform = code[1].operands[3];
+    uniform.has_neg = false;
+    uniform.extended_token_count = 0;
+    uniform.extended_tokens = NULL;
+    if (!float_rgb_temporary(ctx, &code[1].operands[0]) || !hlsl_scalar_fixed_cbuffer(&uniform) ||
+        !independent_color_weight(ctx, index + 1, code[0].operands[0].register_index)) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        if (!source_from(ctx, index + 1, 1, lane, index, lane) ||
+            usil_operand_source_component(&uniform, lane) != lane) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool sampled_bias_response(HLSLEmitterContext *ctx, int index) {
+    if (index > ctx->program->instruction_count - 4 || !sampled_rgb_product(ctx, index + 2) ||
+        !plain_instruction(ctx, index + 3, USIL_OP_MAD, 4, -1) ||
+        ctx->cfg.instruction_block[index + 2] != ctx->cfg.instruction_block[index] ||
+        ctx->cfg.instruction_block[index + 3] != ctx->cfg.instruction_block[index]) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const DXBCOperand *color = &code[0].operands[0];
+    const DXBCOperand *bias = &code[2].operands[0];
+    const DXBCOperand *output = &code[3].operands[0];
+    const DXBCOperand *weight = &code[3].operands[2];
+    if (color->register_index == bias->register_index || output->type != OPERAND_TYPE_OUTPUT ||
+        output->destination_mask != 112 || output->register_index < 0 ||
+        output->register_index >= 8 || output->register_index_dim != 1 ||
+        !output->index_has_immediate[0] || output->index_representations[0] ||
+        output->index_value_exceeds_int[0] ||
+        output->index_values[0] != (unsigned)output->register_index ||
+        !independent_color_weight(ctx, index + 3, color->register_index) ||
+        (weight->type == OPERAND_TYPE_TEMP && weight->register_index == bias->register_index)) {
+        return false;
+    }
+    uint32_t first_bias_bits = 0;
+    for (int lane = 0; lane < 3; ++lane) {
+        uint32_t bias_bits;
+        if (!source_from(ctx, index + 3, 1, lane, index, lane) ||
+            !source_from(ctx, index + 3, 3, lane, index + 2, lane) ||
+            !scalar_literal_bits(&code[2].operands[2], lane, &bias_bits) ||
+            (lane && bias_bits != first_bias_bits)) {
+            return false;
+        }
+        first_bias_bits = bias_bits;
+    }
+    return true;
+}
+
+bool hlsl_response_fences_sampled_color(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect ||
+        !sampled_rgb_product(ctx, index)) {
+        return false;
+    }
+    return sampled_uniform_response(ctx, index) || sampled_bias_response(ctx, index);
+}
+
 bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
         !ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
