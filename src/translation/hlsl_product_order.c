@@ -318,7 +318,7 @@ static FogBlendProduct fog_blend_product(HLSLEmitterContext *ctx, int index, int
     return FOG_BLEND_NONE;
 }
 
-static bool fog_weight_blend(HLSLEmitterContext *ctx,
+static int fog_weight_blend(HLSLEmitterContext *ctx,
     int first,
     const HLSLScalarValue retained[PRODUCT_COMPONENTS],
     const HLSLScalarValue lighting[PRODUCT_COMPONENTS]) {
@@ -326,12 +326,22 @@ static bool fog_weight_blend(HLSLEmitterContext *ctx,
         !shape(ctx, first - 1, USIL_OP_MAD, 4, 3, -1) ||
         !shape(ctx, first, USIL_OP_DIV, 3, 1, -1) || !shape(ctx, first + 1, USIL_OP_ADD, 3, 1, 1) ||
         !shape(ctx, first + 2, USIL_OP_MUL, 3, 1, -1) ||
-        !shape(ctx, first + 3, USIL_OP_MAX, 3, 1, -1) ||
-        !shape_with_saturation(ctx, first + 4, USIL_OP_MAD, 4, 1, -1, true) ||
-        !shape(ctx, first + 5, USIL_OP_MAD, 4, 3, -1)) {
-        return false;
+        !shape(ctx, first + 3, USIL_OP_MAX, 3, 1, -1)) {
+        return -1;
     }
     const USILInstruction *code = ctx->program->instructions + first;
+    const bool linear = code[4].opcode == USIL_OP_MAD;
+    const bool squared = !linear && code[5].opcode == USIL_OP_MUL;
+    if (!linear && first > ctx->program->instruction_count - 8) {
+        return -1;
+    }
+    const bool clamped = !linear && (!squared || code[7].opcode == USIL_OP_MIN);
+    const int exponential = squared ? 6 : 5;
+    const int blend = linear ? 5 : squared && clamped ? 8 : 7;
+    if (first > ctx->program->instruction_count - blend - 1 ||
+        !shape(ctx, first + blend, USIL_OP_MAD, 4, 3, -1)) {
+        return -1;
+    }
     const DXBCOperand *denominator = code[0].operands + 2;
     const DXBCOperand *scale = code[2].operands + 2;
     const DXBCOperand *range = code[4].operands + 2;
@@ -340,33 +350,51 @@ static bool fog_weight_blend(HLSLEmitterContext *ctx,
         !hlsl_scalar_register(ctx, code[0].operands + 1) ||
         !buffer_scalar_reference(ctx, denominator, false) ||
         !buffer_scalar_reference(ctx, scale, false) || !buffer_scalar(ctx, range) ||
-        !buffer_scalar(ctx, bias) || denominator->register_index != scale->register_index ||
+        denominator->register_index != scale->register_index ||
         denominator->rel_offset0 != scale->rel_offset0 ||
         denominator->swizzle[0] == scale->swizzle[0] ||
-        range->register_index != bias->register_index || range->rel_offset0 != bias->rel_offset0 ||
-        range->swizzle[0] == bias->swizzle[0] ||
         !literal_bits(code[1].operands + 2, UINT32_C(0x3f800000)) ||
         !literal_bits(code[3].operands + 2, 0)) {
-        return false;
+        return -1;
+    }
+    if (linear) {
+        if (!shape_with_saturation(ctx, first + 4, USIL_OP_MAD, 4, 1, -1, true) ||
+            !buffer_scalar(ctx, bias) || range->register_index != bias->register_index ||
+            range->rel_offset0 != bias->rel_offset0 || range->swizzle[0] == bias->swizzle[0]) {
+            return -1;
+        }
+    } else if (!shape(ctx, first + 4, USIL_OP_MUL, 3, 1, -1) ||
+               (squared && !shape(ctx, first + 5, USIL_OP_MUL, 3, 1, 2)) ||
+               !shape(ctx, first + exponential, USIL_OP_EXP, 2, 1, squared ? -1 : 1) ||
+               (clamped &&
+                   (!shape(ctx, first + blend - 1, USIL_OP_MIN, 3, 1, -1) ||
+                       !literal_bits(code[blend - 1].operands + 2, UINT32_C(0x3f800000))))) {
+        return -1;
     }
     HLSLScalarValue input[PRODUCT_COMPONENTS];
     HLSLScalarValue accumulated[PRODUCT_COMPONENTS];
     HLSLScalarValue weight[PRODUCT_COMPONENTS];
     if (!values(ctx, first - 1, 3, input) || !equal(lighting, input, 3) ||
         !destinations(ctx, first - 1, accumulated)) {
-        return false;
+        return -1;
     }
-    for (int step = 0; step < 4; ++step) {
+    for (int step = 0; step < blend - 1; ++step) {
         if (!destinations(ctx, first + step, weight) || !values(ctx, first + step + 1, 1, input) ||
             !hlsl_scalar_equal(weight, input)) {
-            return false;
+            return -1;
+        }
+        if (squared && step == 4 &&
+            (!values(ctx, first + 5, 2, input) || !hlsl_scalar_equal(weight, input))) {
+            return -1;
         }
     }
-    return destinations(ctx, first + 4, weight) && values(ctx, first + 5, 1, input) &&
-           hlsl_scalar_equal(weight, input) && hlsl_scalar_equal(weight, input + 1) &&
-           hlsl_scalar_equal(weight, input + 2) && values(ctx, first + 5, 2, input) &&
-           equal(retained, input, 3) && values(ctx, first + 5, 3, input) &&
-           equal(accumulated, input, 3);
+    return destinations(ctx, first + blend - 1, weight) && values(ctx, first + blend, 1, input) &&
+                   hlsl_scalar_equal(weight, input) && hlsl_scalar_equal(weight, input + 1) &&
+                   hlsl_scalar_equal(weight, input + 2) && values(ctx, first + blend, 2, input) &&
+                   equal(retained, input, 3) && values(ctx, first + blend, 3, input) &&
+                   equal(accumulated, input, 3)
+               ? first + blend
+               : -1;
 }
 
 /* A clamped lighting tuple and a retained RGB product meet after the scalar
@@ -412,8 +440,9 @@ static bool retained_fog_product(HLSLEmitterContext *ctx, int index) {
             ctx->compiler_model.claim_owner[node] >= 0) {
             return false;
         }
-        if (node > index && node + 5 <= last && fog_weight_blend(ctx, node, retained, lighting)) {
-            for (int tail = node + 1; tail <= node + 5; ++tail) {
+        const int blend = node > index ? fog_weight_blend(ctx, node, retained, lighting) : -1;
+        if (blend >= 0 && blend <= last) {
+            for (int tail = node + 1; tail <= blend; ++tail) {
                 if (ctx->cfg.instruction_block[tail] != block || ctx->skip_instruction[tail] ||
                     ctx->compiler_model.claim_owner[tail] >= 0) {
                     return false;

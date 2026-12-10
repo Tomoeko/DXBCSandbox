@@ -1442,7 +1442,15 @@ static DXBCOperand fog_buffer(int row, unsigned lane) {
     return result;
 }
 
-static int check_retained_fog_product(unsigned model, unsigned lane, int gap, int mutation) {
+typedef enum {
+    FOG_LINEAR_RESPONSE,
+    FOG_EXP_RESPONSE,
+    FOG_EXP2_RESPONSE,
+    FOG_EXP2_UNCLAMPED_RESPONSE
+} FogResponse;
+
+static int check_retained_fog_product(
+    unsigned model, unsigned lane, int gap, FogResponse response, int mutation) {
     enum { CAPACITY = 64, PRODUCT = 5 };
     USILInstruction code[CAPACITY] = {0};
     for (int reg = 0; reg < 4; ++reg) {
@@ -1458,7 +1466,9 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
         operand(OPERAND_TYPE_TEMP, 0, 112),
         operand(OPERAND_TYPE_TEMP, 1, 0),
         operand(OPERAND_TYPE_TEMP, 0, 0));
-    const int padding = mutation == 83 ? 34 : gap;
+    const int blend = response == FOG_LINEAR_RESPONSE ? 5 : response == FOG_EXP2_RESPONSE ? 8 : 7;
+    const int exponential = response == FOG_EXP_RESPONSE ? 5 : 6;
+    const int padding = mutation == 83 ? 39 - blend : gap == 33 ? 38 - blend : gap;
     for (int index = 0; index < padding; ++index) {
         code[6 + index] = move(5, 16, index % 2);
     }
@@ -1485,17 +1495,29 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
     code[first + 4].operand_count = 4;
     code[first + 4].operands[3] = fog_buffer(1, 2);
     code[first + 4].saturate = true;
-    code[first + 5] = arithmetic(
+    if (response != FOG_LINEAR_RESPONSE) {
+        code[first + 4] = arithmetic(USIL_OP_MUL, destination, weight, fog_buffer(1, 1));
+        if (response >= FOG_EXP2_RESPONSE) {
+            code[first + 5] = arithmetic(USIL_OP_MUL, destination, weight, negative);
+        }
+        code[first + exponential] = arithmetic(
+            USIL_OP_EXP, destination, response == FOG_EXP_RESPONSE ? negative : weight, zero);
+        code[first + exponential].operand_count = 2;
+        if (response != FOG_EXP2_UNCLAMPED_RESPONSE) {
+            code[first + blend - 1] = arithmetic(USIL_OP_MIN, destination, weight, one());
+        }
+    }
+    code[first + blend] = arithmetic(
         USIL_OP_MAD, operand(OPERAND_TYPE_TEMP, 3, 112), weight, operand(OPERAND_TYPE_TEMP, 0, 0));
-    code[first + 5].operand_count = 4;
-    code[first + 5].operands[3] = operand(OPERAND_TYPE_TEMP, 3, 0);
-    code[first + 6] = arithmetic(
+    code[first + blend].operand_count = 4;
+    code[first + blend].operands[3] = operand(OPERAND_TYPE_TEMP, 3, 0);
+    code[first + blend + 1] = arithmetic(
         USIL_OP_MOV, operand(OPERAND_TYPE_OUTPUT, 0, 112), operand(OPERAND_TYPE_TEMP, 3, 0), zero);
-    code[first + 6].operand_count = 2;
-    code[first + 7].opcode = USIL_OP_RET;
-    const int count = first + 8;
+    code[first + blend + 1].operand_count = 2;
+    code[first + blend + 2].opcode = USIL_OP_RET;
+    const int count = first + blend + 3;
     const int critical[] = {
-        4, PRODUCT, first - 1, first, first + 1, first + 2, first + 3, first + 4, first + 5};
+        4, PRODUCT, first - 1, first, first + 1, first + 2, first + 3, first + 4, first + blend};
     if (mutation >= 1 && mutation <= 9) {
         code[critical[mutation - 1]].precise_mask = 1;
     } else if (mutation >= 10 && mutation <= 18) {
@@ -1514,13 +1536,13 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
             code[first - 1].operands[3] = operand(OPERAND_TYPE_TEMP, 1, 0);
             break;
         case 64:
-            code[first + 5].operands[2] = operand(OPERAND_TYPE_TEMP, 1, 0);
+            code[first + blend].operands[2] = operand(OPERAND_TYPE_TEMP, 1, 0);
             break;
         case 65:
-            code[first + 5].operands[3] = operand(OPERAND_TYPE_TEMP, 2, 0);
+            code[first + blend].operands[3] = operand(OPERAND_TYPE_TEMP, 2, 0);
             break;
         case 66:
-            code[first + 5].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
+            code[first + blend].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
             break;
         case 67:
             code[first + 2].operands[2] = fog_buffer(2, 3);
@@ -1529,10 +1551,18 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
             code[first + 2].operands[2] = fog_buffer(3, 0);
             break;
         case 69:
-            code[first + 4].operands[3] = fog_buffer(2, 2);
+            if (response == FOG_LINEAR_RESPONSE) {
+                code[first + 4].operands[3] = fog_buffer(2, 2);
+            } else {
+                code[first + 4].operands[2] = fog_buffer(7, 1);
+            }
             break;
         case 70:
-            code[first + 4].operands[3] = fog_buffer(1, 1);
+            if (response == FOG_LINEAR_RESPONSE) {
+                code[first + 4].operands[3] = fog_buffer(1, 1);
+            } else {
+                code[first + 4].operands[2].min_precision = 1;
+            }
             break;
         case 71:
             code[first + 1].operands[2] = zero;
@@ -1564,6 +1594,38 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
         case 84:
             code[6] = move(0, 112, 0);
             break;
+        case 86:
+            code[first + exponential].precise_mask = 1;
+            break;
+        case 87:
+            code[first + exponential].saturate = true;
+            break;
+        case 91:
+            if (response == FOG_EXP2_UNCLAMPED_RESPONSE) {
+                code[first + exponential].operands[1] = scalar(OPERAND_TYPE_TEMP, 3, lane);
+            } else {
+                code[first + blend - 1].operands[2] = zero;
+            }
+            break;
+        case 92:
+            for (unsigned component = 0; component < 4; ++component) {
+                code[first + exponential].operands[1].swizzle[component] =
+                    (uint8_t)((lane + 1) % 4);
+            }
+            break;
+        case 93:
+            code[first + exponential].operands[1] =
+                response == FOG_EXP_RESPONSE ? weight : negative;
+            break;
+        case 95:
+            code[first + 5].operands[2].swizzle[0] = (uint8_t)((lane + 1) % 4);
+            break;
+        case 96:
+            code[first + 5].operands[2] = weight;
+            break;
+        case 97:
+            code[first + 4].operands[2].index_values[1] ^= 1u;
+            break;
     }
     USILConstantBuffer constant_buffer = {.reg_idx = 0, .size = 4};
     USILProgram program = {.instructions = code,
@@ -1579,6 +1641,15 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
         .cbuffer_alloc = 1};
     snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_%u_0", model);
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    if (!ctx) {
+        fprintf(stderr,
+            "Fog analysis SM%u lane%u gap%d response%d mutation%d\n",
+            model,
+            lane,
+            gap,
+            response,
+            mutation);
+    }
     CHECK(ctx);
     int owners[CAPACITY];
     int saved[CAPACITY] = {0};
@@ -1626,14 +1697,27 @@ static int check_retained_fog_product(unsigned model, unsigned lane, int gap, in
         case 85:
             --program.instruction_alloc;
             break;
+        case 88:
+            ctx->skip_instruction[first + exponential] = true;
+            break;
+        case 89:
+            owners[first + exponential] = 0;
+            break;
+        case 90:
+            ctx->cfg.instruction_block[first + exponential] = -1;
+            break;
+        case 94:
+            code[first + exponential].operand_count = 3;
+            break;
     }
     const bool accepted = hlsl_product_order_reverses_final_blend(ctx, PRODUCT);
     if (accepted != (mutation == 0)) {
         fprintf(stderr,
-            "Fog SM%u lane%u gap%d mutation%d accepted%d\n",
+            "Fog SM%u lane%u gap%d response%d mutation%d accepted%d\n",
             model,
             lane,
             gap,
+            response,
             mutation,
             accepted);
     }
@@ -1647,8 +1731,16 @@ int main(void) {
     for (unsigned model = 4; model <= 5; ++model) {
         for (unsigned lane = 0; lane < 4; ++lane) {
             for (unsigned gap = 0; gap < sizeof(fog_gaps) / sizeof(*fog_gaps); ++gap) {
-                for (int mutation = 0; mutation <= 85; ++mutation) {
-                    CHECK(check_retained_fog_product(model, lane, fog_gaps[gap], mutation) == 0);
+                for (FogResponse response = FOG_LINEAR_RESPONSE;
+                    response <= FOG_EXP2_UNCLAMPED_RESPONSE;
+                    ++response) {
+                    const int last = response == FOG_LINEAR_RESPONSE ? 85
+                                     : response == FOG_EXP_RESPONSE  ? 94
+                                                                     : 97;
+                    for (int mutation = 0; mutation <= last; ++mutation) {
+                        CHECK(check_retained_fog_product(
+                                  model, lane, fog_gaps[gap], response, mutation) == 0);
+                    }
                 }
             }
         }
