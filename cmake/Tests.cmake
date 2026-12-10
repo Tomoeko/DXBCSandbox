@@ -510,6 +510,10 @@ if(BUILD_TESTING)
         tests/test_layered_response_units.c layered_response_units)
     target_sources(test_layered_response_units PRIVATE
         tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
+    dxbc_add_core_test(test_lighting_derivative_units
+        tests/test_lighting_derivative_units.c lighting_derivative_units)
+    target_sources(test_lighting_derivative_units PRIVATE
+        tests/test_fixture.c tests/test_hlsl_analysis_fixture.c)
     dxbc_add_core_test(test_cbuffer_projection_units
         tests/test_cbuffer_projection_units.c cbuffer_projection_units)
     dxbc_add_core_test(test_usil_validation_units

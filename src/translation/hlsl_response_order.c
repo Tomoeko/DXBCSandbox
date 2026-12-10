@@ -907,7 +907,241 @@ HLSLLayeredResponseAction hlsl_response_layered_action(HLSLEmitterContext *ctx, 
     return HLSL_LAYERED_RESPONSE_NONE;
 }
 
+typedef struct {
+    int reg;
+    int lane;
+} ResponseDerivativeLane;
+
+static bool derivative_step(HLSLEmitterContext *ctx,
+    int index,
+    int block,
+    USILOpcode opcode,
+    int operands,
+    bool saturated) {
+    if (!response_instruction_shape(ctx, index, opcode, operands, saturated) ||
+        ctx->cfg.instruction_block[index] != block ||
+        (ctx->saved_mul_id && ctx->saved_mul_id[index])) {
+        return false;
+    }
+    const DXBCOperand *destination = ctx->program->instructions[index].operands;
+    if (destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
+        !hlsl_scalar_modifier(destination, 0)) {
+        return false;
+    }
+    const int reg = destination->register_index;
+    for (int lane = 0; lane < 4; ++lane) {
+        if ((destination->destination_mask & (16 << lane)) &&
+            (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+                ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool derivative_lane_equal(ResponseDerivativeLane a, ResponseDerivativeLane b) {
+    return a.reg == b.reg && a.lane == b.lane;
+}
+
+static ResponseDerivativeLane derivative_destination(const USILInstruction *instruction) {
+    return (ResponseDerivativeLane){
+        instruction->operands[0].register_index, scalar_lane(instruction->operands)};
+}
+
+static bool derivative_plain_sources(const USILInstruction *instruction) {
+    for (int operand = 1; operand < instruction->operand_count; ++operand) {
+        if (!hlsl_scalar_modifier(instruction->operands + operand, 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Return which interval differences this writes: seed, extent, or both.
+ * A packed ADD and two scalar ADDs retain the same explicit SSA obligations. */
+static unsigned derivative_subtraction(HLSLEmitterContext *ctx,
+    int index,
+    int first,
+    int block,
+    const ResponseDerivativeLane roles[3]) {
+    if (!derivative_step(ctx, index, block, USIL_OP_ADD, 3, false)) {
+        return 0;
+    }
+    const USILInstruction *instruction = ctx->program->instructions + index;
+    const DXBCOperand *destination = instruction->operands;
+    unsigned written = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (!(destination->destination_mask & (16 << lane))) {
+            continue;
+        }
+        const ResponseDerivativeLane output = {destination->register_index, lane};
+        if (derivative_lane_equal(output, roles[0])) {
+            written |= 1u;
+        } else if (derivative_lane_equal(output, roles[1])) {
+            written |= 2u;
+        } else {
+            return 0;
+        }
+    }
+    for (int negative = 1; written && negative <= 2; ++negative) {
+        const int positive = 3 - negative;
+        if (!hlsl_scalar_modifier(instruction->operands + negative, 1) ||
+            !hlsl_scalar_modifier(instruction->operands + positive, 0) ||
+            !response_component_from(ctx, index, negative, first + 4, roles[2].lane)) {
+            continue;
+        }
+        bool valid = true;
+        for (int role = 0; role < 2; ++role) {
+            if (written & (1u << role)) {
+                valid = valid && source_from(ctx,
+                                     index,
+                                     positive,
+                                     roles[role].lane,
+                                     first + (role ? 5 : 0),
+                                     roles[role].lane);
+            }
+        }
+        if (valid) {
+            return written;
+        }
+    }
+    return 0;
+}
+
+/* Keep the extent live until both normalized interval differences are formed.
+ * This permits packed and split storage without changing their SSA values. */
+static bool lighting_derivative_matches(HLSLEmitterContext *ctx, int index) {
+    enum { EXTENT = 5 };
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        !ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect ||
+        index < EXTENT + 1 || index > ctx->program->instruction_count - 4) {
+        return false;
+    }
+    const int first = index - EXTENT;
+    const int block = ctx->cfg.instruction_block[first];
+    if (block < 0 || ctx->cfg.instruction_block[first - 1] != block) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + first;
+    static const USILOpcode opcodes[] = {USIL_OP_MAD,
+        USIL_OP_DERIV_RTX_COARSE,
+        USIL_OP_DERIV_RTY_COARSE,
+        USIL_OP_ADD,
+        USIL_OP_ADD,
+        USIL_OP_ADD};
+    static const int counts[] = {4, 2, 2, 3, 3, 3};
+    for (int step = 0; step <= EXTENT; ++step) {
+        if (!derivative_step(ctx, first + step, block, opcodes[step], counts[step], false)) {
+            return false;
+        }
+    }
+    const ResponseDerivativeLane roles[] = {derivative_destination(code),
+        derivative_destination(code + 1),
+        derivative_destination(code + 2)};
+    for (int role = 0; role < 3; ++role) {
+        if (roles[role].lane < 0) {
+            return false;
+        }
+        for (int previous = 0; previous < role; ++previous) {
+            if (derivative_lane_equal(roles[role], roles[previous])) {
+                return false;
+            }
+        }
+    }
+    for (int step = 3; step <= EXTENT; ++step) {
+        if (!derivative_lane_equal(derivative_destination(code + step), roles[step == 4 ? 2 : 1])) {
+            return false;
+        }
+    }
+    HLSLScalarValue incoming;
+    if (!derivative_plain_sources(code) || !derivative_plain_sources(code + 1) ||
+        !derivative_plain_sources(code + 2) || !derivative_plain_sources(code + 5) ||
+        code[0].operands[1].type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_value(ctx, first, 1, roles[0].lane, &incoming) || incoming.variable < 0 ||
+        incoming.variable >= ctx->ssa.ssa_var_count ||
+        !response_literal(ctx, first, 2, UINT32_C(0x3f000000)) ||
+        !response_literal(ctx, first, 3, UINT32_C(0x3f000000))) {
+        return false;
+    }
+    const int dot = ctx->ssa.ssa_var_defs[incoming.variable];
+    if (dot < 0 || dot >= first || !derivative_step(ctx, dot, block, USIL_OP_DP3, 3, false) ||
+        !derivative_plain_sources(ctx->program->instructions + dot)) {
+        return false;
+    }
+    const int dot_lane = scalar_lane(ctx->program->instructions[dot].operands);
+    if (dot_lane < 0 || !source_from(ctx, first, 1, roles[0].lane, dot, dot_lane) ||
+        !source_from(ctx, first + 1, 1, roles[1].lane, first, roles[0].lane) ||
+        !source_from(ctx, first + 2, 1, roles[2].lane, first, roles[0].lane) ||
+        !hlsl_scalar_modifier(code[3].operands + 1, 2) ||
+        !hlsl_scalar_modifier(code[3].operands + 2, 2)) {
+        return false;
+    }
+    const bool width_sources =
+        (source_from(ctx, first + 3, 1, roles[1].lane, first + 1, roles[1].lane) &&
+            source_from(ctx, first + 3, 2, roles[1].lane, first + 2, roles[2].lane)) ||
+        (source_from(ctx, first + 3, 2, roles[1].lane, first + 1, roles[1].lane) &&
+            source_from(ctx, first + 3, 1, roles[1].lane, first + 2, roles[2].lane));
+    bool lower = false;
+    for (int negative = 1; negative <= 2; ++negative) {
+        uint32_t cutoff;
+        lower =
+            lower ||
+            (hlsl_scalar_modifier(code[4].operands + negative, 1) &&
+                hlsl_scalar_modifier(code[4].operands + (3 - negative), 0) &&
+                source_from(ctx, first + 4, negative, roles[2].lane, first + 3, roles[1].lane) &&
+                scalar_literal_bits(code[4].operands + (3 - negative), roles[2].lane, &cutoff) &&
+                cutoff && cutoff < UINT32_C(0x3f800000));
+    }
+    const bool upper = (source_from(ctx, index, 1, roles[1].lane, first + 3, roles[1].lane) &&
+                           response_literal(ctx, index, 2, UINT32_C(0x3f800000))) ||
+                       (source_from(ctx, index, 2, roles[1].lane, first + 3, roles[1].lane) &&
+                           response_literal(ctx, index, 1, UINT32_C(0x3f800000)));
+    if (!width_sources || !lower || !upper) {
+        return false;
+    }
+    int next = index + 1;
+    const unsigned first_subtraction = derivative_subtraction(ctx, next, first, block, roles);
+    if (!first_subtraction) {
+        return false;
+    }
+    int seed_difference = next;
+    int extent_difference = next;
+    ++next;
+    if (first_subtraction != 3u) {
+        const unsigned second_subtraction = derivative_subtraction(ctx, next, first, block, roles);
+        if (second_subtraction != (3u ^ first_subtraction)) {
+            return false;
+        }
+        if (first_subtraction == 1u) {
+            extent_difference = next;
+        } else {
+            seed_difference = next;
+        }
+        ++next;
+    }
+    if (!derivative_step(ctx, next, block, USIL_OP_DIV, 3, false) ||
+        !derivative_plain_sources(ctx->program->instructions + next) ||
+        !derivative_lane_equal(
+            derivative_destination(ctx->program->instructions + next), roles[1]) ||
+        !response_literal(ctx, next, 1, UINT32_C(0x3f800000)) ||
+        !source_from(ctx, next, 2, roles[1].lane, extent_difference, roles[1].lane) ||
+        !derivative_step(ctx, next + 1, block, USIL_OP_MUL, 3, true) ||
+        !derivative_plain_sources(ctx->program->instructions + next + 1) ||
+        !derivative_lane_equal(
+            derivative_destination(ctx->program->instructions + next + 1), roles[0])) {
+        return false;
+    }
+    return (source_from(ctx, next + 1, 1, roles[0].lane, next, roles[1].lane) &&
+               source_from(ctx, next + 1, 2, roles[0].lane, seed_difference, roles[0].lane)) ||
+           (source_from(ctx, next + 1, 2, roles[0].lane, next, roles[1].lane) &&
+               source_from(ctx, next + 1, 1, roles[0].lane, seed_difference, roles[0].lane));
+}
+
 bool hlsl_response_fences_layered_derivative(HLSLEmitterContext *ctx, int index) {
+    if (lighting_derivative_matches(ctx, index)) {
+        return true;
+    }
     enum { PREFIX = 20, EXTENT = 5, SPAN = 9 };
     if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
         !ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
