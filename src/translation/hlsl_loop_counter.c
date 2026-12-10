@@ -127,7 +127,8 @@ static bool matches(HLSLEmitterContext *ctx, int loop, LoopCounterEntry *entry) 
             return false;
         }
         if (index == initial) {
-            if ((reads & mask) || writes != initialize->operands[0].destination_mask >> 4u) {
+            if ((reads & mask) ||
+                writes != (unsigned)initialize->operands[0].destination_mask >> 4u) {
                 return false;
             }
         } else if (index == loop + 1) {

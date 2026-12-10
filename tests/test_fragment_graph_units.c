@@ -1175,7 +1175,7 @@ static int check_complement_fence(uint32_t coefficient_bits,
     test_hlsl_analysis_destroy(ctx);
     if (accepted && !shared_register && complement_lane == 0 && weight_lane == 1 &&
         coefficient_bits == UINT32_C(0x3e800000)) {
-        DXBCSignatureElement inputs[2] = {{0}};
+        DXBCSignatureElement inputs[2] = {0};
         for (unsigned index = 0; index < 2; ++index) {
             snprintf(inputs[index].semantic_name, sizeof(inputs[index].semantic_name), "TEXCOORD");
             inputs[index].semantic_index = inputs[index].register_id = index;

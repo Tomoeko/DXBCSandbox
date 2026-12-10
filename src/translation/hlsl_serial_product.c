@@ -40,7 +40,7 @@ static bool fifth_power(HLSLEmitterContext *ctx, int start) {
     if (block < 0) {
         return false;
     }
-    HLSLScalarValue root;
+    HLSLScalarValue root = {0};
     HLSLScalarValue previous = {0};
     int destination_register = -1;
     int destination_lane = -1;

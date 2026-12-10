@@ -220,17 +220,20 @@ static bool check_partial_scratch(Fixture *fixture, int first, int result_mask) 
     const int original_mask = saved[0].destination_mask;
     result->operands[0].destination_mask = result_mask;
     for (int operand = 1; operand < 4; ++operand) {
-        int components[3];
+        int components[3] = {0};
         unsigned next = 0;
         for (int lane = 0; lane < 4; ++lane) {
             if (original_mask & (16 << lane)) {
+                CHECK(next < 3);
                 components[next++] = usil_operand_source_component(saved + operand, lane);
             }
         }
+        CHECK(next == 3);
         next = 0;
         result->operands[operand].swizzle_mode = 1;
         for (int lane = 0; lane < 4; ++lane) {
             if (result_mask & (16 << lane)) {
+                CHECK(next < 3);
                 result->operands[operand].swizzle[lane] = (uint8_t)components[next++];
             }
         }

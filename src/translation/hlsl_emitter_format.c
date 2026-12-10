@@ -1008,7 +1008,7 @@ static bool format_serialized_row_struct_row(
         layout->row_struct_scale_instruction, match->name);
 }
 
-static bool geometry_input_needs_projection(const USILProgram *program, uint32_t register_index) {
+static bool geometry_input_needs_projection(const USILProgram *program, uint64_t register_index) {
     unsigned fields = 0;
     bool packed = false;
     for (int index = 0; index < program->input_count; ++index) {
