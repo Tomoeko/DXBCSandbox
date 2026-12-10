@@ -751,7 +751,8 @@ static bool layered_response_inputs(HLSLEmitterContext *ctx, int first) {
             ctx, first + 13, 1, first + 12, scalar_lane(&code[12].operands[0])) ||
         !response_component_from(
             ctx, first + 13, 2, first + 11, scalar_lane(&code[11].operands[0])) ||
-        !response_literal(ctx, first + 4, 3, UINT32_C(0xbf800000)) ||
+        !response_literal(
+            ctx, first + 4, code[4].opcode == USIL_OP_ADD ? 2 : 3, UINT32_C(0xbf800000)) ||
         !response_literal(ctx, first + 12, 2, UINT32_C(0x3f000000)) ||
         !response_literal(ctx, first + 12, 3, UINT32_C(0x3f800000)) ||
         !scalar_literal_bits(&code[0].operands[4], 0, &first_lod) ||
@@ -762,6 +763,15 @@ static bool layered_response_inputs(HLSLEmitterContext *ctx, int first) {
         !scalar_literal_bits(
             &code[10].operands[2], scalar_lane(&code[10].operands[0]), &other_alpha) ||
         alpha != other_alpha || !alpha || alpha >= UINT32_C(0x3f800000)) {
+        return false;
+    }
+    if (code[4].opcode == USIL_OP_ADD && !same_value(ctx,
+                                             first + 4,
+                                             1,
+                                             scalar_lane(&code[4].operands[0]),
+                                             first + 5,
+                                             1,
+                                             scalar_lane(&code[5].operands[0]))) {
         return false;
     }
     for (int lane = 0; lane < 3; ++lane) {
@@ -819,12 +829,15 @@ static bool layered_response_matches(HLSLEmitterContext *ctx, int first) {
     static const int counts[SPAN] = {5, 3, 3, 4, 4, 3, 3, 4, 4, 5, 3, 4, 4, 3, 3, 4, 4, 3, 3, 4};
     static const int widths[SPAN] = {4, 4, 3, 1, 1, 1, 3, 3, 2, 4, 1, 1, 1, 1, 3, 3, 3, 1, 3, 3};
     const USILInstruction *code = ctx->program->instructions + first;
+    const bool additive_weight = code[4].opcode == USIL_OP_ADD;
     const int block = ctx->cfg.instruction_block[first];
     for (int step = 0; step < SPAN; ++step) {
         const DXBCOperand *destination = &code[step].operands[0];
         const int negative = step == 14 || step == 15 || step == 16 || step == 18 ? 1 : -1;
+        const USILOpcode opcode = step == 4 && additive_weight ? USIL_OP_ADD : opcodes[step];
+        const int count = step == 4 && additive_weight ? 3 : counts[step];
         if (block < 0 || ctx->cfg.instruction_block[first + step] != block ||
-            !plain_instruction(ctx, first + step, opcodes[step], counts[step], negative) ||
+            !plain_instruction(ctx, first + step, opcode, count, negative) ||
             destination->type != OPERAND_TYPE_TEMP || !hlsl_scalar_register(ctx, destination) ||
             (destination->destination_mask & ~240) ||
             get_mask_component_count(destination->destination_mask) != widths[step] ||

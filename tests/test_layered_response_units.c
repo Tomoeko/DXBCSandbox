@@ -117,12 +117,14 @@ static USILInstruction sample(DXBCOperand destination, DXBCOperand uv, int resou
     return result;
 }
 
-static void build_graph(USILInstruction code[COUNT], const Layout *layout) {
+static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool additive_weight) {
     const int color = layout->color;
     const int base = layout->base;
     const int blend = layout->blend;
     const int work = layout->work;
     const int mask = layout->blend_mask;
+    const int layer = additive_weight ? color : blend;
+    const int layer_mask = additive_weight ? 112 : mask;
     const DXBCOperand one = literal(UINT32_C(0x3f800000));
     DXBCOperand scale = one;
     scale.imm_values[3] = scale.immediate_words[3] = layout->alpha;
@@ -151,14 +153,20 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout) {
         scalar(blend, 2),
         scalar(blend, 0),
         literal(UINT32_C(0xbf800000)));
+    if (additive_weight) {
+        span[4] = binary(USIL_OP_ADD,
+            value(OPERAND_TYPE_TEMP, work, 128),
+            scalar(blend, 1),
+            literal(UINT32_C(0xbf800000)));
+    }
     span[5] =
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 32), scalar(blend, 1), scalar(work, 1));
     span[6] = binary(USIL_OP_MUL,
-        value(OPERAND_TYPE_TEMP, blend, mask),
+        value(OPERAND_TYPE_TEMP, layer, layer_mask),
         scalar(work, 1),
-        vector(color, mask, 112));
+        vector(color, layer_mask, 112));
     span[7] = mad(value(OPERAND_TYPE_TEMP, base, 112),
-        vector(blend, 112, mask),
+        vector(layer, 112, layer_mask),
         scalar(color, 3),
         vector(base, 112, 112));
     DXBCOperand buffer = value(OPERAND_TYPE_CONSTANT_BUFFER, 3, 0);
@@ -182,16 +190,16 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout) {
         USIL_OP_ADD, value(OPERAND_TYPE_TEMP, blend, mask), negative(vector(base, mask, 112)), one);
     span[15] =
         mad(value(OPERAND_TYPE_TEMP, color, 112), negative(vector(color, 112, 112)), one, one);
-    span[16] = mad(value(OPERAND_TYPE_TEMP, blend, mask),
-        negative(vector(blend, mask, mask)),
-        vector(color, mask, 112),
+    span[16] = mad(value(OPERAND_TYPE_TEMP, layer, layer_mask),
+        negative(vector(blend, layer_mask, mask)),
+        vector(color, layer_mask, 112),
         one);
     span[17] =
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 16), scalar(work, 0), scalar(work, 1));
     span[18] = binary(USIL_OP_ADD,
         value(OPERAND_TYPE_TEMP, work, 224),
         negative(vector(base, 224, 112)),
-        vector(blend, 224, mask));
+        vector(layer, 224, layer_mask));
     span[19] = mad(value(OPERAND_TYPE_TEMP, work, 112),
         scalar(work, 0),
         vector(work, 112, 224),
@@ -205,7 +213,7 @@ static void change_literal(DXBCOperand *operand, int lane, uint32_t bits) {
     operand->imm_values[lane] = operand->immediate_words[lane] = bits;
 }
 
-static void mutate_graph(USILInstruction span[SPAN], int mutation) {
+static void mutate_graph(USILInstruction span[SPAN], int mutation, bool additive_weight) {
     if (mutation >= 1 && mutation <= 20) {
         span[mutation - 1].saturate = true;
     } else if (mutation >= 21 && mutation <= 40) {
@@ -266,7 +274,7 @@ static void mutate_graph(USILInstruction span[SPAN], int mutation) {
             span[10].operands[2] = literal(UINT32_C(0x3f800000));
             break;
         case 262:
-            span[4].operands[3] = literal(UINT32_C(0xbf800001));
+            span[4].operands[additive_weight ? 2 : 3] = literal(UINT32_C(0xbf800001));
             break;
         case 263:
             span[12].operands[2] = literal(UINT32_C(0x3f000001));
@@ -298,13 +306,16 @@ static void mutate_graph(USILInstruction span[SPAN], int mutation) {
         case 272:
             span[9].operands[4] = literal(UINT32_C(0x7f800000));
             break;
+        case 273:
+            span[5].operands[1].swizzle[0] = 2;
+            break;
     }
 }
 
-static bool check_case(unsigned model, const Layout *layout, int mutation) {
+static bool check_case(unsigned model, const Layout *layout, int mutation, bool additive_weight) {
     USILInstruction code[COUNT] = {0};
-    build_graph(code, layout);
-    mutate_graph(code + FIRST, mutation);
+    build_graph(code, layout, additive_weight);
+    mutate_graph(code + FIRST, mutation, additive_weight);
     USILConstantBuffer buffer = {.reg_idx = 3, .size = 3};
     USILProgram program = {.instructions = code,
         .instruction_count = COUNT,
@@ -452,9 +463,11 @@ int main(void) {
             .alpha = UINT32_C(0x3f400000)}};
     for (unsigned model = 4; model <= 5; ++model) {
         for (unsigned layout = 0; layout < sizeof(layouts) / sizeof(*layouts); ++layout) {
-            for (int mutation = 0; mutation <= 272; ++mutation) {
-                if (!check_case(model, layouts + layout, mutation)) {
-                    return 1;
+            for (unsigned additive = 0; additive < 2; ++additive) {
+                for (int mutation = 0; mutation <= (additive ? 273 : 272); ++mutation) {
+                    if (!check_case(model, layouts + layout, mutation, additive != 0)) {
+                        return 1;
+                    }
                 }
             }
         }
