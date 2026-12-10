@@ -1681,12 +1681,13 @@ static unsigned int exclusion_bit_count(uint32_t value) {
 
 #define SHADERLAB_VARIANT_MAX_SYMBOLIC_SOURCE_TERMS UINT64_C(100000000)
 
-static bool build_boolean_axes_for_states(
-    const SerializedShader* shader,
-    const ShaderLabVariantState* states,
+static bool build_boolean_axes_for_states(const SerializedShader *shader,
+    const ShaderLabVariantState *states,
     size_t state_count,
-    ShaderLabPassStageVariantPlan* stage,
-    ShaderLabVariantPlanDiagnostic* diagnostic,
+    const ShaderLabVariantState *declarations,
+    const SerializedPass *pass,
+    ShaderLabPassStageVariantPlan *stage,
+    ShaderLabVariantPlanDiagnostic *diagnostic,
     int stage_index) {
     uint8_t* used = NULL;
     if (!checked_allocate((void**)&used,
@@ -1702,6 +1703,23 @@ static bool build_boolean_axes_for_states(
         for (size_t j = 0; j < states[i].keyword_count; ++j) {
             const uint16_t raw = states[i].keyword_indices[j];
             if (!used[raw]) {
+                used[raw] = 1;
+                ++keyword_count;
+            }
+        }
+    }
+    /* Unity emits disabled declarations as constants before the HLSL body.
+     * Stage-mask bits still matter when no retained row enables them. */
+    if (declarations) {
+        for (size_t i = 0; i < declarations->keyword_count; ++i) {
+            const uint16_t raw = declarations->keyword_indices[i];
+            const char *name = shader->keyword_names.keywords[raw];
+            const bool engine_instancing =
+                (shader->keyword_flags[raw] & 1u) == 0u &&
+                ((!strcmp(name, "INSTANCING_ON") && pass->has_instancing_variant) ||
+                    (!strcmp(name, "PROCEDURAL_INSTANCING_ON") &&
+                        pass->has_procedural_instancing_variant));
+            if (!used[raw] && !engine_instancing) {
                 used[raw] = 1;
                 ++keyword_count;
             }
@@ -1828,14 +1846,26 @@ static bool build_axis_state_list(
     return true;
 }
 
-static bool build_full_boolean_alias_domain(
-    const SerializedShader* shader,
-    ShaderLabPassStageVariantPlan* stage,
-    ShaderLabVariantPlanDiagnostic* diagnostic,
+static bool build_full_boolean_alias_domain(const SerializedShader *shader,
+    const SerializedPass *pass,
+    ShaderLabPassStageVariantPlan *stage,
+    ShaderLabVariantPlanDiagnostic *diagnostic,
     int stage_index) {
-    if (!build_boolean_axes_for_states(
-            shader, stage->ordered_states, stage->state_count, stage,
-            diagnostic, stage_index)) return false;
+    ShaderLabVariantState declarations = {0};
+    if (pass->has_stage_keyword_state_masks &&
+        !validate_pass_mask(shader, pass, stage_index, &declarations, diagnostic)) {
+        return false;
+    }
+    if (!build_boolean_axes_for_states(shader,
+            stage->ordered_states,
+            stage->state_count,
+            pass->has_stage_keyword_state_masks ? &declarations : NULL,
+            pass,
+            stage,
+            diagnostic,
+            stage_index)) {
+        return false;
+    }
 
     const uint64_t symbolic_width =
         stage->axis_count == 0 ? UINT64_C(1) :
@@ -1919,8 +1949,14 @@ static bool prove_generated_aliases(
                     valid = false;
             }
         }
-        /* Every axis bit occurs in the serialized domain; otherwise the
-         * Boolean product would contain an unauthoritative keyword. */
+        ShaderLabVariantState declarations = {0};
+        if (plan->pass->has_stage_keyword_state_masks &&
+            !validate_pass_mask(plan->shader, plan->pass, stage_index, &declarations, diagnostic)) {
+            mem_free(covered, (size_t)plan->shader->keyword_names.count);
+            return false;
+        }
+        /* A stripped player keyword retains authority through its own stage
+         * mask. Legacy passes still require an observed enabled state. */
         for (int raw = 0;
              valid && raw < plan->shader->keyword_names.count; ++raw) {
             if (!covered[raw]) continue;
@@ -1931,7 +1967,9 @@ static bool prove_generated_aliases(
                 observed = state_contains(
                     &stage->ordered_states[state_index], (uint16_t)raw);
             }
-            if (!observed) valid = false;
+            if (!observed && !state_contains(&declarations, (uint16_t)raw)) {
+                valid = false;
+            }
         }
         mem_free(covered, (size_t)plan->shader->keyword_names.count);
         if (!valid) {
@@ -2167,10 +2205,14 @@ ShaderLabVariantPlanStatus shaderlab_variant_plan_build(
                     builtin_projection_free(&projection);
                     goto fail;
                 }
-                if (!build_boolean_axes_for_states(
-                        shader, projection.external_states.states,
-                        projection.external_states.count, stage,
-                        active_diagnostic, (int)stage_index)) {
+                if (!build_boolean_axes_for_states(shader,
+                        projection.external_states.states,
+                        projection.external_states.count,
+                        NULL,
+                        NULL,
+                        stage,
+                        active_diagnostic,
+                        (int)stage_index)) {
                     builtin_projection_free(&projection);
                     goto fail;
                 }
@@ -2198,14 +2240,15 @@ ShaderLabVariantPlanStatus shaderlab_variant_plan_build(
                 }
                 /* A Release player can retain an arbitrary stripped subset
                  * (or a source order that is not expressible as a direct
-                 * pragma product).  Emit one Boolean axis per observed bit;
+                 * pragma product). Emit a Boolean axis for each observed or
+                 * declared player-stage bit;
                  * the stage emitter then uses the bounded complete request
                  * universe to build the recovered literal first-best decision
                  * tree.  This uses only VariantKey order and does not infer
                  * shader_feature semantics. */
                 if (!build_full_boolean_alias_domain(
-                        shader, stage, active_diagnostic,
-                        (int)stage_index)) goto fail;
+                        shader, pass, stage, active_diagnostic, (int)stage_index))
+                    goto fail;
             }
         }
     }
@@ -2356,11 +2399,9 @@ ShaderLabVariantPlanStatus shaderlab_variant_plan_build(
                     &temporary.stages[stage_index];
                 if (!stage->active) continue;
                 if (!build_full_boolean_alias_domain(
-                        shader, stage, active_diagnostic,
-                        (int)stage_index) ||
+                        shader, pass, stage, active_diagnostic, (int)stage_index) ||
                     !prove_generated_aliases(
-                        &temporary, (int)stage_index, stage,
-                        0, active_diagnostic))
+                        &temporary, (int)stage_index, stage, 0, active_diagnostic))
                     goto fail;
             }
         } else {

@@ -971,6 +971,76 @@ static int test_stage_scoped_keyword_masks(void) {
     return 0;
 }
 
+static int test_player_sparse_domain_retains_own_declared_keywords(void) {
+    char *names[] = {"PAINTED", "STRIPED", "FOIL", "LUMINOUS", "INSTANCING_ON", "OTHER_STAGE"};
+    uint8_t flags[] = {0, 1, 0, 1, 0, 0};
+    uint16_t mask[] = {0, 1, 2, 3, 4};
+    uint16_t other_stage[] = {3, 5};
+    const uint16_t painted[] = {0};
+    const uint16_t striped[] = {1};
+    const uint16_t foil[] = {2};
+    const uint16_t painted_foil[] = {0, 2};
+    Fixture fixture;
+    fixture_init(&fixture, names, flags, 6, INT_MIN, 5);
+    fixture_set_legacy_state(&fixture, 0, NULL, 0);
+    fixture_set_legacy_state(&fixture, 1, painted, 1);
+    fixture_set_legacy_state(&fixture, 2, striped, 1);
+    fixture_set_legacy_state(&fixture, 3, foil, 1);
+    fixture_set_legacy_state(&fixture, 4, painted_foil, 2);
+    fixture.pass.has_stage_keyword_state_masks = true;
+    fixture.pass.stage_keyword_state_masks[0] = mask;
+    fixture.pass.stage_keyword_state_masks[1] = other_stage;
+    fixture.pass.stage_keyword_state_mask_count[1] = 2;
+    for (int mode = 0; mode < 3; ++mode) {
+        fixture.pass.has_instancing_variant = mode != 1;
+        fixture.pass.stage_keyword_state_mask_count[0] = mode == 2 ? 3 : 5;
+        const size_t axes = mode == 0 ? 4u : (mode == 1 ? 5u : 3u);
+        ShaderLabVariantPlan plan;
+        ShaderLabVariantPlanDiagnostic diagnostic;
+        shaderlab_variant_plan_init(&plan);
+        CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+              SHADERLAB_VARIANT_PLAN_OK);
+        CHECK(plan.stages[0].generated_domain_is_symbolic_boolean);
+        CHECK(plan.stages[0].variant_count == 5 && plan.stages[0].state_count == 5);
+        CHECK(plan.stages[0].axis_count == axes);
+        CHECK(plan.stages[0].generated_state_count == ((size_t)1u << axes));
+        EmittedAxisOrder order = {0};
+        CHECK(shaderlab_variant_plan_visit_emitted_stage_axes(
+            &plan, 0, collect_single_keyword_axis, &order));
+        CHECK(order.count == axes);
+        for (size_t index = 0; index < axes; ++index) {
+            CHECK(order.indices[index] == index);
+        }
+        StringBuilder pragmas;
+        sb_init(&pragmas);
+        CHECK(shaderlab_variant_plan_emit_pragmas(&plan, &pragmas, 0));
+        CHECK((strstr(pragmas.buf, "#pragma multi_compile_local __ LUMINOUS\n") != NULL) ==
+              (mode != 2));
+        CHECK((strstr(pragmas.buf, "#pragma multi_compile __ INSTANCING_ON\n") != NULL) ==
+              (mode == 1));
+        CHECK(strstr(pragmas.buf, "OTHER_STAGE") == NULL);
+        sb_free(&pragmas);
+        shaderlab_variant_plan_free(&plan);
+    }
+    fixture.pass.has_stage_keyword_state_masks = false;
+    memset(
+        fixture.pass.stage_keyword_state_masks, 0, sizeof(fixture.pass.stage_keyword_state_masks));
+    memset(fixture.pass.stage_keyword_state_mask_count,
+        0,
+        sizeof(fixture.pass.stage_keyword_state_mask_count));
+    fixture_set_mask(&fixture, mask, 5);
+    ShaderLabVariantPlan plan;
+    ShaderLabVariantPlanDiagnostic diagnostic;
+    shaderlab_variant_plan_init(&plan);
+    CHECK(shaderlab_variant_plan_build(&fixture.shader, &fixture.pass, &plan, &diagnostic) ==
+          SHADERLAB_VARIANT_PLAN_OK);
+    CHECK(plan.stages[0].axis_count == 3 && plan.stages[0].generated_state_count == 8);
+    shaderlab_variant_plan_free(&plan);
+    fixture_free(&fixture);
+    CHECK(g_allocations_count == 0u && g_allocated_bytes == 0u);
+    return 0;
+}
+
 static int test_player_duplicate_rows_require_identical_payloads(void) {
     char *names[] = {"CUSTOM"};
     uint8_t flags[] = {0};
@@ -1043,6 +1113,7 @@ static int test_player_duplicate_rows_require_identical_payloads(void) {
 }
 
 int main(void) {
+    CHECK(test_player_sparse_domain_retains_own_declared_keywords() == 0);
     CHECK(test_player_duplicate_rows_require_identical_payloads() == 0);
     CHECK(test_stage_scoped_keyword_masks() == 0);
     CHECK(test_sparse_shape_and_legacy_combined_authority() == 0);

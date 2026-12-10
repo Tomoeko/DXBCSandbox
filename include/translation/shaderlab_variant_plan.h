@@ -75,7 +75,8 @@ typedef struct {
     ShaderLabVariantState* ordered_states; /* one runtime tier domain */
     /*
      * A nonfactorable domain can be represented by one defaulted Boolean axis
-     * per observed keyword.  In symbolic mode generated_state_count is the
+     * per observed keyword, retaining additional declared player-stage bits.
+     * In symbolic mode generated_state_count is the
      * exact Cartesian cardinality, while generated_states/aliases stay NULL.
      * Stage emission evaluates the finite Boolean domain into a bounded,
      * subtree-pruned numeric-truthiness decision tree whose leaves contain the

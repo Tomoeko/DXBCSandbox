@@ -10,12 +10,29 @@
 #include "hlsl_uv_rotation.h"
 #include "hlsl_cross_product.h"
 #include "translation/hlsl_emitter_ops_internal.h"
+#include "translation/usil_validation.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
 
 static const char *operand_expression_text(const StringBuilder *expression) {
     return expression && expression->buf ? expression->buf : "";
+}
+
+static bool result_overwrites_source_lanes(const USILInstruction *instruction) {
+    const DXBCOperand *destination = &instruction->operands[0];
+    const DXBCOperand *source = &instruction->operands[1];
+    if (destination->type != OPERAND_TYPE_TEMP || source->type != OPERAND_TYPE_TEMP ||
+        destination->register_index != source->register_index) {
+        return false;
+    }
+    for (int lane = 0; lane < 4; ++lane) {
+        if ((destination->destination_mask & (16 << lane)) &&
+            usil_operand_source_component(source, lane) != lane) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void emit_raw_lifetime_fence(HLSLEmitterContext *ctx, const DXBCOperand *preserved) {
@@ -1064,8 +1081,13 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         if (!split_mask && hlsl_response_fences_saturated_complement(ctx, i)) {
             emit_raw_lifetime_fence(ctx, &inst->operands[0]);
         }
-        if (!split_mask && hlsl_response_layered_action(ctx, i) == HLSL_LAYERED_RESPONSE_FENCE) {
-            emit_raw_lifetime_fence(ctx, &inst->operands[0]);
+        if (!split_mask) {
+            const HLSLLayeredResponseAction response = hlsl_response_layered_action(ctx, i);
+            if (response == HLSL_LAYERED_RESPONSE_FENCE ||
+                (response == HLSL_LAYERED_RESPONSE_UNIT_MAD &&
+                    result_overwrites_source_lanes(inst))) {
+                emit_raw_lifetime_fence(ctx, &inst->operands[0]);
+            }
         }
         if (!split_mask && hlsl_response_fences_layered_derivative(ctx, i)) {
             emit_raw_lifetime_fence(ctx, &inst->operands[0]);
