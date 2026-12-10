@@ -19,6 +19,7 @@ typedef struct {
     int work;
     int blend_mask;
     uint32_t alpha;
+    bool packed_complement;
 } Layout;
 
 static uint32_t negate_token = 65;
@@ -135,7 +136,21 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool 
     const int mask = layout->blend_mask;
     const int layer = additive_weight ? color : blend;
     const int layer_mask = additive_weight ? 112 : mask;
-    const int screen = additive_weight ? second_color : blend;
+    const int unit = layout->packed_complement ? blend : second_color;
+    const int unit_mask = layout->packed_complement ? mask : 112;
+    int complement = blend;
+    const int complement_mask = layout->packed_complement ? 112 : mask;
+    if (layout->packed_complement) {
+        complement = 0;
+        while (complement == color || complement == second_color || complement == base ||
+               complement == blend || complement == work) {
+            ++complement;
+        }
+    }
+    const int screen = layout->packed_complement ? complement
+                       : additive_weight         ? second_color
+                                                 : blend;
+    const int screen_mask = layout->packed_complement ? 112 : layer_mask;
     const DXBCOperand one = literal(UINT32_C(0x3f800000));
     DXBCOperand scale = one;
     scale.imm_values[3] = scale.immediate_words[3] = layout->alpha;
@@ -199,22 +214,24 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool 
         value(OPERAND_TYPE_TEMP, work, 64), scalar(work, 3), literal(UINT32_C(0x3f000000)), one);
     span[13] =
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 32), scalar(work, 2), scalar(work, 1));
-    span[14] = binary(
-        USIL_OP_ADD, value(OPERAND_TYPE_TEMP, blend, mask), negative(vector(base, mask, 112)), one);
-    span[15] = mad(value(OPERAND_TYPE_TEMP, second_color, 112),
-        negative(vector(second_color, 112, 112)),
+    span[14] = binary(USIL_OP_ADD,
+        value(OPERAND_TYPE_TEMP, complement, complement_mask),
+        negative(vector(base, complement_mask, 112)),
+        one);
+    span[15] = mad(value(OPERAND_TYPE_TEMP, unit, unit_mask),
+        negative(vector(second_color, unit_mask, 112)),
         one,
         one);
-    span[16] = mad(value(OPERAND_TYPE_TEMP, screen, layer_mask),
-        negative(vector(blend, layer_mask, mask)),
-        vector(second_color, layer_mask, 112),
+    span[16] = mad(value(OPERAND_TYPE_TEMP, screen, screen_mask),
+        negative(vector(complement, screen_mask, complement_mask)),
+        vector(unit, screen_mask, unit_mask),
         one);
     span[17] =
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 16), scalar(work, 0), scalar(work, 1));
     span[18] = binary(USIL_OP_ADD,
         value(OPERAND_TYPE_TEMP, work, 224),
         negative(vector(base, 224, 112)),
-        vector(screen, 224, layer_mask));
+        vector(screen, 224, screen_mask));
     span[19] = mad(value(OPERAND_TYPE_TEMP, work, 112),
         scalar(work, 0),
         vector(work, 112, 224),
@@ -659,11 +676,13 @@ int main(void) {
             .blend_mask = 112,
             .alpha = UINT32_C(0x3f400000)}};
     for (unsigned model = 4; model <= 5; ++model) {
-        for (unsigned variant = 0; variant < 2 * sizeof(layouts) / sizeof(*layouts); ++variant) {
+        for (unsigned variant = 0; variant < 4 * sizeof(layouts) / sizeof(*layouts); ++variant) {
             const unsigned layout = variant % (sizeof(layouts) / sizeof(*layouts));
+            const unsigned family = variant / (sizeof(layouts) / sizeof(*layouts));
             Layout current = layouts[layout];
+            current.packed_complement = family >= 2;
             current.second_color = current.color;
-            if (variant >= sizeof(layouts) / sizeof(*layouts)) {
+            if (family % 2 != 0) {
                 current.second_color = 0;
                 while (
                     current.second_color == current.color || current.second_color == current.base ||
