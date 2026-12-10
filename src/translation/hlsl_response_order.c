@@ -735,7 +735,6 @@ static bool layered_response_inputs(HLSLEmitterContext *ctx, int first) {
         code[15].operands[0].destination_mask != 112 ||
         code[0].operands[0].register_index != code[1].operands[0].register_index ||
         code[1].operands[0].register_index != code[2].operands[0].register_index ||
-        code[2].operands[0].register_index != code[9].operands[0].register_index ||
         code[9].operands[0].register_index != code[15].operands[0].register_index ||
         !response_vector_from(ctx, first + 1, 1, first) ||
         !response_rgb_from_full(ctx, first + 2, 2, first + 1) ||

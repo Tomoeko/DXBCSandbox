@@ -13,6 +13,7 @@ enum { FIRST = 4, SPAN = 20, COUNT = 27, TEMPS = 6 };
 
 typedef struct {
     int color;
+    int second_color;
     int base;
     int blend;
     int work;
@@ -119,12 +120,14 @@ static USILInstruction sample(DXBCOperand destination, DXBCOperand uv, int resou
 
 static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool additive_weight) {
     const int color = layout->color;
+    const int second_color = layout->second_color;
     const int base = layout->base;
     const int blend = layout->blend;
     const int work = layout->work;
     const int mask = layout->blend_mask;
     const int layer = additive_weight ? color : blend;
     const int layer_mask = additive_weight ? 112 : mask;
+    const int screen = additive_weight ? second_color : blend;
     const DXBCOperand one = literal(UINT32_C(0x3f800000));
     DXBCOperand scale = one;
     scale.imm_values[3] = scale.immediate_words[3] = layout->alpha;
@@ -178,9 +181,11 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool 
     offset.swizzle[0] = 2;
     offset.swizzle[1] = 3;
     span[8] = mad(value(OPERAND_TYPE_TEMP, work, 48), vector(work, 48, 80), buffer, offset);
-    span[9] = sample(value(OPERAND_TYPE_TEMP, color, 240), vector(work, 48, 48), 2, true);
-    span[10] = binary(
-        USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 16), scalar(color, 3), literal(layout->alpha));
+    span[9] = sample(value(OPERAND_TYPE_TEMP, second_color, 240), vector(work, 48, 48), 2, true);
+    span[10] = binary(USIL_OP_MUL,
+        value(OPERAND_TYPE_TEMP, work, 16),
+        scalar(second_color, 3),
+        literal(layout->alpha));
     span[11] = sample(value(OPERAND_TYPE_TEMP, work, 32), uv, 3, false);
     span[12] = mad(
         value(OPERAND_TYPE_TEMP, work, 64), scalar(work, 3), literal(UINT32_C(0x3f000000)), one);
@@ -188,18 +193,20 @@ static void build_graph(USILInstruction code[COUNT], const Layout *layout, bool 
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 32), scalar(work, 2), scalar(work, 1));
     span[14] = binary(
         USIL_OP_ADD, value(OPERAND_TYPE_TEMP, blend, mask), negative(vector(base, mask, 112)), one);
-    span[15] =
-        mad(value(OPERAND_TYPE_TEMP, color, 112), negative(vector(color, 112, 112)), one, one);
-    span[16] = mad(value(OPERAND_TYPE_TEMP, layer, layer_mask),
+    span[15] = mad(value(OPERAND_TYPE_TEMP, second_color, 112),
+        negative(vector(second_color, 112, 112)),
+        one,
+        one);
+    span[16] = mad(value(OPERAND_TYPE_TEMP, screen, layer_mask),
         negative(vector(blend, layer_mask, mask)),
-        vector(color, layer_mask, 112),
+        vector(second_color, layer_mask, 112),
         one);
     span[17] =
         binary(USIL_OP_MUL, value(OPERAND_TYPE_TEMP, work, 16), scalar(work, 0), scalar(work, 1));
     span[18] = binary(USIL_OP_ADD,
         value(OPERAND_TYPE_TEMP, work, 224),
         negative(vector(base, 224, 112)),
-        vector(layer, 224, layer_mask));
+        vector(screen, 224, layer_mask));
     span[19] = mad(value(OPERAND_TYPE_TEMP, work, 112),
         scalar(work, 0),
         vector(work, 112, 224),
@@ -525,19 +532,30 @@ int main(void) {
             .blend_mask = 112,
             .alpha = UINT32_C(0x3f400000)}};
     for (unsigned model = 4; model <= 5; ++model) {
-        for (unsigned layout = 0; layout < sizeof(layouts) / sizeof(*layouts); ++layout) {
+        for (unsigned variant = 0; variant < 2 * sizeof(layouts) / sizeof(*layouts); ++variant) {
+            const unsigned layout = variant % (sizeof(layouts) / sizeof(*layouts));
+            Layout current = layouts[layout];
+            current.second_color = current.color;
+            if (variant >= sizeof(layouts) / sizeof(*layouts)) {
+                current.second_color = 0;
+                while (
+                    current.second_color == current.color || current.second_color == current.base ||
+                    current.second_color == current.blend || current.second_color == current.work) {
+                    ++current.second_color;
+                }
+            }
             for (unsigned additive = 0; additive < 2; ++additive) {
                 for (int mutation = 0; mutation <= (additive ? 273 : 272); ++mutation) {
-                    if (!check_case(model, layouts + layout, mutation, additive != 0, false)) {
+                    if (!check_case(model, &current, mutation, additive != 0, false)) {
                         return 1;
                     }
                 }
             }
-            if (!check_case(model, layouts + layout, 0, false, true)) {
+            if (!check_case(model, &current, 0, false, true)) {
                 return 1;
             }
             for (int mutation = 274; mutation <= 287; ++mutation) {
-                if (!check_case(model, layouts + layout, mutation, false, true)) {
+                if (!check_case(model, &current, mutation, false, true)) {
                     return 1;
                 }
             }
