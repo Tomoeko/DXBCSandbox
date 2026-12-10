@@ -433,6 +433,85 @@ static bool blended_alpha_weight(HLSLEmitterContext *ctx, int index) {
     return true;
 }
 
+static bool scalar_literal_bits(const DXBCOperand *value, int lane, uint32_t *bits) {
+    if (!hlsl_scalar_modifier(value, 0) || value->type != OPERAND_TYPE_IMMEDIATE32 ||
+        value->register_index_dim || (value->imm_value_count != 1 && value->imm_value_count != 4) ||
+        value->imm_value_count != value->immediate_word_count) {
+        return false;
+    }
+    const int component = usil_operand_source_component(value, lane);
+    const int word = value->imm_value_count == 1 ? 0 : component;
+    if (component < 0 || component > 3 || word < 0 || word > 3 ||
+        value->imm_values[word] != value->immediate_words[word]) {
+        return false;
+    }
+    *bits = value->immediate_words[word];
+    return true;
+}
+
+bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int index) {
+    if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
+        !ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect || index < 1 ||
+        index > ctx->program->instruction_count - 2 ||
+        !plain_instruction(ctx, index - 1, USIL_OP_MAD, 4, 1) ||
+        !plain_instruction(ctx, index, USIL_OP_ADD, 3, 1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + index;
+    const USILInstruction *sum = code + 1;
+    const DXBCOperand *destination = &code[0].operands[0];
+    const DXBCOperand *accumulator = &sum->operands[0];
+    const int lane = scalar_lane(destination);
+    const int sum_lane = scalar_lane(accumulator);
+    const int block = ctx->cfg.instruction_block[index];
+    if (lane < 0 || sum_lane < 0 || block < 0 || ctx->cfg.instruction_block[index - 1] != block ||
+        ctx->cfg.instruction_block[index + 1] != block || destination->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, destination) || accumulator->type != OPERAND_TYPE_TEMP ||
+        !hlsl_scalar_register(ctx, accumulator) ||
+        (destination->register_index == accumulator->register_index && lane == sum_lane) ||
+        code[-1].operands[0].type != OPERAND_TYPE_TEMP ||
+        code[-1].operands[0].register_index != destination->register_index ||
+        code[-1].operands[0].destination_mask != destination->destination_mask ||
+        !hlsl_scalar_register(ctx, &code[-1].operands[0]) || sum->opcode != USIL_OP_ADD ||
+        sum->operand_count != 3 || !sum->saturate || sum->precise_mask ||
+        sum->condition_test != DXBC_INSTRUCTION_TEST_NONE ||
+        !usil_instruction_shape_valid(ctx->program, sum) || ctx->skip_instruction[index + 1] ||
+        ctx->compiler_model.claim_owner[index + 1] >= 0 ||
+        !one_literal(&code[0].operands[2], destination->destination_mask) ||
+        !source_from(ctx, index, 1, lane, index - 1, lane) ||
+        !source_from(ctx, index + 1, 2, sum_lane, index, lane)) {
+        return false;
+    }
+    for (int operand = 0; operand < 3; ++operand) {
+        if (!hlsl_scalar_modifier(sum->operands + operand, 0)) {
+            return false;
+        }
+    }
+    const int reg = destination->register_index;
+    const int sum_reg = accumulator->register_index;
+    if (ctx->has_int_temp[reg][lane] || ctx->has_ftoi_temp[reg][lane] ||
+        ctx->has_deferred_float[reg][lane] || ctx->has_write_redirect[reg][lane] ||
+        ctx->has_int_temp[sum_reg][sum_lane] || ctx->has_ftoi_temp[sum_reg][sum_lane] ||
+        ctx->has_deferred_float[sum_reg][sum_lane] || ctx->has_write_redirect[sum_reg][sum_lane]) {
+        return false;
+    }
+    DXBCOperand coefficient = code[-1].operands[1];
+    coefficient.has_neg = false;
+    coefficient.extended_token_count = 0;
+    coefficient.extended_tokens = NULL;
+    uint32_t product_bits;
+    uint32_t offset_bits;
+    HLSLScalarValue previous;
+    return hlsl_scalar_fixed_cbuffer(&coefficient) && is_replicate_swizzle(&coefficient) &&
+           scalar_literal_bits(&code[-1].operands[2], lane, &product_bits) &&
+           scalar_literal_bits(&code[-1].operands[3], lane, &offset_bits) &&
+           product_bits == offset_bits && sum->operands[1].type == OPERAND_TYPE_TEMP &&
+           sum->operands[1].register_index == sum_reg &&
+           usil_operand_source_component(&sum->operands[1], sum_lane) == sum_lane &&
+           hlsl_scalar_value(ctx, index + 1, 1, sum_lane, &previous);
+}
+
 void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx) {
     if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
         !ctx->compiler_model.claim_owner || !ctx->compiler_model.swap_binary_operands) {

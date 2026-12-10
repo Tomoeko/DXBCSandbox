@@ -1061,6 +1061,9 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
       if (!is_custom) {
         sb_append(sb, line_buf);
         sb_append(sb, "\n");
+        if (!split_mask && hlsl_response_fences_saturated_complement(ctx, i)) {
+            emit_raw_lifetime_fence(ctx, &inst->operands[0]);
+        }
         if (!split_mask && hlsl_serial_product_fence(ctx, i)) {
           /* The integer identity is false for every payload, including NaNs.
            * FXC removes this source fence after product reassociation. */

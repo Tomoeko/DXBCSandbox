@@ -1002,7 +1002,251 @@ static int check_blended_alpha(unsigned first_coefficient_lane,
         model);
 }
 
+static int check_complement_fence(uint32_t coefficient_bits,
+    unsigned complement_lane,
+    unsigned weight_lane,
+    bool shared_register,
+    unsigned model,
+    int mutation) {
+    USILInstruction code[8] = {0};
+    code[0] = move(0, 240, 0);
+    code[1] = move(1, 240, 1);
+    DXBCOperand mask = one();
+    DXBCOperand literal = one();
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        mask.imm_values[lane] = mask.immediate_words[lane] = UINT32_C(0x7fffffff);
+        literal.imm_values[lane] = literal.immediate_words[lane] = coefficient_bits;
+    }
+    code[2] = arithmetic(USIL_OP_AND,
+        operand(OPERAND_TYPE_TEMP, 0, 16u << weight_lane),
+        scalar(OPERAND_TYPE_INPUT, 0, weight_lane),
+        mask);
+    DXBCOperand coefficient = buffer(1);
+    coefficient.swizzle_mode = 2;
+    uint32_t negate_token = 0x41u;
+    coefficient.has_neg = true;
+    coefficient.extended_token_count = 1;
+    coefficient.extended_tokens = &negate_token;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        coefficient.swizzle[lane] = 2;
+    }
+    const DXBCOperand complement = operand(OPERAND_TYPE_TEMP, 1, 16u << complement_lane);
+    code[3] = arithmetic(USIL_OP_MAD, complement, coefficient, literal);
+    code[3].operand_count = 4;
+    code[3].operands[3] = literal;
+    DXBCOperand negative = scalar(OPERAND_TYPE_TEMP, 1, complement_lane);
+    negative.has_neg = true;
+    negative.extended_token_count = 1;
+    negative.extended_tokens = &negate_token;
+    code[4] = arithmetic(USIL_OP_ADD, complement, negative, one());
+    const int weight_reg = shared_register ? 1 : 0;
+    code[5] = arithmetic(USIL_OP_ADD,
+        operand(OPERAND_TYPE_TEMP, weight_reg, 16u << weight_lane),
+        scalar(OPERAND_TYPE_TEMP, weight_reg, weight_lane),
+        scalar(OPERAND_TYPE_TEMP, 1, complement_lane));
+    code[5].saturate = true;
+    code[6] = arithmetic(USIL_OP_MOV,
+        operand(OPERAND_TYPE_OUTPUT, 0, 240),
+        scalar(OPERAND_TYPE_TEMP, weight_reg, weight_lane),
+        (DXBCOperand){0});
+    code[6].operand_count = 2;
+    code[7].opcode = USIL_OP_RET;
+    switch (mutation) {
+        case 4:
+            code[3].operands[3].imm_values[complement_lane] ^= 1u;
+            code[3].operands[3].immediate_words[complement_lane] ^= 1u;
+            break;
+        case 5:
+            code[4].operands[2].imm_values[complement_lane] ^= 1u;
+            code[4].operands[2].immediate_words[complement_lane] ^= 1u;
+            break;
+        case 6:
+        case 7: {
+            DXBCOperand *value = &code[mutation == 6 ? 3 : 4].operands[1];
+            value->has_neg = false;
+            value->extended_token_count = 0;
+            value->extended_tokens = NULL;
+            break;
+        }
+        case 8:
+            code[5].saturate = false;
+            break;
+        case 9:
+            code[3].precise_mask = 1;
+            break;
+        case 10:
+            code[5].precise_mask = 1;
+            break;
+        case 11:
+            code[4].precise_mask = 1;
+            break;
+        case 13:
+            code[3].operands[1].min_precision = 1;
+            break;
+        case 14:
+            code[5].operands[2].swizzle[0] = (uint8_t)((complement_lane + 1) % 4);
+            break;
+        case 15:
+            code[4].operands[1].swizzle[0] = (uint8_t)((complement_lane + 1) % 4);
+            break;
+        case 16:
+            code[5].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
+            break;
+        case 17:
+            code[5].operands[0].destination_mask = 16 << ((weight_lane + 1) % 4);
+            break;
+        case 27:
+            code[5].operands[1].has_abs = true;
+            break;
+        case 30:
+            code[3].operands[3].immediate_words[complement_lane] ^= 1u;
+            break;
+    }
+    USILProgram program = {.instructions = code,
+        .instruction_count = 8,
+        .instruction_alloc = 8,
+        .temp_count = 2,
+        .program_type = DXBC_PROGRAM_TYPE_PIXEL,
+        .shader_model_major = model,
+        .has_stage_contract = true,
+        .has_parsed_signature_authority = true};
+    snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_%u_0", model);
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx);
+    int owners[8];
+    for (unsigned index = 0; index < 8; ++index) {
+        owners[index] = -1;
+    }
+    bool integers[2][4] = {{false}};
+    bool conversions[2][4] = {{false}};
+    bool deferred[2][4] = {{false}};
+    bool redirects[2][4] = {{false}};
+    ctx->has_int_temp = integers;
+    ctx->has_ftoi_temp = conversions;
+    ctx->has_deferred_float = deferred;
+    ctx->has_write_redirect = redirects;
+    ctx->compiler_model.claim_owner = owners;
+    ctx->use_uint_temps = mutation != 1;
+    if (mutation == 2) {
+        ctx->emit_mode = HLSL_EMIT_MODE_READABLE;
+    }
+    if (mutation == 3) {
+        program.has_parsed_signature_authority = false;
+    }
+    if (mutation == 12) {
+        code[3].operands[1].index_values[1] = 2;
+    }
+    if (mutation == 18) {
+        code[5].operands[0].type = OPERAND_TYPE_OUTPUT;
+    }
+    if (mutation == 19) {
+        integers[1][complement_lane] = true;
+    }
+    if (mutation == 20) {
+        conversions[1][complement_lane] = true;
+    }
+    if (mutation == 21) {
+        deferred[1][complement_lane] = true;
+    }
+    if (mutation == 22) {
+        redirects[1][complement_lane] = true;
+    }
+    if (mutation == 23) {
+        ctx->has_write_redirect = NULL;
+    }
+    if (mutation >= 24 && mutation <= 26) {
+        owners[mutation - 21] = 0;
+    }
+    if (mutation == 28) {
+        ctx->skip_instruction[4] = true;
+    }
+    if (mutation == 29) {
+        ctx->skip_instruction[5] = true;
+    }
+    if (mutation == 31) {
+        code[4].operands[2].immediate_word_count = 3;
+    }
+    const bool accepted = mutation == 0 && (!shared_register || complement_lane != weight_lane);
+    CHECK(hlsl_response_fences_saturated_complement(ctx, 4) == accepted);
+    CHECK(!hlsl_response_fences_saturated_complement(ctx, -1));
+    CHECK(!hlsl_response_fences_saturated_complement(ctx, 8));
+    CHECK(!hlsl_response_fences_saturated_complement(NULL, 4));
+    test_hlsl_analysis_destroy(ctx);
+    if (accepted && !shared_register && complement_lane == 0 && weight_lane == 1 &&
+        coefficient_bits == UINT32_C(0x3e800000)) {
+        DXBCSignatureElement inputs[2] = {{0}};
+        for (unsigned index = 0; index < 2; ++index) {
+            snprintf(inputs[index].semantic_name, sizeof(inputs[index].semantic_name), "TEXCOORD");
+            inputs[index].semantic_index = inputs[index].register_id = index;
+            inputs[index].component_type = 3;
+            inputs[index].mask = inputs[index].rw_mask = 15;
+            inputs[index].interpolation_mode = 2;
+        }
+        DXBCSignatureElement output = {.component_type = 3, .mask = 15, .system_value = 64};
+        snprintf(output.semantic_name, sizeof(output.semantic_name), "SV_Target");
+        USILSignatureDeclaration declarations[3] = {{0}};
+        for (unsigned index = 0; index < 3; ++index) {
+            const bool input = index < 2;
+            declarations[index].kind =
+                input ? USIL_SIGNATURE_DECL_INPUT_PS : USIL_SIGNATURE_DECL_OUTPUT;
+            declarations[index].operand_type = input ? OPERAND_TYPE_INPUT : OPERAND_TYPE_OUTPUT;
+            declarations[index].source_instruction_index = index;
+            declarations[index].has_signature_register = true;
+            declarations[index].register_id = input ? index : 0;
+            declarations[index].mask = 15;
+            declarations[index].has_interpolation = input;
+            declarations[index].interpolation_mode = input ? 2 : 0;
+        }
+        USILConstantBuffer constant_buffer = {.reg_idx = 0, .size = 2};
+        program.inputs = inputs;
+        program.input_count = program.input_alloc = 2;
+        program.outputs = &output;
+        program.output_count = program.output_alloc = 1;
+        program.signature_declarations = declarations;
+        program.signature_declaration_count = program.signature_declaration_alloc = 3;
+        program.cbuffers = &constant_buffer;
+        program.cbuffer_count = program.cbuffer_alloc = 1;
+        HLSLEmitOptions options = HLSL_EMIT_RECOMPILE_OPTIONS_INIT;
+        StringBuilder source;
+        sb_init(&source);
+        HLSLEmitDiagnostic diagnostic;
+        const bool emitted = hlsl_emit_with_options_diagnostic(
+            &program, &source, NULL, NULL, NULL, &options, &diagnostic);
+        if (!emitted) {
+            fprintf(stderr,
+                "Complement emission: %s / %s at %d\n",
+                hlsl_emit_phase_name(diagnostic.phase),
+                hlsl_emit_reason_name(diagnostic.reason),
+                diagnostic.instruction_index);
+        }
+        CHECK(emitted);
+        CHECK(strstr(source.buf, "[branch] if ((r1.x & ~r1.x) != 0u)"));
+        sb_free(&source);
+    }
+    return 0;
+}
+
 int main(void) {
+    static const uint32_t coefficients[] = {
+        UINT32_C(0x3e800000), UINT32_C(0x3f000000), UINT32_C(0x3fa00000)};
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned coefficient = 0; coefficient < 3; ++coefficient) {
+            for (unsigned complement = 0; complement < 4; ++complement) {
+                for (unsigned weight = 0; weight < 4; ++weight) {
+                    for (int shared = 0; shared < 2; ++shared) {
+                        for (int mutation = 0; mutation < 32; ++mutation) {
+                            CHECK(check_complement_fence(coefficients[coefficient],
+                                      complement,
+                                      weight,
+                                      shared != 0,
+                                      model,
+                                      mutation) == 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (unsigned model = 4; model <= 5; ++model) {
         for (unsigned first = 0; first < 4; ++first) {
             for (unsigned second = 0; second < 4; ++second) {

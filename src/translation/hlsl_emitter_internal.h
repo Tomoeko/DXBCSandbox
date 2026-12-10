@@ -997,6 +997,9 @@ void detect_cross_product_patterns(HLSLEmitterContext* ctx);
 void detect_reused_multiply_expressions(HLSLEmitterContext* ctx);
 void hlsl_detect_shared_fragment_products(HLSLEmitterContext *ctx);
 void hlsl_detect_response_operand_order(HLSLEmitterContext *ctx);
+/* Proves a raw scalar complement feeding a saturated accumulation. A false
+ * integer identity keeps FXC from reassociating these decoded additions. */
+bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int instruction);
 void detect_surface_tangent_frame(HLSLEmitterContext* ctx);
 void detect_indexed_face_basis(HLSLEmitterContext* ctx);
 bool build_component_provenance(HLSLEmitterContext* ctx);
