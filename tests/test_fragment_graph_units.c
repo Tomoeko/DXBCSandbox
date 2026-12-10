@@ -1226,26 +1226,70 @@ static int check_complement_fence(uint32_t coefficient_bits,
     return 0;
 }
 
-static int check_sampled_color(unsigned model, bool uniform, int mutation) {
+typedef enum { SAMPLED_BIAS, UNIFORM_BIAS, COMBINED_SAMPLES, COMBINED_UNIFORM } SampledColorCase;
+
+typedef struct {
+    const char *fixture_name;
+    int instruction_count;
+    int temp_count;
+    int chain_count;
+    int product;
+    int sum;
+    int bias;
+} SampledColorLayout;
+
+static int check_sampled_color(unsigned model, SampledColorCase kind, int mutation) {
+    static const SampledColorLayout layouts[] = {[SAMPLED_BIAS] = {.fixture_name = "color",
+                                                     .instruction_count = 7,
+                                                     .temp_count = 2,
+                                                     .chain_count = 5,
+                                                     .product = 1,
+                                                     .sum = 4,
+                                                     .bias = 3},
+        [UNIFORM_BIAS] = {.fixture_name = "uniform",
+            .instruction_count = 6,
+            .temp_count = 1,
+            .chain_count = 3,
+            .product = 1,
+            .sum = 2,
+            .bias = 1},
+        [COMBINED_SAMPLES] = {.fixture_name = "combined",
+            .instruction_count = 8,
+            .temp_count = 2,
+            .chain_count = 6,
+            .product = 4,
+            .sum = 5,
+            .bias = 3},
+        [COMBINED_UNIFORM] = {.fixture_name = "combined_uniform",
+            .instruction_count = 8,
+            .temp_count = 2,
+            .chain_count = 5,
+            .product = 3,
+            .sum = 4,
+            .bias = 3}};
+    CHECK((unsigned)kind < sizeof(layouts) / sizeof(*layouts));
+    const SampledColorLayout *layout = layouts + kind;
+    const bool uniform = kind == UNIFORM_BIAS || kind == COMBINED_UNIFORM;
     char path[1024];
     const int length = snprintf(path,
         sizeof(path),
         "%s/compiler_sampled_%s_sm%u.dxbc.b64",
         DXBC_FRAGMENT_GRAPH_FIXTURE_DIR,
-        uniform ? "uniform" : "color",
+        layout->fixture_name,
         model);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     HLSLAnalysisFixture fixture = {0};
     CHECK(test_hlsl_analysis_fixture_load(path, &fixture));
-    CHECK(fixture.program.instruction_count == (uniform ? 6 : 7));
-    CHECK(fixture.program.temp_count == (uniform ? 1 : 2));
-    const int chain_count = uniform ? 3 : 5;
-    const int sum = uniform ? 2 : 4;
-    const int bias_product = uniform ? 1 : 3;
+    CHECK(fixture.program.instruction_count == layout->instruction_count);
+    CHECK(fixture.program.temp_count == layout->temp_count);
+    const int chain_count = layout->chain_count;
+    const int selected = layout->product;
+    const int sum = layout->sum;
+    const int bias_product = layout->bias;
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&fixture.program);
     CHECK(ctx);
-    int owners[7];
-    for (unsigned index = 0; index < 7; ++index) {
+    int owners[8];
+    for (unsigned index = 0; index < 8; ++index) {
         owners[index] = -1;
     }
     bool integers[2][4] = {{false}};
@@ -1269,7 +1313,7 @@ static int check_sampled_color(unsigned model, bool uniform, int mutation) {
     }
     switch (mutation) {
         case 21:
-            code[1].operands[2].type = OPERAND_TYPE_INPUT;
+            code[selected].operands[2].type = OPERAND_TYPE_INPUT;
             break;
         case 22:
             if (uniform) {
@@ -1280,10 +1324,10 @@ static int check_sampled_color(unsigned model, bool uniform, int mutation) {
             }
             break;
         case 23:
-            code[1].operands[2].immediate_word_count = 3;
+            code[selected].operands[2].immediate_word_count = 3;
             break;
         case 24:
-            code[1].operands[1].swizzle[0] = 1;
+            code[selected].operands[1].swizzle[0] = 1;
             break;
         case 25:
             code[sum].operands[1].swizzle[1] = 2;
@@ -1295,7 +1339,7 @@ static int check_sampled_color(unsigned model, bool uniform, int mutation) {
             code[sum].operands[0].type = uniform ? OPERAND_TYPE_OUTPUT : OPERAND_TYPE_TEMP;
             break;
         case 28:
-            code[1].operands[2].has_abs = true;
+            code[selected].operands[2].has_abs = true;
             break;
         case 29:
             ctx->use_uint_temps = true;
@@ -1339,20 +1383,41 @@ static int check_sampled_color(unsigned model, bool uniform, int mutation) {
         case 42:
             ctx->cfg.instruction_block[2] = -1;
             break;
+        case 43:
+            code[2].operands[1].swizzle[0] = 1;
+            break;
+        case 44:
+            code[2].operands[2].swizzle[1] = 2;
+            break;
+        case 45:
+            code[3].operands[1].swizzle[2] = 0;
+            break;
+        case 46:
+            code[sum].saturate = true;
+            break;
+        case 47:
+            code[sum].precise_mask = 1;
+            break;
+        case 48:
+            owners[sum] = 0;
+            break;
+        case 49:
+            ctx->skip_instruction[sum] = true;
+            break;
     }
-    const bool accepted = hlsl_response_fences_sampled_color(ctx, 1);
+    const bool accepted = hlsl_response_fences_sampled_color(ctx, selected);
     if (accepted != (mutation == 0)) {
         fprintf(stderr,
-            "Sampled color SM%u uniform=%d mutation %d: accepted=%d\n",
+            "Sampled color SM%u kind=%d mutation %d: accepted=%d\n",
             model,
-            uniform,
+            kind,
             mutation,
             accepted);
     }
     CHECK(accepted == (mutation == 0));
     CHECK(!hlsl_response_fences_sampled_color(ctx, -1));
     CHECK(!hlsl_response_fences_sampled_color(ctx, 0));
-    CHECK(!hlsl_response_fences_sampled_color(ctx, 7));
+    CHECK(!hlsl_response_fences_sampled_color(ctx, fixture.program.instruction_count));
     CHECK(!hlsl_response_fences_sampled_color(NULL, 1));
     test_hlsl_analysis_destroy(ctx);
     if (mutation == 0) {
@@ -1372,8 +1437,12 @@ int main(void) {
      * Release wibo produce identical complete containers for both models. */
     for (unsigned model = 4; model <= 5; ++model) {
         for (int mutation = 0; mutation <= 42; ++mutation) {
-            CHECK(check_sampled_color(model, false, mutation) == 0);
-            CHECK(check_sampled_color(model, true, mutation) == 0);
+            CHECK(check_sampled_color(model, SAMPLED_BIAS, mutation) == 0);
+            CHECK(check_sampled_color(model, UNIFORM_BIAS, mutation) == 0);
+        }
+        for (int mutation = 0; mutation <= 49; ++mutation) {
+            CHECK(check_sampled_color(model, COMBINED_SAMPLES, mutation) == 0);
+            CHECK(check_sampled_color(model, COMBINED_UNIFORM, mutation) == 0);
         }
     }
     static const uint32_t coefficients[] = {

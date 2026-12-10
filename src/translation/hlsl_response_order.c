@@ -464,6 +464,15 @@ static bool float_rgb_temporary(HLSLEmitterContext *ctx, const DXBCOperand *valu
     return true;
 }
 
+static bool float_rgb_sample(HLSLEmitterContext *ctx, const DXBCOperand *value) {
+    if (value->destination_mask != 112 && value->destination_mask != 240) {
+        return false;
+    }
+    DXBCOperand rgb = *value;
+    rgb.destination_mask = 112;
+    return float_rgb_temporary(ctx, &rgb);
+}
+
 static bool sampled_rgb_product(HLSLEmitterContext *ctx, int index) {
     if (index < 1 || index >= ctx->program->instruction_count ||
         !plain_instruction(ctx, index - 1, USIL_OP_SAMPLE, 4, -1) ||
@@ -529,34 +538,39 @@ static bool sampled_uniform_response(HLSLEmitterContext *ctx, int index) {
     return true;
 }
 
-static bool sampled_bias_response(HLSLEmitterContext *ctx, int index) {
-    if (index > ctx->program->instruction_count - 4 || !sampled_rgb_product(ctx, index + 2) ||
-        !plain_instruction(ctx, index + 3, USIL_OP_MAD, 4, -1) ||
-        ctx->cfg.instruction_block[index + 2] != ctx->cfg.instruction_block[index] ||
-        ctx->cfg.instruction_block[index + 3] != ctx->cfg.instruction_block[index]) {
+static bool sampled_bias_accumulation(
+    HLSLEmitterContext *ctx, int product_index, int bias_index, int sum_index) {
+    const int count = ctx->program->instruction_count;
+    if (product_index < 0 || product_index >= count || bias_index < 0 || bias_index >= count ||
+        sum_index < 0 || sum_index >= count ||
+        !plain_instruction(ctx, bias_index, USIL_OP_MUL, 3, -1) ||
+        !plain_instruction(ctx, sum_index, USIL_OP_MAD, 4, -1) ||
+        ctx->cfg.instruction_block[bias_index] != ctx->cfg.instruction_block[product_index] ||
+        ctx->cfg.instruction_block[sum_index] != ctx->cfg.instruction_block[product_index]) {
         return false;
     }
-    const USILInstruction *code = ctx->program->instructions + index;
-    const DXBCOperand *color = &code[0].operands[0];
-    const DXBCOperand *bias = &code[2].operands[0];
-    const DXBCOperand *output = &code[3].operands[0];
-    const DXBCOperand *weight = &code[3].operands[2];
-    if (color->register_index == bias->register_index || output->type != OPERAND_TYPE_OUTPUT ||
-        output->destination_mask != 112 || output->register_index < 0 ||
-        output->register_index >= 8 || output->register_index_dim != 1 ||
-        !output->index_has_immediate[0] || output->index_representations[0] ||
-        output->index_value_exceeds_int[0] ||
+    const DXBCOperand *color = &ctx->program->instructions[product_index].operands[0];
+    const USILInstruction *bias_product = ctx->program->instructions + bias_index;
+    const DXBCOperand *bias = &bias_product->operands[0];
+    const USILInstruction *sum = ctx->program->instructions + sum_index;
+    const DXBCOperand *output = &sum->operands[0];
+    const DXBCOperand *weight = &sum->operands[2];
+    if (!float_rgb_temporary(ctx, bias) || color->register_index == bias->register_index ||
+        output->type != OPERAND_TYPE_OUTPUT || output->destination_mask != 112 ||
+        output->register_index < 0 || output->register_index >= 8 ||
+        output->register_index_dim != 1 || !output->index_has_immediate[0] ||
+        output->index_representations[0] || output->index_value_exceeds_int[0] ||
         output->index_values[0] != (unsigned)output->register_index ||
-        !independent_color_weight(ctx, index + 3, color->register_index) ||
+        !independent_color_weight(ctx, sum_index, color->register_index) ||
         (weight->type == OPERAND_TYPE_TEMP && weight->register_index == bias->register_index)) {
         return false;
     }
     uint32_t first_bias_bits = 0;
     for (int lane = 0; lane < 3; ++lane) {
         uint32_t bias_bits;
-        if (!source_from(ctx, index + 3, 1, lane, index, lane) ||
-            !source_from(ctx, index + 3, 3, lane, index + 2, lane) ||
-            !scalar_literal_bits(&code[2].operands[2], lane, &bias_bits) ||
+        if (!source_from(ctx, sum_index, 1, lane, product_index, lane) ||
+            !source_from(ctx, sum_index, 3, lane, bias_index, lane) ||
+            !scalar_literal_bits(&bias_product->operands[2], lane, &bias_bits) ||
             (lane && bias_bits != first_bias_bits)) {
             return false;
         }
@@ -565,14 +579,75 @@ static bool sampled_bias_response(HLSLEmitterContext *ctx, int index) {
     return true;
 }
 
+static bool sampled_bias_response(HLSLEmitterContext *ctx, int index) {
+    return index <= ctx->program->instruction_count - 4 && sampled_rgb_product(ctx, index + 2) &&
+           sampled_bias_accumulation(ctx, index, index + 2, index + 3);
+}
+
+static bool combined_sampled_rgb_product(HLSLEmitterContext *ctx, int index, bool sampled_bias) {
+    const int prefix_count = sampled_bias ? 5 : 4;
+    if (index < prefix_count - 1 || index >= ctx->program->instruction_count) {
+        return false;
+    }
+    const int first = index - prefix_count + 1;
+    const int combined = first + 2;
+    const int block = ctx->cfg.instruction_block[index];
+    for (int step = 0; step < prefix_count; ++step) {
+        const bool sample = step < 2;
+        if (block < 0 || ctx->cfg.instruction_block[first + step] != block ||
+            !plain_instruction(
+                ctx, first + step, sample ? USIL_OP_SAMPLE : USIL_OP_MUL, sample ? 4 : 3, -1)) {
+            return false;
+        }
+    }
+    const USILInstruction *code = ctx->program->instructions;
+    const DXBCOperand *color = &code[index].operands[0];
+    const DXBCOperand *first_sample = &code[first].operands[0];
+    const DXBCOperand *second_sample = &code[first + 1].operands[0];
+    if (!float_rgb_temporary(ctx, color) ||
+        !float_rgb_temporary(ctx, &code[combined].operands[0]) ||
+        !float_rgb_sample(ctx, first_sample) || !float_rgb_sample(ctx, second_sample) ||
+        color->register_index != code[combined].operands[0].register_index ||
+        color->register_index != first_sample->register_index ||
+        color->register_index == second_sample->register_index) {
+        return false;
+    }
+    if (sampled_bias &&
+        (!float_rgb_temporary(ctx, &code[index - 1].operands[0]) ||
+            code[index - 1].operands[0].register_index != second_sample->register_index)) {
+        return false;
+    }
+    for (int lane = 0; lane < 3; ++lane) {
+        uint32_t color_bits;
+        uint32_t bias_bits;
+        if (!source_from(ctx, combined, 1, lane, first, lane) ||
+            !source_from(ctx, combined, 2, lane, first + 1, lane) ||
+            !source_from(ctx, index, 1, lane, combined, lane) ||
+            !scalar_literal_bits(&code[index].operands[2], lane, &color_bits) ||
+            (sampled_bias &&
+                (!source_from(ctx, index - 1, 1, lane, first + 1, lane) ||
+                    !scalar_literal_bits(&code[index - 1].operands[2], lane, &bias_bits)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool hlsl_response_fences_sampled_color(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE ||
         ctx->use_uint_temps || !ctx->compiler_model.claim_owner || !ctx->has_int_temp ||
-        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect ||
-        !sampled_rgb_product(ctx, index)) {
+        !ctx->has_ftoi_temp || !ctx->has_deferred_float || !ctx->has_write_redirect) {
         return false;
     }
-    return sampled_uniform_response(ctx, index) || sampled_bias_response(ctx, index);
+    if (sampled_rgb_product(ctx, index)) {
+        return sampled_uniform_response(ctx, index) || sampled_bias_response(ctx, index);
+    }
+    if (combined_sampled_rgb_product(ctx, index, false)) {
+        return sampled_uniform_response(ctx, index);
+    }
+    return combined_sampled_rgb_product(ctx, index, true) &&
+           (sampled_uniform_response(ctx, index) ||
+               sampled_bias_accumulation(ctx, index, index - 1, index + 1));
 }
 
 bool hlsl_response_fences_saturated_complement(HLSLEmitterContext *ctx, int index) {
