@@ -346,6 +346,17 @@ void emit_arithmetic_op(HLSLEmitterContext* ctx, const USILInstruction* inst,
         hlsl_format_checked(ctx, rhs_expr, rhs_len, "%s / %s", src0, src1);
         break;
       case USIL_OP_MAD: {
+          if (src0[0] == '-' &&
+              hlsl_response_layered_action(ctx, i) == HLSL_LAYERED_RESPONSE_UNIT_MAD) {
+              /* Reconstruct the pre-folded coefficient so FXC retains the unit MAD. */
+              hlsl_format_checked(ctx,
+                  rhs_expr,
+                  rhs_len,
+                  "1.0f - (%s + %s * 0.5f) * 0.666666687f",
+                  src0 + 1,
+                  src0 + 1);
+              break;
+          }
         if (ctx->saved_mul_id[i] != 0) {
             const unsigned components =
                 ctx->saved_mul_components ? ctx->saved_mul_components[i] : 0;

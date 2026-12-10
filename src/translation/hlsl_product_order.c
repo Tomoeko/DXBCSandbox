@@ -4161,5 +4161,9 @@ bool hlsl_product_order_multiply_sources(HLSLEmitterContext *ctx, int index, boo
         handled = true;
     }
     handled |= hlsl_product_order_shared_mad_sources(ctx, index, reverse);
+    if (hlsl_response_layered_action(ctx, index) == HLSL_LAYERED_RESPONSE_SWAP) {
+        *reverse = true;
+        handled = true;
+    }
     return handled;
 }

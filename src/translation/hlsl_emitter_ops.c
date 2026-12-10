@@ -1064,6 +1064,9 @@ void hlsl_emit_instruction(HLSLEmitterContext* ctx, const USILInstruction* inst)
         if (!split_mask && hlsl_response_fences_saturated_complement(ctx, i)) {
             emit_raw_lifetime_fence(ctx, &inst->operands[0]);
         }
+        if (!split_mask && hlsl_response_layered_action(ctx, i) == HLSL_LAYERED_RESPONSE_FENCE) {
+            emit_raw_lifetime_fence(ctx, &inst->operands[0]);
+        }
         if (!split_mask && hlsl_response_fences_sampled_color(ctx, i)) {
             sb_append_spaces(sb, ctx->indent);
             sb_appendf(sb,
