@@ -2197,11 +2197,19 @@ static bool check_graphs(unsigned model) {
             const DXBCOperand saved_input = code[5].operands[1];
             code[3].operands[0] = temporary(5, 112, "xyzw");
             code[5].operands[1] = temporary(5, 0, "xyzx");
-            HLSLEmitterContext *overwritten = test_hlsl_analysis_create(&graph);
-            CHECK(overwritten);
-            overwritten->use_uint_temps = true;
-            CHECK(!test->matches(overwritten, test->selected));
-            test_hlsl_analysis_destroy(overwritten);
+            HLSLEmitterContext *in_place = test_hlsl_analysis_create(&graph);
+            CHECK(in_place);
+            in_place->use_uint_temps = true;
+            CHECK(test->matches(in_place, test->selected));
+            test_hlsl_analysis_destroy(in_place);
+            const DXBCOperand saved_full_input = code[2].operands[1];
+            code[2].operands[1] = temporary(5, 0, "zyxx");
+            HLSLEmitterContext *different_color = test_hlsl_analysis_create(&graph);
+            CHECK(different_color);
+            different_color->use_uint_temps = true;
+            CHECK(!test->matches(different_color, test->selected));
+            test_hlsl_analysis_destroy(different_color);
+            code[2].operands[1] = saved_full_input;
             code[3].operands[0] = saved_half;
             code[5].operands[1] = saved_input;
         }

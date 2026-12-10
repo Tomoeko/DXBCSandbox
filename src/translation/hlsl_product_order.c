@@ -1710,10 +1710,8 @@ bool hlsl_product_order_fences_half_blend(HLSLEmitterContext *ctx, int index) {
     const USILInstruction *product = ctx->program->instructions + index;
     const bool buffer = vector_literal_bits(product->operands + 1, 112, UINT32_C(0x3f000000)) &&
                         product->operands[2].type == OPERAND_TYPE_CONSTANT_BUFFER;
-    const bool temporary =
-        vector_literal_bits(product->operands + 2, 112, UINT32_C(0x3f000000)) &&
-        product->operands[1].type == OPERAND_TYPE_TEMP &&
-        product->operands[0].register_index != product->operands[1].register_index;
+    const bool temporary = vector_literal_bits(product->operands + 2, 112, UINT32_C(0x3f000000)) &&
+                           product->operands[1].type == OPERAND_TYPE_TEMP;
     if (product->operands[0].destination_mask != 112 || (!buffer && !temporary)) {
         return false;
     }
