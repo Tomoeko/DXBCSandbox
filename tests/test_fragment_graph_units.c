@@ -2,6 +2,7 @@
 
 #include "translation/hlsl_emitter_internal.h"
 #include "translation/hlsl_branch_vector.h"
+#include "translation/hlsl_product_order.h"
 #include "test_hlsl_analysis_fixture.h"
 
 #include <stdio.h>
@@ -1432,7 +1433,226 @@ static int check_sampled_color(unsigned model, SampledColorCase kind, int mutati
     return 0;
 }
 
+static DXBCOperand fog_buffer(int row, unsigned lane) {
+    DXBCOperand result = buffer(row);
+    result.swizzle_mode = 2;
+    for (unsigned component = 0; component < 4; ++component) {
+        result.swizzle[component] = (uint8_t)lane;
+    }
+    return result;
+}
+
+static int check_retained_fog_product(unsigned model, unsigned lane, int gap, int mutation) {
+    enum { CAPACITY = 64, PRODUCT = 5 };
+    USILInstruction code[CAPACITY] = {0};
+    for (int reg = 0; reg < 4; ++reg) {
+        code[reg] = move(reg, 240, reg % 2);
+    }
+    DXBCOperand zero = one();
+    for (unsigned component = 0; component < 4; ++component) {
+        zero.imm_values[component] = zero.immediate_words[component] = 0;
+    }
+    code[4] = arithmetic(
+        USIL_OP_MAX, operand(OPERAND_TYPE_TEMP, 2, 112), operand(OPERAND_TYPE_TEMP, 2, 0), zero);
+    code[PRODUCT] = arithmetic(USIL_OP_MUL,
+        operand(OPERAND_TYPE_TEMP, 0, 112),
+        operand(OPERAND_TYPE_TEMP, 1, 0),
+        operand(OPERAND_TYPE_TEMP, 0, 0));
+    const int padding = mutation == 83 ? 34 : gap;
+    for (int index = 0; index < padding; ++index) {
+        code[6 + index] = move(5, 16, index % 2);
+    }
+    const int first = 7 + padding;
+    code[first - 1] = arithmetic(USIL_OP_MAD,
+        operand(OPERAND_TYPE_TEMP, 3, 112),
+        operand(OPERAND_TYPE_TEMP, 1, 0),
+        scalar(OPERAND_TYPE_INPUT, 1, 3));
+    code[first - 1].operand_count = 4;
+    code[first - 1].operands[3] = operand(OPERAND_TYPE_TEMP, 2, 0);
+    const DXBCOperand weight = scalar(OPERAND_TYPE_TEMP, 4, lane);
+    const DXBCOperand destination = operand(OPERAND_TYPE_TEMP, 4, 16u << lane);
+    code[first] =
+        arithmetic(USIL_OP_DIV, destination, scalar(OPERAND_TYPE_INPUT, 0, 2), fog_buffer(3, 0));
+    DXBCOperand negative = weight;
+    uint32_t negate_token = 0x41;
+    negative.has_neg = true;
+    negative.extended_token_count = 1;
+    negative.extended_tokens = &negate_token;
+    code[first + 1] = arithmetic(USIL_OP_ADD, destination, negative, one());
+    code[first + 2] = arithmetic(USIL_OP_MUL, destination, weight, fog_buffer(3, 3));
+    code[first + 3] = arithmetic(USIL_OP_MAX, destination, weight, zero);
+    code[first + 4] = arithmetic(USIL_OP_MAD, destination, weight, fog_buffer(1, 1));
+    code[first + 4].operand_count = 4;
+    code[first + 4].operands[3] = fog_buffer(1, 2);
+    code[first + 4].saturate = true;
+    code[first + 5] = arithmetic(
+        USIL_OP_MAD, operand(OPERAND_TYPE_TEMP, 3, 112), weight, operand(OPERAND_TYPE_TEMP, 0, 0));
+    code[first + 5].operand_count = 4;
+    code[first + 5].operands[3] = operand(OPERAND_TYPE_TEMP, 3, 0);
+    code[first + 6] = arithmetic(
+        USIL_OP_MOV, operand(OPERAND_TYPE_OUTPUT, 0, 112), operand(OPERAND_TYPE_TEMP, 3, 0), zero);
+    code[first + 6].operand_count = 2;
+    code[first + 7].opcode = USIL_OP_RET;
+    const int count = first + 8;
+    const int critical[] = {
+        4, PRODUCT, first - 1, first, first + 1, first + 2, first + 3, first + 4, first + 5};
+    if (mutation >= 1 && mutation <= 9) {
+        code[critical[mutation - 1]].precise_mask = 1;
+    } else if (mutation >= 10 && mutation <= 18) {
+        code[critical[mutation - 10]].saturate = !code[critical[mutation - 10]].saturate;
+    } else if (mutation >= 46 && mutation <= 54) {
+        code[critical[mutation - 46]].operands[0].min_precision = 1;
+    }
+    switch (mutation) {
+        case 61:
+            code[PRODUCT].operands[1].swizzle[0] = 1;
+            break;
+        case 62:
+            code[PRODUCT].operands[2].swizzle[1] = 2;
+            break;
+        case 63:
+            code[first - 1].operands[3] = operand(OPERAND_TYPE_TEMP, 1, 0);
+            break;
+        case 64:
+            code[first + 5].operands[2] = operand(OPERAND_TYPE_TEMP, 1, 0);
+            break;
+        case 65:
+            code[first + 5].operands[3] = operand(OPERAND_TYPE_TEMP, 2, 0);
+            break;
+        case 66:
+            code[first + 5].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
+            break;
+        case 67:
+            code[first + 2].operands[2] = fog_buffer(2, 3);
+            break;
+        case 68:
+            code[first + 2].operands[2] = fog_buffer(3, 0);
+            break;
+        case 69:
+            code[first + 4].operands[3] = fog_buffer(2, 2);
+            break;
+        case 70:
+            code[first + 4].operands[3] = fog_buffer(1, 1);
+            break;
+        case 71:
+            code[first + 1].operands[2] = zero;
+            break;
+        case 72:
+            code[first + 3].operands[2] = one();
+            break;
+        case 73:
+            code[first + 4].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
+            break;
+        case 74:
+            code[first + 1].operands[1].swizzle[0] = (uint8_t)((lane + 1) % 4);
+            break;
+        case 75:
+            code[first + 2].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
+            break;
+        case 76:
+            code[first + 3].operands[1] = scalar(OPERAND_TYPE_TEMP, 4, (lane + 1) % 4);
+            break;
+        case 77:
+            code[first].operands[1] = scalar(OPERAND_TYPE_TEMP, 1, 2);
+            break;
+        case 79:
+            code[4].operands[2] = one();
+            break;
+        case 80:
+            code[PRODUCT].operands[1] = operand(OPERAND_TYPE_TEMP, 0, 0);
+            break;
+        case 84:
+            code[6] = move(0, 112, 0);
+            break;
+    }
+    USILConstantBuffer constant_buffer = {.reg_idx = 0, .size = 4};
+    USILProgram program = {.instructions = code,
+        .instruction_count = count,
+        .instruction_alloc = count,
+        .temp_count = 6,
+        .program_type = DXBC_PROGRAM_TYPE_PIXEL,
+        .shader_model_major = model,
+        .has_stage_contract = true,
+        .has_parsed_signature_authority = true,
+        .cbuffers = &constant_buffer,
+        .cbuffer_count = 1,
+        .cbuffer_alloc = 1};
+    snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_%u_0", model);
+    HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
+    CHECK(ctx);
+    int owners[CAPACITY];
+    int saved[CAPACITY] = {0};
+    for (int index = 0; index < CAPACITY; ++index) {
+        owners[index] = -1;
+    }
+    ctx->compiler_model.claim_owner = owners;
+    ctx->saved_mul_id = saved;
+    ctx->use_uint_temps = true;
+    if (mutation >= 19 && mutation <= 27) {
+        owners[critical[mutation - 19]] = 0;
+    } else if (mutation >= 28 && mutation <= 36) {
+        ctx->skip_instruction[critical[mutation - 28]] = true;
+    } else if (mutation >= 37 && mutation <= 45) {
+        ctx->cfg.instruction_block[critical[mutation - 37]] = -1;
+    }
+    switch (mutation) {
+        case 55:
+            saved[PRODUCT] = 1;
+            break;
+        case 56:
+            ctx->use_uint_temps = false;
+            break;
+        case 57:
+            ctx->emit_mode = HLSL_EMIT_MODE_READABLE;
+            break;
+        case 58:
+            program.has_stage_contract = false;
+            break;
+        case 59:
+            program.has_parsed_signature_authority = false;
+            break;
+        case 60:
+            program.shader_model_minor = 1;
+            break;
+        case 78:
+            ctx->compiler_model.claim_owner = NULL;
+            break;
+        case 81:
+            constant_buffer.dynamic_indexed = true;
+            break;
+        case 82:
+            program.cbuffer_count = 0;
+            break;
+        case 85:
+            --program.instruction_alloc;
+            break;
+    }
+    const bool accepted = hlsl_product_order_reverses_final_blend(ctx, PRODUCT);
+    if (accepted != (mutation == 0)) {
+        fprintf(stderr,
+            "Fog SM%u lane%u gap%d mutation%d accepted%d\n",
+            model,
+            lane,
+            gap,
+            mutation,
+            accepted);
+    }
+    CHECK(accepted == (mutation == 0));
+    test_hlsl_analysis_destroy(ctx);
+    return 0;
+}
+
 int main(void) {
+    static const int fog_gaps[] = {0, 11, 33};
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            for (unsigned gap = 0; gap < sizeof(fog_gaps) / sizeof(*fog_gaps); ++gap) {
+                for (int mutation = 0; mutation <= 85; ++mutation) {
+                    CHECK(check_retained_fog_product(model, lane, fog_gaps[gap], mutation) == 0);
+                }
+            }
+        }
+    }
     /* Controlled fixtures use compile flags 32768 and strip flags 7. Wine and
      * Release wibo produce identical complete containers for both models. */
     for (unsigned model = 4; model <= 5; ++model) {

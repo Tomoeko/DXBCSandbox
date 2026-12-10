@@ -318,10 +318,120 @@ static FogBlendProduct fog_blend_product(HLSLEmitterContext *ctx, int index, int
     return FOG_BLEND_NONE;
 }
 
+static bool fog_weight_blend(HLSLEmitterContext *ctx,
+    int first,
+    const HLSLScalarValue retained[PRODUCT_COMPONENTS],
+    const HLSLScalarValue lighting[PRODUCT_COMPONENTS]) {
+    if (first < 1 || first > ctx->program->instruction_count - 6 ||
+        !shape(ctx, first - 1, USIL_OP_MAD, 4, 3, -1) ||
+        !shape(ctx, first, USIL_OP_DIV, 3, 1, -1) || !shape(ctx, first + 1, USIL_OP_ADD, 3, 1, 1) ||
+        !shape(ctx, first + 2, USIL_OP_MUL, 3, 1, -1) ||
+        !shape(ctx, first + 3, USIL_OP_MAX, 3, 1, -1) ||
+        !shape_with_saturation(ctx, first + 4, USIL_OP_MAD, 4, 1, -1, true) ||
+        !shape(ctx, first + 5, USIL_OP_MAD, 4, 3, -1)) {
+        return false;
+    }
+    const USILInstruction *code = ctx->program->instructions + first;
+    const DXBCOperand *denominator = code[0].operands + 2;
+    const DXBCOperand *scale = code[2].operands + 2;
+    const DXBCOperand *range = code[4].operands + 2;
+    const DXBCOperand *bias = code[4].operands + 3;
+    if (code[0].operands[1].type != OPERAND_TYPE_INPUT ||
+        !hlsl_scalar_register(ctx, code[0].operands + 1) ||
+        !buffer_scalar_reference(ctx, denominator, false) ||
+        !buffer_scalar_reference(ctx, scale, false) || !buffer_scalar(ctx, range) ||
+        !buffer_scalar(ctx, bias) || denominator->register_index != scale->register_index ||
+        denominator->rel_offset0 != scale->rel_offset0 ||
+        denominator->swizzle[0] == scale->swizzle[0] ||
+        range->register_index != bias->register_index || range->rel_offset0 != bias->rel_offset0 ||
+        range->swizzle[0] == bias->swizzle[0] ||
+        !literal_bits(code[1].operands + 2, UINT32_C(0x3f800000)) ||
+        !literal_bits(code[3].operands + 2, 0)) {
+        return false;
+    }
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    HLSLScalarValue accumulated[PRODUCT_COMPONENTS];
+    HLSLScalarValue weight[PRODUCT_COMPONENTS];
+    if (!values(ctx, first - 1, 3, input) || !equal(lighting, input, 3) ||
+        !destinations(ctx, first - 1, accumulated)) {
+        return false;
+    }
+    for (int step = 0; step < 4; ++step) {
+        if (!destinations(ctx, first + step, weight) || !values(ctx, first + step + 1, 1, input) ||
+            !hlsl_scalar_equal(weight, input)) {
+            return false;
+        }
+    }
+    return destinations(ctx, first + 4, weight) && values(ctx, first + 5, 1, input) &&
+           hlsl_scalar_equal(weight, input) && hlsl_scalar_equal(weight, input + 1) &&
+           hlsl_scalar_equal(weight, input + 2) && values(ctx, first + 5, 2, input) &&
+           equal(retained, input, 3) && values(ctx, first + 5, 3, input) &&
+           equal(accumulated, input, 3);
+}
+
+/* A clamped lighting tuple and a retained RGB product meet after the scalar
+ * fog interval. Keep this independent product's source order through FXC. */
+static bool retained_fog_product(HLSLEmitterContext *ctx, int index) {
+    if (ctx->emit_mode != HLSL_EMIT_MODE_RECOMPILE || !ctx->use_uint_temps ||
+        !ctx->compiler_model.claim_owner || index < 1 ||
+        !shape(ctx, index - 1, USIL_OP_MAX, 3, 3, -1) ||
+        !shape(ctx, index, USIL_OP_MUL, 3, 3, -1) ||
+        (ctx->saved_mul_id && ctx->saved_mul_id[index])) {
+        return false;
+    }
+    const DXBCOperand *operands = ctx->program->instructions[index].operands;
+    if (operands[0].destination_mask != 112 || operands[1].type != OPERAND_TYPE_TEMP ||
+        operands[2].type != OPERAND_TYPE_TEMP ||
+        operands[0].register_index != operands[2].register_index ||
+        operands[0].register_index == operands[1].register_index ||
+        !literal_bits(ctx->program->instructions[index - 1].operands + 2, 0)) {
+        return false;
+    }
+    HLSLScalarValue retained[PRODUCT_COMPONENTS];
+    HLSLScalarValue lighting[PRODUCT_COMPONENTS];
+    HLSLScalarValue input[PRODUCT_COMPONENTS];
+    if (!destinations(ctx, index, retained) || !destinations(ctx, index - 1, lighting)) {
+        return false;
+    }
+    for (int operand = 1; operand <= 2; ++operand) {
+        if (!values(ctx, index, operand, input)) {
+            return false;
+        }
+        for (int lane = 0; lane < PRODUCT_COMPONENTS; ++lane) {
+            if (input[lane].component != lane || input[lane].variable < 0 ||
+                ctx->ssa.ssa_var_defs[input[lane].variable] < 0) {
+                return false;
+            }
+        }
+    }
+    const int block = ctx->cfg.instruction_block[index];
+    const int remaining = ctx->program->instruction_count - index - 1;
+    const int last = index + (remaining < 40 ? remaining : 40);
+    for (int node = index - 1; node <= last; ++node) {
+        if (block < 0 || ctx->cfg.instruction_block[node] != block || ctx->skip_instruction[node] ||
+            ctx->compiler_model.claim_owner[node] >= 0) {
+            return false;
+        }
+        if (node > index && node + 5 <= last && fog_weight_blend(ctx, node, retained, lighting)) {
+            for (int tail = node + 1; tail <= node + 5; ++tail) {
+                if (ctx->cfg.instruction_block[tail] != block || ctx->skip_instruction[tail] ||
+                    ctx->compiler_model.claim_owner[tail] >= 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 bool hlsl_product_order_reverses_final_blend(HLSLEmitterContext *ctx, int index) {
     if (!hlsl_scalar_graph_supported(ctx) || index < 0 ||
         index > ctx->program->instruction_count - 4) {
         return false;
+    }
+    if (retained_fog_product(ctx, index)) {
+        return true;
     }
     if (index >= 3 && clamped_blend_index(ctx, index - 3) == index - 1 &&
         fog_blend_product(ctx, index - 3, index - 1) == FOG_BLEND_LITERAL_PRODUCT) {
