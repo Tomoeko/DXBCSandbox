@@ -15,7 +15,7 @@ static DXBCOperand temporary(int mask, uint8_t lane) {
         .register_index = 0,
         .register_index_dim = 1,
         .index_has_immediate = {true},
-        .destination_mask = mask,
+        .destination_mask = (uint8_t)mask,
         .swizzle_mode = 1,
         .swizzle = {lane, lane, lane, lane}};
 }

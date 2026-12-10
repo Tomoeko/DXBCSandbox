@@ -3224,7 +3224,7 @@ static int verify_vertex_float_truthiness_comparison(void) {
             USILInstruction instruction;
             init_program(&program, &instruction, 1, 2);
             program.program_type = DXBC_PROGRAM_TYPE_VERTEX;
-            program.shader_model_major = major;
+            program.shader_model_major = (uint8_t)major;
             program.has_stage_contract = true;
             program.has_parsed_signature_authority = true;
             snprintf(
@@ -4053,7 +4053,7 @@ static int verify_vertex_dot_sum_triplet_inverse(void) {
                 USILProgram program;
                 USILInstruction instructions[9];
                 init_vertex_dot_sum_triplet_program(&program, instructions, first, third);
-                program.shader_model_major = model;
+                program.shader_model_major = (uint8_t)model;
                 CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == (first != third));
             }
         }
@@ -4174,8 +4174,8 @@ static void init_packed_vertex_dot_sum(
     static const int adds[3] = {1, 5, 4};
     const int lanes[3] = {first, second, third};
     for (int channel = 0; channel < 3; ++channel) {
-        instructions[dots[channel]].operands[0].destination_mask = 16 << lanes[channel];
-        instructions[adds[channel]].operands[0].destination_mask = 16 << (channel + 1);
+        instructions[dots[channel]].operands[0].destination_mask = (uint8_t)(16 << lanes[channel]);
+        instructions[adds[channel]].operands[0].destination_mask = (uint8_t)(16 << (channel + 1));
         set_replicate(&instructions[adds[channel]].operands[1], lanes[channel]);
     }
 }
@@ -4228,7 +4228,7 @@ static int verify_packed_vertex_dot_sum(void) {
                     USILProgram program;
                     USILInstruction instructions[9];
                     init_packed_vertex_dot_sum(&program, instructions, first, second, third);
-                    program.shader_model_major = model;
+                    program.shader_model_major = (uint8_t)model;
                     const bool equal = packed_vertex_values_equal(&program);
                     CHECK(equal == (second == 0 || second == 2));
                     CHECK(hlsl_compiler_dot_sum_triplet_matches(&program, 0) == equal);
@@ -5734,7 +5734,7 @@ static int verify_clamped_literal_vector_output(void) {
         0,
         sizeof(instructions[1].operands[2].immediate_words));
     for (int model = 4; model <= 5; ++model) {
-        program.shader_model_major = model;
+        program.shader_model_major = (uint8_t)model;
         CHECK(hlsl_compiler_literal_vector_output_matches(&program, 2));
         for (int item = 1; item < 5; ++item) {
             const USILInstruction saved = instructions[item];
@@ -5774,7 +5774,7 @@ static int verify_unpacked_blend_difference(void) {
     set_replicate(&instructions[2].operands[1], 2);
     set_swizzle(&instructions[2].operands[2], 0, 1, 2, 0);
     for (int model = 4; model <= 5; ++model) {
-        program.shader_model_major = model;
+        program.shader_model_major = (uint8_t)model;
         CHECK(hlsl_compiler_blend_difference_preserves_product(&program, 1));
         for (int item = 0; item < 3; ++item) {
             const USILInstruction saved = instructions[item];
@@ -6522,7 +6522,7 @@ static int verify_displacement_add_order(void) {
         USILConstantBuffer buffer = {.reg_idx = 4, .size = 8};
         USILProgram program;
         init_program(&program, instructions, 7, 3);
-        program.shader_model_major = model;
+        program.shader_model_major = (uint8_t)model;
         snprintf(program.shader_type_model, sizeof(program.shader_type_model), "vs_%d_0", model);
         program.has_stage_contract = true;
         program.has_parsed_signature_authority = true;

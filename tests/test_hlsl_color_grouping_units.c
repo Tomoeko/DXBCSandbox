@@ -32,7 +32,7 @@ static DXBCOperand temporary(int reg, int mask, const char *swizzle) {
         .register_index_dim = 1,
         .index_has_immediate = {true},
         .index_values = {(uint32_t)reg},
-        .destination_mask = mask,
+        .destination_mask = (uint8_t)mask,
         .swizzle_mode = 1};
     const char *components = "xyzw";
     for (int lane = 0; lane < 4; ++lane) {

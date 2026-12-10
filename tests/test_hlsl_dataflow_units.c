@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "translation/hlsl_emitter_internal.h"
+#include "common/sha256.h"
 #include "translation/hlsl_copy_lift.h"
 #include "translation/hlsl_lift_transaction.h"
 #include "translation/hlsl_matrix_lift.h"
@@ -5677,11 +5678,11 @@ static bool check_counted_loop_emission(void) {
         for (int predicate = 0; predicate < 4; ++predicate) {
             if (counter == predicate)
                 continue;
-            instructions[1].operands[0].destination_mask = 0x10u << counter;
-            instructions[3].operands[0].destination_mask = 0x10u << predicate;
+            instructions[1].operands[0].destination_mask = (uint8_t)(0x10u << counter);
+            instructions[3].operands[0].destination_mask = (uint8_t)(0x10u << predicate);
             instructions[3].operands[1].swizzle[0] = (uint8_t)counter;
             instructions[4].operands[0].swizzle[0] = (uint8_t)predicate;
-            instructions[6].operands[0].destination_mask = 0x10u << counter;
+            instructions[6].operands[0].destination_mask = (uint8_t)(0x10u << counter);
             instructions[6].operands[1].swizzle[0] = (uint8_t)counter;
             inputs[1].rw_mask = (uint8_t)(1u << predicate);
             for (int initial = 0; initial < 3; ++initial) {
@@ -9704,17 +9705,55 @@ static bool check_sampled_fragment_emission(void) {
     return true;
 }
 
+static bool check_owner_digest_encoding(void) {
+    /* Freeze the pre-batching encoding across distinct domain lengths and
+     * multiple buffer flushes; callback mutation coverage remains above. */
+    static const char *const expected[2][4] = {
+        {
+            "45116393049b1d2e7f387f6a5589af24a8922366bdda073c2a274039d6f76cea",
+            "c50f409da48a530676ef21595ba992cf79f7a2b39c2d18c5336c6f5bfecd8243",
+            "4d9e3ba39c3709972f8bc255fc4399da24408c754c3dec20e24c137d35c26ec1",
+            "ddc3f32373c4bd9498e5375810dff9a0567dc936ac55929420a18b1b891b6b11",
+        },
+        {
+            "4a32fd4e23f53424ee9db2095f6ba824dd4efa18db188b45075153b1e314baf9",
+            "c50db873a984d5001a5904289635e275ba820cc7ca1ae78e7b4dcd36ea2f2266",
+            "c3be0238aff38c8ef8abb84d500fe8e3693e63df3dc31d0e7b865673de9095fb",
+            "b1d09fbe6e8c08496d0e2fe8eeabd9ca9a88f3909d036ae77ea3b66a34a58ce5",
+        },
+    };
+    for (unsigned model = 4; model <= 5; ++model) {
+        for (unsigned variant = 0; variant < 4; ++variant) {
+            const HLSLSampledTextureKind kind = variant == 0   ? HLSL_SAMPLED_TEXTURE_CUBE
+                                                : variant == 1 ? HLSL_SAMPLED_TEXTURE_2D_ARRAY
+                                                               : HLSL_SAMPLED_TEXTURE_2D;
+            const SampledFragmentInputLayout layout =
+                variant == 2 ? SAMPLED_INPUT_PACKED_HEAD : SAMPLED_INPUT_PLAIN;
+            SampledFragmentFixture fixture;
+            CHECK(sampled_fragment_fixture_program(
+                &fixture, model, kind, false, layout, variant == 3));
+            uint8_t digest[COMMON_SHA256_DIGEST_SIZE];
+            char hex[COMMON_SHA256_HEX_SIZE];
+            CHECK(hlsl_sampled_fragment_owned_contract_digest(&fixture.decoded.program, digest));
+            common_sha256_digest_to_hex(digest, hex);
+            CHECK(strcmp(hex, expected[model - 4][variant]) == 0);
+            natural_if_fixture_dispose(&fixture.decoded);
+        }
+    }
+    return true;
+}
+
 int main(void) {
     if (!check_multiple_results() || !check_modified_moves() ||
         !check_merge_and_undefined_lanes() || !check_loop_phi() || !check_structured_flow_edges() ||
         !check_switch_flow_and_scope() || !check_flow_structure_validation() ||
         !check_control_region_proofs() || !check_exhaustive_postdominance() ||
-        !check_long_dominator_chain() || !check_copy_candidates() || !check_generated_copy_lanes() ||
-        !check_result_candidates() ||
-        !check_effects() || !check_transactions() || !check_result_transactions() ||
-        !check_expression_emission() || !check_conditional_emission() ||
-        !check_natural_conditional_emission() || !check_packed_output_emission() || !check_inactive_input_emission() ||
-        !check_sampled_fragment_emission() ||
+        !check_long_dominator_chain() || !check_copy_candidates() ||
+        !check_generated_copy_lanes() || !check_result_candidates() || !check_effects() ||
+        !check_transactions() || !check_result_transactions() || !check_expression_emission() ||
+        !check_conditional_emission() || !check_natural_conditional_emission() ||
+        !check_packed_output_emission() || !check_inactive_input_emission() ||
+        !check_sampled_fragment_emission() || !check_owner_digest_encoding() ||
         !check_counted_loop_emission() || !check_function_emission() || !check_unity_uv_emission())
         return 1;
     puts("HLSL dataflow contracts passed");

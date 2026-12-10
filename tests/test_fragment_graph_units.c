@@ -21,7 +21,7 @@ static DXBCOperand operand(DXBCOperandType type, int reg, unsigned mask) {
     result.register_index_dim = 1;
     result.index_has_immediate[0] = true;
     result.index_values[0] = (unsigned)reg;
-    result.destination_mask = (int)mask;
+    result.destination_mask = (uint8_t)mask;
     result.swizzle_mode = 1;
     for (unsigned lane = 0; lane < 4; ++lane) {
         result.swizzle[lane] = (uint8_t)lane;
@@ -269,7 +269,7 @@ static int check_branch(unsigned pair_lane, unsigned scalar_lane, int mutation) 
             code[5].operands[1].has_neg = true;
             break;
         case 9:
-            code[3].operands[0].destination_mask = 16u << ((scalar_lane + 1) % 4);
+            code[3].operands[0].destination_mask = (uint8_t)(16u << ((scalar_lane + 1) % 4));
             break;
     }
     USILProgram program = {.instructions = code,
@@ -447,7 +447,7 @@ static int response_case(USILInstruction *code,
         .shader_model_major = 4,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true};
-    program.shader_model_major = shader_model;
+    program.shader_model_major = (uint8_t)shader_model;
     strcpy(program.shader_type_model, shader_model == 5 ? "ps_5_0" : "ps_4_0");
     HLSLEmitterContext *ctx = test_hlsl_analysis_create(&program);
     CHECK(ctx && count <= 20);
@@ -1094,7 +1094,7 @@ static int check_complement_fence(uint32_t coefficient_bits,
             code[5].operands[1].swizzle[0] = (uint8_t)((weight_lane + 1) % 4);
             break;
         case 17:
-            code[5].operands[0].destination_mask = 16 << ((weight_lane + 1) % 4);
+            code[5].operands[0].destination_mask = (uint8_t)(16 << ((weight_lane + 1) % 4));
             break;
         case 27:
             code[5].operands[1].has_abs = true;
@@ -1108,7 +1108,7 @@ static int check_complement_fence(uint32_t coefficient_bits,
         .instruction_alloc = 8,
         .temp_count = 2,
         .program_type = DXBC_PROGRAM_TYPE_PIXEL,
-        .shader_model_major = model,
+        .shader_model_major = (uint8_t)model,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true};
     snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_%u_0", model);
@@ -1633,7 +1633,7 @@ static int check_retained_fog_product(
         .instruction_alloc = count,
         .temp_count = 6,
         .program_type = DXBC_PROGRAM_TYPE_PIXEL,
-        .shader_model_major = model,
+        .shader_model_major = (uint8_t)model,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true,
         .cbuffers = &constant_buffer,

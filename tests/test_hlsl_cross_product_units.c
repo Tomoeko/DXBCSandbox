@@ -218,7 +218,7 @@ static bool check_partial_scratch(Fixture *fixture, int first, int result_mask) 
         saved[operand] = result->operands[operand];
     }
     const int original_mask = saved[0].destination_mask;
-    result->operands[0].destination_mask = result_mask;
+    result->operands[0].destination_mask = (uint8_t)result_mask;
     for (int operand = 1; operand < 4; ++operand) {
         int components[3] = {0};
         unsigned next = 0;
@@ -271,7 +271,7 @@ static bool check_packed(unsigned model, bool xzw) {
         ctx->skip_instruction[node] = false;
         instruction->operands[0].destination_mask = 240;
         CHECK(!hlsl_cross_product_matches(ctx, first));
-        instruction->operands[0].destination_mask = mask;
+        instruction->operands[0].destination_mask = (uint8_t)mask;
     }
     CHECK(hlsl_cross_product_matches(ctx, first));
     dispose_analysis(ctx);

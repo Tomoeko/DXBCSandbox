@@ -36,7 +36,8 @@ static DXBCOperand operand(DXBCOperandType type, int reg, uint8_t lanes) {
     DXBCOperand result={0};
     result.type=type; result.register_index=reg; result.register_index_dim=1;
     result.index_has_immediate[0]=true; result.index_values[0]=(uint32_t)reg;
-    result.destination_mask=lanes<<4; result.swizzle_mode=1;
+    result.destination_mask = (uint8_t)(lanes << 4);
+    result.swizzle_mode = 1;
     for (unsigned component=0;component<4;++component) result.swizzle[component]=(uint8_t)component;
     return result;
 }

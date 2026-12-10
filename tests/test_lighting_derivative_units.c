@@ -24,7 +24,7 @@ static DXBCOperand temporary(Lane lane, bool destination) {
         .register_index_dim = 1,
         .index_has_immediate = {true},
         .index_values = {(uint32_t)lane.reg},
-        .destination_mask = destination ? 16 << lane.lane : 0,
+        .destination_mask = (uint8_t)(destination ? 16 << lane.lane : 0),
         .swizzle_mode = 2};
     for (int component = 0; component < 4; ++component) {
         result.swizzle[component] = (uint8_t)lane.lane;
@@ -34,7 +34,7 @@ static DXBCOperand temporary(Lane lane, bool destination) {
 
 static DXBCOperand vector(int reg, int mask) {
     DXBCOperand result = temporary((Lane){reg, 0}, true);
-    result.destination_mask = mask;
+    result.destination_mask = (uint8_t)mask;
     result.swizzle_mode = 1;
     for (int lane = 0; lane < 4; ++lane) {
         result.swizzle[lane] = (uint8_t)lane;
@@ -212,7 +212,7 @@ static bool check_case(unsigned model,
         .instruction_alloc = CAPACITY,
         .temp_count = TEMPS,
         .program_type = DXBC_PROGRAM_TYPE_PIXEL,
-        .shader_model_major = model,
+        .shader_model_major = (uint8_t)model,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true};
     snprintf(program.shader_type_model, sizeof(program.shader_type_model), "ps_%u_0", model);

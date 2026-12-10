@@ -143,7 +143,7 @@ static bool check_mutations(Fixture *fixture) {
         ctx->cfg.instruction_block[index] = -1;
         CHECK(!hlsl_texture_blend_matches(ctx, 9));
         ctx->cfg.instruction_block[index] = block;
-        const int destination_mask = instruction->operands[0].destination_mask;
+        const uint8_t destination_mask = instruction->operands[0].destination_mask;
         instruction->operands[0].destination_mask = 16;
         CHECK(!hlsl_texture_blend_matches(ctx, 9));
         instruction->operands[0].destination_mask = destination_mask;

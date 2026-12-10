@@ -274,7 +274,7 @@ static DXBCOperand affine_temporary(int reg, int mask, const char *swizzle) {
         .register_index_dim = 1,
         .index_has_immediate = {true},
         .index_values = {(uint32_t)reg},
-        .destination_mask = mask,
+        .destination_mask = (uint8_t)mask,
         .swizzle_mode = 1};
     for (unsigned lane = 0; lane < 4; ++lane) {
         value.swizzle[lane] = (uint8_t)(strchr(components, swizzle[lane]) - components);

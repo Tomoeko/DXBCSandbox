@@ -31,7 +31,7 @@ static DXBCOperand value(DXBCOperandType type, int reg, int mask) {
         .register_index_dim = 1,
         .index_has_immediate = {true},
         .index_values = {(uint32_t)reg},
-        .destination_mask = mask,
+        .destination_mask = (uint8_t)mask,
         .swizzle_mode = 1,
         .swizzle = {0, 1, 2, 3}};
     return result;
@@ -462,7 +462,7 @@ static bool check_case(
         .instruction_alloc = COUNT,
         .temp_count = TEMPS,
         .program_type = DXBC_PROGRAM_TYPE_PIXEL,
-        .shader_model_major = model,
+        .shader_model_major = (uint8_t)model,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true,
         .cbuffers = &buffer,

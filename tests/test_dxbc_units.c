@@ -3047,7 +3047,7 @@ static int verify_masked_vector_dependency_emission(void) {
                  "sincos r4.%c, null, r%d.%c", "xy"[sine],
                  sine == 0 ? 2 : 3, sine == 0 ? 'w' : 'x');
         init_register_operand(&instruction->operands[0], OPERAND_TYPE_TEMP, 4);
-        instruction->operands[0].destination_mask = 16 << sine;
+        instruction->operands[0].destination_mask = (uint8_t)(16 << sine);
         instruction->operands[1].type = OPERAND_TYPE_NULL;
         init_register_operand(&instruction->operands[2], OPERAND_TYPE_TEMP,
                               sine == 0 ? 2 : 3);
@@ -4011,8 +4011,7 @@ static int verify_typed_decomposition_emission(void) {
         instructions[component].operand_count = 3;
         init_register_operand(&instructions[component].operands[0],
                               OPERAND_TYPE_TEMP, 0);
-        instructions[component].operands[0].destination_mask =
-            16 << component;
+        instructions[component].operands[0].destination_mask = (uint8_t)(16 << component);
         init_register_operand(&instructions[component].operands[1],
                               OPERAND_TYPE_TEMP, 1);
         instructions[component].operands[1].swizzle_mode = 2;
@@ -4213,7 +4212,7 @@ static int verify_recompile_transform_safety_gate(void) {
             instructions[lane].operand_count = 3;
             init_register_operand(&instructions[lane].operands[0],
                                   OPERAND_TYPE_TEMP, 0);
-            instructions[lane].operands[0].destination_mask = 16 << lane;
+            instructions[lane].operands[0].destination_mask = (uint8_t)(16 << lane);
             init_register_operand(&instructions[lane].operands[1],
                                   OPERAND_TYPE_TEMP, 1);
             instructions[lane].operands[1].swizzle_mode = 2;

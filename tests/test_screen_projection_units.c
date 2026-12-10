@@ -22,7 +22,7 @@ static DXBCOperand operand(DXBCOperandType type, int reg, unsigned mask) {
     value.register_index_dim = 1;
     value.index_has_immediate[0] = true;
     value.index_values[0] = (unsigned)reg;
-    value.destination_mask = (int)mask;
+    value.destination_mask = (uint8_t)mask;
     value.swizzle_mode = 1;
     for (unsigned lane = 0; lane < 4; ++lane) {
         value.swizzle[lane] = (uint8_t)lane;
@@ -96,7 +96,7 @@ static int check_case(
         .instruction_alloc = CODE_COUNT,
         .temp_count = TEMP_COUNT,
         .program_type = DXBC_PROGRAM_TYPE_VERTEX,
-        .shader_model_major = model,
+        .shader_model_major = (uint8_t)model,
         .has_stage_contract = true,
         .has_parsed_signature_authority = true};
     snprintf(program.shader_type_model, sizeof(program.shader_type_model), "vs_%u_0", model);

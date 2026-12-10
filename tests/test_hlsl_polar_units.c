@@ -220,7 +220,8 @@ static bool check_instruction_schedules(Fixture *fixture) {
                 const DXBCOperand *input = &program->instructions[maximum].operands[1];
                 destination->register_index = input->register_index;
                 destination->index_values[0] = (unsigned)input->register_index;
-                destination->destination_mask = 16 << usil_operand_source_component(input, 0);
+                destination->destination_mask =
+                    (uint8_t)(16 << usil_operand_source_component(input, 0));
                 ctx = analyze(program);
                 CHECK(ctx && !hlsl_polar_matches(ctx, 1));
                 dispose_analysis(ctx);

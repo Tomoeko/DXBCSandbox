@@ -341,17 +341,43 @@ bool hlsl_high_level_hull_source_supported(const USILProgram *program, HLSLEmitM
         (hull_contract(program, &plan) || hlsl_high_level_hull_join_supported(program, mode));
 }
 
-static void hash_owner_number(CommonSha256Context *hash, uint64_t value) {
+typedef struct {
+    CommonSha256Context context;
+    uint8_t bytes[512];
+    size_t size;
+} DecodedOwnerHash;
+
+/* Batch the same canonical byte stream without caching across observations:
+ * every callback boundary must still detect changes to the decoded owners. */
+static void hash_owner_bytes(DecodedOwnerHash *hash, const void *source, size_t size) {
+    const uint8_t *bytes = source;
+    while (size) {
+        const size_t available = sizeof(hash->bytes) - hash->size;
+        const size_t count = size < available ? size : available;
+        memcpy(hash->bytes + hash->size, bytes, count);
+        hash->size += count;
+        bytes += count;
+        size -= count;
+        if (hash->size == sizeof(hash->bytes)) {
+            common_sha256_update(&hash->context, hash->bytes, hash->size);
+            hash->size = 0;
+        }
+    }
+}
+
+static void hash_owner_number(DecodedOwnerHash *hash, uint64_t value) {
     uint8_t bytes[8];
-    for (unsigned index = 0; index < 8; ++index) bytes[index] = (uint8_t)(value >> (index * 8));
-    common_sha256_update(hash, bytes, sizeof(bytes));
+    for (unsigned index = 0; index < 8; ++index) {
+        bytes[index] = (uint8_t)(value >> (index * 8));
+    }
+    hash_owner_bytes(hash, bytes, sizeof(bytes));
 }
 
 /* Freeze decoded owners, excluding diagnostic strings and allocation pointers.
  * This is a callback/replay guard over the already admitted stage, never a
  * substitute for retaining or comparing the original complete DXBC container. */
-static bool hash_owner_operand(CommonSha256Context *hash, const DXBCOperand *operand,
-                               unsigned *remaining) {
+static bool hash_owner_operand(
+    DecodedOwnerHash *hash, const DXBCOperand *operand, unsigned *remaining) {
     if (!operand || !remaining || !*remaining ||
         operand->extended_token_count > DXBC_MAX_NESTED_OPERAND_TOKENS ||
         (operand->extended_token_count && !operand->extended_tokens)) return false;
@@ -504,8 +530,8 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
     default:
         return false;
     }
-    CommonSha256Context hash;
-    common_sha256_init(&hash);
+    DecodedOwnerHash hash = {0};
+    common_sha256_init(&hash.context);
     static const char domain[] = "dxbc-hull-final-factor-owner-v1";
     static const char domain_output[] = "dxbc-domain-output-owner-v1";
     static const char natural_structured[] = "dxbc-natural-structured-owner-v1";
@@ -520,27 +546,30 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
     static const char material_discard[] = "dxbc-sampled-material-discard-owner-v1";
     if (stage == DECODED_OWNER_SAMPLED_FRAGMENT) {
         if (sampled.material_discard) {
-            common_sha256_update(&hash, material_discard, sizeof(material_discard));
+            hash_owner_bytes(&hash, material_discard, sizeof(material_discard));
         } else if (sampled.discard) {
-            common_sha256_update(&hash, sampled_discard, sizeof(sampled_discard));
+            hash_owner_bytes(&hash, sampled_discard, sizeof(sampled_discard));
         } else if (sampled.nan_guard)
-            common_sha256_update(&hash, sampled_nan_guard, sizeof(sampled_nan_guard));
+            hash_owner_bytes(&hash, sampled_nan_guard, sizeof(sampled_nan_guard));
         else if (sampled.packed_inputs)
-            common_sha256_update(&hash, packed_sample, sizeof(packed_sample));
+            hash_owner_bytes(&hash, packed_sample, sizeof(packed_sample));
         else if (sampled.inactive_typed_inputs)
-            common_sha256_update(&hash, inactive_sample, sizeof(inactive_sample));
+            hash_owner_bytes(&hash, inactive_sample, sizeof(inactive_sample));
         else if (sampled.texture_kind == HLSL_SAMPLED_TEXTURE_CUBE)
-            common_sha256_update(&hash, cube_sample, sizeof(cube_sample));
-        else common_sha256_update(&hash, array_sample, sizeof(array_sample));
+            hash_owner_bytes(&hash, cube_sample, sizeof(cube_sample));
+        else
+            hash_owner_bytes(&hash, array_sample, sizeof(array_sample));
     }
     else if (stage == DECODED_OWNER_INACTIVE_INPUT)
-        common_sha256_update(&hash, inactive_input, sizeof(inactive_input));
+        hash_owner_bytes(&hash, inactive_input, sizeof(inactive_input));
     else if (stage == DECODED_OWNER_PACKED_OUTPUT)
-        common_sha256_update(&hash, packed_output, sizeof(packed_output));
+        hash_owner_bytes(&hash, packed_output, sizeof(packed_output));
     else if (stage == DECODED_OWNER_NATURAL_STRUCTURED)
-        common_sha256_update(&hash, natural_structured, sizeof(natural_structured));
-    else common_sha256_update(&hash, stage == DECODED_OWNER_DOMAIN ? domain_output : domain,
-        stage == DECODED_OWNER_DOMAIN ? sizeof(domain_output) : sizeof(domain));
+        hash_owner_bytes(&hash, natural_structured, sizeof(natural_structured));
+    else
+        hash_owner_bytes(&hash,
+            stage == DECODED_OWNER_DOMAIN ? domain_output : domain,
+            stage == DECODED_OWNER_DOMAIN ? sizeof(domain_output) : sizeof(domain));
     const USILTessellationContract *tessellation = &program->tessellation;
     const uint64_t fields[] = {program->program_type, program->shader_model_major,
         program->shader_model_minor, program->has_parsed_signature_authority,
@@ -570,15 +599,15 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
             program->compute.shared_memory_count, program->compute.barrier_count};
         for (size_t index = 0; index < sizeof(authority) / sizeof(authority[0]); ++index)
             hash_owner_number(&hash, authority[index]);
-        common_sha256_update(&hash, program->shader_type_model, sizeof(program->shader_type_model));
+        hash_owner_bytes(&hash, program->shader_type_model, sizeof(program->shader_type_model));
         for (unsigned index = 0; index < 3; ++index)
             hash_owner_number(&hash, program->compute.thread_group_size[index]);
     }
     if (stage == DECODED_OWNER_SAMPLED_FRAGMENT) {
         const USILTexture *texture = &program->textures[0];
         hash_owner_number(&hash, (uint64_t)texture->reg_idx);
-        common_sha256_update(&hash, texture->dimension, sizeof(texture->dimension));
-        common_sha256_update(&hash, texture->return_types, sizeof(texture->return_types));
+        hash_owner_bytes(&hash, texture->dimension, sizeof(texture->dimension));
+        hash_owner_bytes(&hash, texture->return_types, sizeof(texture->return_types));
         hash_owner_number(&hash, texture->sample_count);
         hash_owner_number(&hash, (uint64_t)texture->stride);
         hash_owner_number(&hash, (uint64_t)program->samplers[0].reg_idx);
@@ -588,7 +617,7 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
      * declaration guard with every admitted raw payload word. */
     if (program->has_icb_declaration) {
         static const char icb_domain[] = "dxbc-hull-icb-owner-v1";
-        common_sha256_update(&hash, icb_domain, sizeof(icb_domain));
+        hash_owner_bytes(&hash, icb_domain, sizeof(icb_domain));
         hash_owner_number(&hash, program->icb_source_instruction_index);
         hash_owner_number(&hash, program->icb_declaration_token);
         hash_owner_number(&hash, program->icb_declaration_word_count);
@@ -610,11 +639,11 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
             const char *semantic = dxbc_signature_semantic_name(element);
             const size_t length = strlen(semantic);
             hash_owner_number(&hash, length);
-            common_sha256_update(&hash, semantic, length);
+            hash_owner_bytes(&hash, semantic, length);
             if (graphics) {
                 hash_owner_number(&hash, element->semantic_name_length);
                 hash_owner_number(&hash, element->semantic_name_extended != NULL);
-                common_sha256_update(&hash, element->semantic_name, sizeof(element->semantic_name));
+                hash_owner_bytes(&hash, element->semantic_name, sizeof(element->semantic_name));
             }
             const uint64_t signature[] = {element->register_id, element->semantic_index, element->system_value,
                 element->component_type, element->mask, element->rw_mask, element->stream_index,
@@ -667,7 +696,8 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
                 instruction->geometry_stream_explicit, instruction->sync_flags, effects};
             for (size_t field = 0; field < sizeof(controls) / sizeof(controls[0]); ++field)
                 hash_owner_number(&hash, controls[field]);
-            common_sha256_update(&hash, instruction->resource_dimension, sizeof(instruction->resource_dimension));
+            hash_owner_bytes(
+                &hash, instruction->resource_dimension, sizeof(instruction->resource_dimension));
             for (unsigned field = 0; field < 3; ++field)
                 hash_owner_number(&hash, (uint64_t)instruction->texel_offsets[field]);
             for (unsigned field = 0; field < 4; ++field)
@@ -678,7 +708,8 @@ static bool decoded_stage_owner_digest(const USILProgram *program,
             if (!hash_owner_operand(&hash, &instruction->operands[operand], &remaining)) return false;
         }
     }
-    common_sha256_final(&hash, digest);
+    common_sha256_update(&hash.context, hash.bytes, hash.size);
+    common_sha256_final(&hash.context, digest);
     return true;
 }
 

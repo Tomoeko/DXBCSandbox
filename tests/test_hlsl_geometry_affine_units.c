@@ -169,7 +169,7 @@ static bool verify_mutations(void) {
                 fixture.program.inputs[0].min_precision = 1;
                 break;
             case 1:
-                fixture.program.inputs[0].mask &= (uint8_t)~1u;
+                fixture.program.inputs[0].mask = (uint8_t)(fixture.program.inputs[0].mask & ~1u);
                 break;
             case 2:
                 fixture.program.inputs[0].component_type = 2;
